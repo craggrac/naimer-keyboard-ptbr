@@ -2,7 +2,7 @@
 import Cocoa
 
 final class DoubleTap {
-    static let rightOption: UInt16 = 61
+    static var key: UInt16 { Keys.onOffOption(Keys.map.hand) }
     static let window: TimeInterval = 0.4
     private var monitor: Any?
     private var waiting: Timer?
@@ -34,7 +34,7 @@ final class DoubleTap {
 
     private func seen(_ e: NSEvent) {
         if e.type == .keyDown { last = 0; return }
-        guard e.keyCode == Self.rightOption else { last = 0; return }
+        guard e.keyCode == Self.key else { last = 0; return }
         let pressed = e.modifierFlags.contains(.option)
         guard pressed, !down else { down = pressed; return }
         down = true

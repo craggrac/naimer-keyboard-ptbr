@@ -20,6 +20,7 @@ naimer-keyboard learning on | off        learn from your typing, or stop it and 
 naimer-keyboard learning delete          delete everything it learned from your typing
 naimer-keyboard screen-text on | off     read, or stop reading, the text shown above the box you type in (on by default)
 naimer-keyboard layout qwerty | norman   the layout your fingers type on (QWERTY by default)
+naimer-keyboard hand right | left | both  type with one hand: each key of that half also stands for its mirror key
 naimer-keyboard logs                     where the logs are, and their newest lines
 naimer-keyboard quit                     quit it until your next login and free the memory its model uses
 naimer-keyboard uninstall                remove the keyboard and everything it kept
@@ -31,6 +32,7 @@ defaults_bool() { defaults read "$BUNDLE_ID" "$1" 2>/dev/null || echo unset; }
 case "${1:-status}" in
     status)
         # nothing is asked of an app that is not running: any question but --quit would start it
+        fit=""
         if [[ ! -x $EXE ]]; then
             say "Keyboard: the app is missing ($APP); run install.sh again to put it back"
             perm="unknown"
@@ -39,6 +41,8 @@ case "${1:-status}" in
             perm="unknown while the app is not running"
         else
             say "Keyboard: $(app_status)"
+            # whether the engine running reads the keys of the hand set (empty: no hand check, or none running yet)
+            fit=$("$EXE" --hand 2>/dev/null || true)
             perm=$("$EXE" --permission 2>/dev/null || echo unknown)
             [[ $perm == trusted ]] && perm=allowed
             [[ $perm == "not trusted" ]] && perm="not allowed: turn on Naimer Keyboard in System Settings > Privacy & Security > Accessibility (the page may be called Device Control and Data Access)"
@@ -46,6 +50,13 @@ case "${1:-status}" in
         say "Version: $(basename "$(readlink "$SUPPORT/rt/current" 2>/dev/null || echo none)")"
         say "Accessibility: $perm"
         say "Layout: $(cat "$SUPPORT/layout" 2>/dev/null || echo qwerty)"
+        hand=$(defaults read "$BUNDLE_ID" hand 2>/dev/null || echo both)
+        case $fit in
+            no-hand) say "Hand: $hand, but the keyboard's engine does not know one-hand typing, so your keys pass as typed; run $(naimer_cmd) update" ;;
+            other-hand|other-keys) say "Hand: $hand, but the keyboard's engine reads another hand, so your keys pass as typed; run $(naimer_cmd) update" ;;
+            unasked) say "Hand: $hand, but the keyboard's engine reads one hand, so your keys pass as typed; run $(naimer_cmd) update" ;;
+            *) say "Hand: $hand" ;;
+        esac
         n=0
         if [[ -f $SUPPORT/typed.jsonl ]]; then n=$(wc -l < "$SUPPORT/typed.jsonl" | tr -d ' '); fi
         if [[ -f $SUPPORT/learning-off ]]; then say "Learning: off ($n lines kept)"; else say "Learning: on ($n lines kept)"; fi
@@ -126,6 +137,13 @@ for line in sys.stdin:
             qwerty|norman) printf '%s\n' "$2" > "$SUPPORT/layout"
                            defaults write "$BUNDLE_ID" layout "$2"
                            restart_app; say "Layout: $2" ;;
+            *) usage; exit 2 ;;
+        esac ;;
+    hand)
+        case "${2:-}" in
+            right|left|both) defaults write "$BUNDLE_ID" hand "$2"    # the app's setting, the one switch: it
+                             rm -f "$SUPPORT/hand"                     # tells the decoder (a test build's file goes)
+                             restart_app; say "Hand: $2" ;;
             *) usage; exit 2 ;;
         esac ;;
     logs)

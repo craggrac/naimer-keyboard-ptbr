@@ -9,6 +9,7 @@ final class Engine {
     var onModel: ((Bool) -> Void)?
     var onTrustLost: (() -> Void)?
     var modelUp: Bool { decoder.isReady }
+    var handState: String { decoder.handState?.rawValue ?? "" }
     private let typist: Typist
     private var tap: KeyTap?
     private let watch = FieldWatch()
@@ -618,6 +619,7 @@ final class Engine {
     }
 
     private func key(_ k: TapKey) -> TapAction {
+        if let a = spaceAsShift(k) { return a }
         if !(k.keyCode == Keys.forwardDelete && typist.settings.forwardDeleteNext) { typist.dropLatePick(.key) }
         if let r = authReason() {
             barTextMoved()
@@ -632,7 +634,7 @@ final class Engine {
         if readAboveOn { focus.typed(text: k.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty) }
         if readAboveOn && Self.selects(k.keyCode, k.flags) { selected() }
         if Self.focusKeys.contains(k.keyCode) && k.flags.intersection(Self.notFocusKeys).isEmpty { focus.navigated() }
-        if edit.pair.noCapital && !k.flags.contains(.maskShift) {
+        if edit.pair.noCapital && !k.flags.contains(.maskShift) && !(edit.pair.spaceShift != nil && Self.spaceIsDown()) {
             count("shifts-release-missed")
             edit.end("off")
             edit.pair.reset()
@@ -656,7 +658,7 @@ final class Engine {
                 longHoldUp = false
             }
             for c in Array(homeDown.keys) where homeDown[c]?.next == nil { homeDown[c]?.next = k.keyCode }
-            if Keys.home[k.keyCode] != nil { homeDown[k.keyCode] = (k.time, nil) }
+            if Keys.map.home[k.keyCode] != nil { homeDown[k.keyCode] = (k.time, nil) }
         }
         if !k.isRepeat {
             if (k.keyCode == Keys.returnKey || k.keyCode == Keys.keypadEnter) && typist.isComposing, let l = lastKeyTime {
@@ -683,7 +685,7 @@ final class Engine {
         barTextKey(k, action)
         if !k.isRepeat {
             let shortcut: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]
-            let took = Keys.home[k.keyCode] != nil && k.flags.intersection(shortcut).isEmpty && typist.isComposing
+            let took = Keys.map.home[k.keyCode] != nil && k.flags.intersection(shortcut).isEmpty && typist.isComposing
                 && typist.stamps.last != nil && (typist.runsEnded != before.run || typist.stamps.last != before.stamp)
             holds.keyDown(k.keyCode, stamp: took ? typist.stamps.last : nil, at: k.time)
             if took, let s = typist.stamps.last { typist.watchOwnLetter(s) }
@@ -709,12 +711,29 @@ final class Engine {
 
     private func modifier(_ code: UInt16, _ flags: UInt64, _ time: TimeInterval) {
         guard code == Keys.leftShift || code == Keys.rightShift else { return }
+        shiftEvent(code, down: ShiftPair.isDown(code, flags: flags), at: time)
+    }
+
+    private func spaceAsShift(_ k: TapKey) -> TapAction? {
+        guard k.keyCode == Keys.space, Keys.map.hand != nil, nextByShiftsOn else { return nil }
+        if k.isRepeat { return edit.pair.spaceShift != nil ? .swallow : nil }
+        guard k.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty,
+              edit.pair.spaceFor(at: k.time) != nil, authReason() == nil, !passwordLine, frontGate.allows(frontNow()),
+              let code = edit.pair.spaceDown(at: k.time) else { return nil }
+        count("space-as-shift")
+        shiftEvent(code, down: true, at: k.time)
+        return .swallow
+    }
+
+    private static func spaceIsDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(Keys.space)) }
+
+    private func shiftEvent(_ code: UInt16, down: Bool, at time: TimeInterval) {
         if authReason() != nil || passwordLine {
             edit.pair.reset()
             return
         }
         let wasBoth = edit.pair.gesture
-        let gesture = edit.shift(code, down: ShiftPair.isDown(code, flags: flags), at: time)
+        let gesture = edit.shift(code, down: down, at: time)
         if !wasBoth && edit.pair.gesture { lineFresh() }
         if gesture != nil, let d = edit.pair.lastBoth { count(ShiftPair.bin(d)) }
         guard let g = gesture else { return }
@@ -857,6 +876,10 @@ final class Engine {
     }
 
     private func keyUp(_ code: UInt16, at t: TimeInterval) {
+        if code == Keys.space, let shift = edit.pair.spaceUp() {
+            shiftEvent(shift, down: false, at: t)
+            return
+        }
         if authReason() != nil {
             homeDown.removeValue(forKey: code)
             if let r = holds.keyUp(code, at: t) { typist.unwatchOwnLetter(r.stamp) }

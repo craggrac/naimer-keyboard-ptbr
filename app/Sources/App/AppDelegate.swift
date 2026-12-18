@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return "off"
         case "--permission":
             return Permission.trusted ? "trusted" : "not trusted"
+        case "--hand":
+            return engine?.handState ?? ""
         case "--request-access":
             Log.event("access-requested")
             return Permission.request() ? "trusted" : "asked"

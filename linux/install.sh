@@ -1,0 +1,157 @@
+#!/bin/bash
+# Installs Naimer Keyboard on Linux: the decoder and its model from the upstream release (checked against the release
+# key's signature, as the Mac installer does), a Python environment with MLX (CUDA on an NVIDIA GPU, else the CPU), the
+# Linux front end from this clone, a systemd user service and the naimer-keyboard command. Run it again to repair.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+REPO=jackn11/naimer-keyboard
+GITHUB=https://github.com
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/naimer-keyboard"
+RT="$DATA/rt"
+SIGNERS="$PWD/scripts/release-key.pub"
+PY_VERSION=3.12
+MLX_VERSION=0.32.5
+UNIT="$HOME/.config/systemd/user/naimer-keyboard.service"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+[[ $(uname -s) == Linux ]] || die "linux/install.sh is for Linux; on a Mac run ./install.sh"
+for c in curl tar sha256sum ssh-keygen; do command -v "$c" >/dev/null || die "$c is needed"; done
+command -v uv >/dev/null || die "uv is needed (https://docs.astral.sh/uv/): it sets up Python $PY_VERSION and MLX"
+[[ -w /dev/uinput ]] || die "/dev/uinput cannot be written by $(id -un): add yourself to the input group (sudo usermod -aG input $(id -un)), log out and in, then run this again"
+ls /dev/input/event* >/dev/null 2>&1 && [[ -r $(ls /dev/input/event* | head -1) ]] \
+    || die "the keyboards under /dev/input cannot be read by $(id -un): add yourself to the input group (sudo usermod -aG input $(id -un)), log out and in, then run this again"
+
+check_signature() {
+    ssh-keygen -Y verify -f "$SIGNERS" -I naimer -n naimer-release -s "$1.sig" < "$1" >/dev/null 2>&1 \
+        || die "$(basename "$1") is not signed with the keyboard's release key: nothing was installed"
+}
+download() {    # TAG DIR NAME...
+    local tag=$1 dir=$2 name
+    shift 2
+    for name in "$@"; do
+        [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "a release file has a name that is not allowed: $name"
+        curl -fL --retry 3 ${PROGRESS:+--progress-bar} ${PROGRESS:--sS} -o "$dir/$name" "$GITHUB/$REPO/releases/download/$tag/$name" || return 1
+    done
+}
+json() { python3 -c 'import json,sys; print(json.load(open(sys.argv[2]))[sys.argv[1]])' "$1" "$2"; }
+
+url=$(curl -fsS --max-time 30 -o /dev/null -w '%{redirect_url}' "$GITHUB/$REPO/releases/latest") || die "GitHub cannot be reached"
+tag=${url##*/releases/tag/}
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no release of $REPO was found"
+ver=${tag#v}
+mkdir -p "$DATA/models" "$DATA/support"
+chmod 700 "$DATA/support"
+[[ -f $DATA/support/layout ]] || printf 'qwerty\n' > "$DATA/support/layout"
+
+# the release: its signed list first, then the runtime it lists
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+say "Downloading Naimer Keyboard $ver"
+download "$tag" "$tmp" SHA256SUMS SHA256SUMS.sig manifest.json || die "could not download release $tag"
+check_signature "$tmp/SHA256SUMS"
+download "$tag" "$tmp" "naimer-keyboard-runtime-$ver.tar.gz" || die "could not download release $tag"
+(cd "$tmp" && sha256sum -c --ignore-missing --quiet SHA256SUMS) || die "release $tag does not match its checksums"
+[[ $(json version "$tmp/manifest.json") == "$ver" ]] || die "release $tag is not version $ver"
+
+# its model: NAME=MODEL_RELEASE
+for pair in $(json models "$tmp/manifest.json"); do
+    [[ $pair =~ ^[a-z]+=[A-Za-z0-9._-]+$ ]] || die "release $tag names a model in a way that is not allowed: $pair"
+    mtag=${pair#*=}
+    dir="$DATA/models/$mtag"
+    if [[ ! -f $dir/.complete ]]; then
+        say "Downloading the model $mtag (1.3 GB)"
+        m="$DATA/models/.$mtag.download"
+        mkdir -p "$m"
+        download "$mtag" "$m" SHA256SUMS SHA256SUMS.sig || die "could not download the model's checksums"
+        check_signature "$m/SHA256SUMS"
+        if download "$mtag" "$m" SHA256SUMS.parts SHA256SUMS.parts.sig 2>/dev/null; then
+            check_signature "$m/SHA256SUMS.parts"
+            if ! (cd "$m" && [[ -f model.safetensors ]] && sha256sum -c --ignore-missing --quiet SHA256SUMS); then
+                rm -f "$m/model.safetensors"
+                for part in $(awk '{print $2}' "$m/SHA256SUMS.parts"); do
+                    [[ $part =~ ^model\.safetensors\.part-[a-z]+$ ]] || die "the model lists a part that is not allowed: $part"
+                    (cd "$m" && [[ -f $part ]] && grep " $part\$" SHA256SUMS.parts | sha256sum -c --quiet) 2>/dev/null && continue
+                    PROGRESS=1 download "$mtag" "$m" "$part" || die "could not download the model; run this again"
+                done
+                (cd "$m" && sha256sum -c --quiet SHA256SUMS.parts) || die "part of the model was damaged in the download; run this again"
+                for part in $(awk '{print $2}' "$m/SHA256SUMS.parts"); do cat "$m/$part" >> "$m/model.safetensors.joining"; rm -f "$m/$part"; done
+                mv "$m/model.safetensors.joining" "$m/model.safetensors"
+            fi
+        fi
+        for name in $(awk '{print $2}' "$m/SHA256SUMS"); do
+            [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "the model lists a file that is not allowed: $name"
+            (cd "$m" && [[ -f $name ]] && grep " $name\$" SHA256SUMS | sha256sum -c --quiet) 2>/dev/null && continue
+            PROGRESS=1 download "$mtag" "$m" "$name" || die "could not download the model's $name"
+        done
+        (cd "$m" && sha256sum -c --quiet SHA256SUMS) || { rm -rf "$m"; die "the model did not match its checksums; run this again"; }
+        touch "$m/.complete"
+        rm -rf "$dir"
+        mv "$m" "$dir"
+    fi
+    models+=("${pair%%=*}=$mtag")
+done
+
+# the runtime, its Python environment kept across repairs
+say "Setting up Python $PY_VERSION and MLX"
+venv="$DATA/venv"
+[[ -x $venv/bin/python ]] || uv venv -q -p "$PY_VERSION" "$venv"
+if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+    # MLX compiles its CUDA kernels at run time with NVRTC 12.9: it is given the CUDA 12.9 headers that go with it
+    # (a system CUDA of another version breaks the compile)
+    uv pip install -q -p "$venv/bin/python" "mlx[cuda]==$MLX_VERSION" "nvidia-cuda-runtime-cu12==12.9.*" "nvidia-cuda-cccl-cu12==12.9.*" \
+        numpy==2.5.5 tokenizers==0.23.3 evdev
+    gpu=1
+else
+    uv pip install -q -p "$venv/bin/python" "mlx[cpu]==$MLX_VERSION" numpy==2.5.5 tokenizers==0.23.3 evdev
+    gpu=0
+fi
+new="$DATA/rt.new"
+rm -rf "$new"
+mkdir -p "$new/models" "$new/linux"
+tar xzf "$tmp/naimer-keyboard-runtime-$ver.tar.gz" -C "$new"
+for pair in "${models[@]}"; do ln -sfn "$DATA/models/${pair#*=}" "$new/models/${pair%%=*}"; done
+ln -sfn "$venv" "$new/.venv"
+cp linux/naimer_linux.py "$new/linux/"
+if (( gpu )); then
+    sp=$("$venv/bin/python" -c 'import nvidia, os; print(os.path.dirname(nvidia.__path__[0]))')/nvidia
+    mkdir -p "$new/cuda/include"
+    for d in cuda_runtime cuda_cccl cuda_nvrtc; do
+        [[ -d $sp/$d/include ]] && cp -rsn "$sp/$d/include/." "$new/cuda/include/"
+    done
+fi
+systemctl --user stop naimer-keyboard.service 2>/dev/null || true
+rm -rf "$RT"
+mv "$new" "$RT"
+
+# the service and the command
+mkdir -p "$(dirname "$UNIT")" "$HOME/.local/bin"
+cat > "$UNIT" <<EOF
+[Unit]
+Description=Naimer Keyboard (ten-key typing, read by a language model)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Environment=NAIMER_RT=$RT
+Environment=NAIMER_SUPPORT=$DATA/support
+ExecStart=$RT/.venv/bin/python $RT/linux/naimer_linux.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target default.target
+EOF
+install -m 755 linux/naimer-keyboard "$HOME/.local/bin/naimer-keyboard"
+systemctl --user daemon-reload
+if [[ -n ${NAIMER_NO_START:-} ]]; then
+    systemctl --user enable naimer-keyboard.service
+    say "The service is enabled but not started (NAIMER_NO_START): naimer-keyboard start"
+else
+    systemctl --user enable --now naimer-keyboard.service
+fi
+say ""
+say "Installed Naimer Keyboard $ver ($( ((gpu)) && echo 'NVIDIA GPU' || echo 'CPU'))."
+say "The model loads in the background (the first time, MLX compiles its kernels: up to a minute or two)."
+say "Then double-tap the right Alt key to switch the keyboard on or off. Commands: naimer-keyboard help"

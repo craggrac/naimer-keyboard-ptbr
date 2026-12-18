@@ -10,7 +10,7 @@ ghd ajkdk gflsh fls jjj;s lfdf ghd laah dlg
 the quick brown fox jumps over the lazy dog
 ```
 
-It is for English text, on a Mac with Apple silicon and macOS 14 or later.
+It is for English text, on a Mac with Apple silicon and macOS 14 or later, or on Linux ([Linux](linux/README.md)).
 
 **[Download the installer](https://github.com/jackn11/naimer-keyboard/releases/download/installer/Naimer-Keyboard-Installer.dmg)**, then follow [Install](#install).
 

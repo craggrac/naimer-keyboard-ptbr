@@ -1,0 +1,30 @@
+#!/bin/bash
+# naimer-keyboard on Linux: switch the keyboard on or off, and look after its service.
+set -euo pipefail
+S=naimer-keyboard.service
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/naimer-keyboard"
+case "${1:-help}" in
+    on) systemctl --user kill -s USR1 "$S" ;;
+    off) systemctl --user kill -s USR2 "$S" ;;
+    status) systemctl --user --no-pager status "$S" ;;
+    logs) journalctl --user -u "$S" -n "${2:-50}" --no-pager ;;
+    start | stop | restart) systemctl --user "$1" "$S" ;;
+    uninstall)
+        systemctl --user disable --now "$S" 2>/dev/null || true
+        rm -f "$HOME/.config/systemd/user/$S"
+        systemctl --user daemon-reload
+        rm -rf "$DATA/rt" "$DATA/venv" "$DATA/models"
+        say=$DATA/support
+        echo "Removed. What it learned from your typing is kept in $say: remove it with rm -rf $(printf %q "$DATA")"
+        rm -f "$HOME/.local/bin/naimer-keyboard"
+        ;;
+    *)
+        cat <<EOF
+naimer-keyboard on | off      switch the keyboard on or off (or double-tap the right Alt key)
+naimer-keyboard status        the service's state
+naimer-keyboard logs [N]      its last N lines of log
+naimer-keyboard start | stop | restart
+naimer-keyboard uninstall
+EOF
+        ;;
+esac

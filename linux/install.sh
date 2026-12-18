@@ -19,9 +19,9 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Linux ]] || die "linux/install.sh is for Linux; on a Mac run ./install.sh"
 for c in curl tar sha256sum ssh-keygen; do command -v "$c" >/dev/null || die "$c is needed"; done
 command -v uv >/dev/null || die "uv is needed (https://docs.astral.sh/uv/): it sets up Python $PY_VERSION and MLX"
-[[ -w /dev/uinput ]] || die "/dev/uinput cannot be written by $(id -un): add yourself to the input group (sudo usermod -aG input $(id -un)), log out and in, then run this again"
-ls /dev/input/event* >/dev/null 2>&1 && [[ -r $(ls /dev/input/event* | head -1) ]] \
-    || die "the keyboards under /dev/input cannot be read by $(id -un): add yourself to the input group (sudo usermod -aG input $(id -un)), log out and in, then run this again"
+# without the keyboards (the input group) everything is installed, and the service is started once they can be read
+access=1
+[[ -w /dev/uinput && -r $(ls /dev/input/event* 2>/dev/null | head -1) ]] || access=0
 
 check_signature() {
     ssh-keygen -Y verify -f "$SIGNERS" -I naimer -n naimer-release -s "$1.sig" < "$1" >/dev/null 2>&1 \
@@ -145,7 +145,12 @@ WantedBy=graphical-session.target default.target
 EOF
 install -m 755 linux/naimer-keyboard "$HOME/.local/bin/naimer-keyboard"
 systemctl --user daemon-reload
-if [[ -n ${NAIMER_NO_START:-} ]]; then
+if (( ! access )); then
+    systemctl --user enable naimer-keyboard.service
+    say "One step left: $(id -un) cannot read the keyboards under /dev/input. Run"
+    say "    sudo usermod -aG input $(id -un)"
+    say "then log out and in: the keyboard starts with the session."
+elif [[ -n ${NAIMER_NO_START:-} ]]; then
     systemctl --user enable naimer-keyboard.service
     say "The service is enabled but not started (NAIMER_NO_START): naimer-keyboard start"
 else

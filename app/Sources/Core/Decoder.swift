@@ -143,6 +143,7 @@ final class ServerDecoder: DecoderClient {
 
     private(set) var config: Config
     private var runningFingerprint: String?
+    private var startedHand: Hand?
     private var learnKept: [(text: String, corrected: [(Int, String)], ended: Bool, filed: Bool)] = []
     static let learnKeep = 500
     private var learnFromFile = false
@@ -258,6 +259,7 @@ final class ServerDecoder: DecoderClient {
         let fp = Self.fingerprint(config, folder: folder)
         p.currentDirectoryURL = URL(fileURLWithPath: folder)
         p.environment = Self.environment(hand: Keys.map.hand)
+        startedHand = Keys.map.hand
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
@@ -349,15 +351,17 @@ final class ServerDecoder: DecoderClient {
         let isReadyNow = ready
         let was = runningFingerprint
         let since = startedAt
+        let forHand = startedHand
         let sameConfig = config == c
         lock.unlock()
-        func again(_ why: AtOn) -> (AtOn, Double) {
-            if running { stop() }
+        func again(_ why: AtOn, wait: TimeInterval = 1) -> (AtOn, Double) {
+            if running { stop(wait: wait) }
             lock.lock(); config = c; lock.unlock()
             start(fresh: true)
             return (why, 0)
         }
         guard running else { return again(.notRunning) }
+        guard forHand == Keys.map.hand else { return again(.changed, wait: isReadyNow ? 1 : 0) }
         guard sameConfig, was == Self.fingerprint(c, folder: Self.runtimeFolder(repo: c.repo)) else { return again(.changed) }
         guard isReadyNow else {
             return ProcessInfo.processInfo.systemUptime - since > loadingLimit ? again(.loadingTooLong) : (.stillLoading, 0)
@@ -370,7 +374,7 @@ final class ServerDecoder: DecoderClient {
         return (.kept, (ProcessInfo.processInfo.systemUptime - t) * 1000)
     }
 
-    func stop() {
+    func stop(wait: TimeInterval = 1) {
         lock.lock()
         stopping = true
         let p = process, h = input
@@ -380,7 +384,7 @@ final class ServerDecoder: DecoderClient {
         let kids = p.map { Memory.children(of: $0.processIdentifier) } ?? []
         if let h { writer.async { try? h.close() } }
         guard let p else { return }
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(wait)
         while p.isRunning && Date() < deadline { usleep(20_000) }
         if p.isRunning {
             kill(p.processIdentifier, SIGKILL)

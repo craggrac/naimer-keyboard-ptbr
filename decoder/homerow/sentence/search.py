@@ -2,11 +2,13 @@
 import math
 import numpy as np
 from homerow import slips as SL
-from homerow.keymap import HOME_KEYS
+from homerow.keymap import HOME_KEYS, KEY_OF
 from homerow.sentence import rows as R
 INF = float('inf')
 K = 16
-KNOWN = 128 if R.KEY0 + 2 * len(HOME_KEYS) <= 128 else 160
+_END = R.KEY0 + 2 * len(HOME_KEYS)
+KNOWN = 128 if _END <= 128 else 160 if _END <= 160 else _END
+assert KNOWN + max((ord(c) for c in KEY_OF)) - 32 < 256, "a certain character's code past 255"
 SLIP = dict(rate=0.065, stray=0.18, repeated=0.15, near=0.32, missed=0.18, swapped=0.09, nospace=0.03, xspace=0.02, spswap=0.03, second=0.1)
 CODE = {chr(o): R.CHAR0 + o - 32 for o in range(32, 127)}
 CODE.update({c: t for c, (t, _) in R.CHAR_TOKEN.items()})

@@ -1,4 +1,5 @@
 # One hand (naimer-keyboard hand): each key of one half also stands for the key at the mirrored place of the other half.
+# 26 keys (naimer-keyboard keys): each letter key stands for its own character only.
 import os
 import sys
 GRIDS = {'qwerty': ('qwertyuiop', 'asdfghjkl;', 'zxcvbnm,./'), 'norman': ('qwdfkjurl;', 'asetgynioh', 'zxcvbpm,./')}
@@ -6,7 +7,7 @@ NAMES = GRIDS['norman']
 TEN = NAMES[1]
 APOSTROPHE_COLUMN = 9
 SHIFTED = {':': ';', '?': '/', '"': "'", '<': ',', '>': '.'}
-HANDS = {'left': range(0, 5), 'right': range(5, 10)}
+HANDS = {'left': range(0, 5), 'right': range(5, 10), 'all': range(0, 10)}
 KEYCODES = ((12, 13, 14, 15, 17, 16, 32, 34, 31, 35), (0, 1, 2, 3, 5, 4, 38, 40, 37, 41), (6, 7, 8, 9, 11, 45, 46, 43, 47, 44))
 
 def setting(name):
@@ -30,6 +31,9 @@ def ten_columns(layout):
 
 def hand_columns(layout, hand, rows):
     cols = HANDS[hand]
+    if hand == 'all':
+        grid = GRIDS[layout]
+        return {NAMES[r][j]: grid[r][j] for r in range(3) for j in cols}
     if rows == 'home':
         ten = ten_columns(layout)
         out = {k: '' for k in TEN}
@@ -89,12 +93,14 @@ def chosen():
     if hand == 'both':
         hand = ''
     elif hand and hand not in HANDS:
-        ignored('HOMEROW_HAND', hand, 'both hands (right, left or both)')
+        ignored('HOMEROW_HAND', hand, 'both hands (right, left, all or both)')
         hand = ''
     if not layout and (not hand):
         return None
     layout = layout or 'norman'
     rows = setting('HOMEROW_HAND_ROWS').lower() or 'all' if hand else ''
+    if hand == 'all':
+        rows = 'all'
     if hand and rows not in ('all', 'home'):
         ignored('HOMEROW_HAND_ROWS', rows, 'all rows (all or home)')
         rows = 'all'

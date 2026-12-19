@@ -66,6 +66,11 @@ final class Engine {
     private var clicksSeen = 0
     private var scrollAt: TimeInterval = 0
     private var scrollCheck: DispatchWorkItem?
+    private let fieldLine = FieldLine()
+    private var fieldLineLook: DispatchWorkItem?
+    private var fieldLineNext: (on: Bool, readable: Bool)?
+    private var lastDown: (at: TimeInterval, x: Double, y: Double) = (-10, 0, 0)
+    private var lastAbove: (send: AboveSend, app: String, kind: String?)?
     private var selectAt: TimeInterval = 0
     private var selectCheck: DispatchWorkItem?
     static let selectQuiet: TimeInterval = 0.06
@@ -87,7 +92,7 @@ final class Engine {
         AXUIElementSetMessagingTimeout(app, 0.05)
         var role: CFTypeRef?
         return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) == .success
-    })
+    }, field: { pid in Engine.fieldNow(pid) })
     private var appOfPid: [pid_t: String] = [:]
     private let focus = FocusKind()
     private let words = WordsCheck()
@@ -235,11 +240,12 @@ final class Engine {
             return self.words.rule(changes: self.typist.firstWordChanges)
         }
         typist.fieldText = { [weak self] in
-            guard let self, self.barText.on, !self.field.spotlightShown else { return nil }
-            return self.barText.forRequest
+            guard let self, !self.field.spotlightShown else { return nil }
+            return self.barText.on ? self.barText.forRequest : self.fieldLine.forRequest
         }
         typist.onEnded = { [weak self] screen in
             guard let self else { return }
+            self.applyLine(self.fieldLine.ended(screen))
             self.runOver()
             self.barEmptied = screen.isEmpty
             guard self.barText.on else { return }
@@ -281,19 +287,34 @@ final class Engine {
             if let bar { self.barRead(pid: pid, bar, newField: newField) }
             self.barTextFocus(pid: pid, text: text, role: role, newField: newField)
             self.lineFocus(pid: pid, text: text, role: role, moved: moved, newField: newField)
+            self.fieldLineFocus(pid: pid, text: text, newField: newField)
+        }
+        focus.onLineRead = { [weak self] pid, at, found in
+            guard let self, pid == self.frontPid else { return }
+            guard let f = found else {
+                self.fieldLine.unread(at: at)
+                return
+            }
+            if f.typedDuring { return }
+            self.applyLine(self.fieldLine.found(at: at, before: Array(f.before), after: Array(f.after), selected: f.selected,
+                                                count: f.count))
+            self.lineAhead(box: f.box)
         }
         focus.onAboveRead = { [weak self] pid, inPage, timedOut, began in
             guard let self, pid == self.frontPid else { return }
             self.abovePace.read(inPage: inPage, timedOut: timedOut, began: began)
         }
-        focus.onAbove = { [weak self] pid, send in
+        focus.onAbove = { [weak self] pid, send, box in
             guard let self else { return }
             if send == nil { self.abovePace.left() }
             if let send, !send.isDrop {
                 guard pid == self.frontPid, let app = self.frontApp, self.tap != nil else { self.count("above-stale"); return }
                 let kind = self.fieldKindOn ? self.focus.kind : nil, page = self.fieldKindOn ? self.focus.page.held : nil
-                self.decoder.above(send, app: app, kind: PlaceKind.of(launcher: false, bar: false, field: kind, app: app,
-                                                                      terminal: false) ?? page)
+                let placeKind = PlaceKind.of(launcher: false, bar: false, box: self.boxed(box), field: kind, app: app,
+                                             terminal: false) ?? page
+                self.decoder.above(send, app: app, kind: placeKind)
+                self.lastAbove = (send, app, placeKind)
+                if !send.keepBox { self.fieldLine.landed(box: !send.before.isEmpty || !send.after.isEmpty) }
                 self.aboveSent = true
                 self.abovePace.sent(found: !send.text.isEmpty)
                 self.count("above-sent")
@@ -304,6 +325,7 @@ final class Engine {
                 self.abovePace.sent(found: false)
                 guard self.aboveSent else { return }
                 self.decoder.above(.drop, app: nil, kind: nil)
+                self.lastAbove = nil
                 self.aboveSent = false
                 self.count("above-dropped")
             }
@@ -371,7 +393,14 @@ final class Engine {
         let (atOn, pingMs) = decoder.ensure(Engine.decoderConfig())
         Log.event("decoder-at-on", [("kept", atOn == .kept || atOn == .stillLoading ? 1 : 0), ("why", Double(atOn.rawValue)),
                                     ("ping_ms", pingMs), ("off_s", offFor), ("learn_kept", Double(decoder.learnKeptCount))])
-        let t = KeyTap(onKey: { [weak self] k in self.map { e in e.frontGate.event { e.key(k) } } ?? .pass },
+        let t = KeyTap(onKey: { [weak self] k in
+                           self.map { e in
+                               e.frontGate.event(FrontGate.keyMove(code: k.keyCode, command: k.flags.contains(.maskCommand),
+                                                                   control: k.flags.contains(.maskControl),
+                                                                   shift: k.flags.contains(.maskShift),
+                                                                   option: k.flags.contains(.maskAlternate))) { e.key(k) }
+                           } ?? .pass
+                       },
                        onBreak: { [weak self] reason in self?.breakRun(reason) })
         t.onKeyUp = { [weak self] code, time in self?.keyUp(code, at: time) }
         CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
@@ -454,12 +483,14 @@ final class Engine {
         if readAboveOn {
             scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in self?.scrolled() }
         }
-        if fieldKindOn || readAboveOn || readBarOn {
-            mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
-                guard let self else { return }
-                if self.fieldKindOn || self.readAboveOn { self.mouseUp() }
-                self.barTextMoved("click")
-            }
+        let reads = fieldKindOn || readAboveOn || readBarOn
+        mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp, .rightMouseUp, .otherMouseUp]) {
+            [weak self] e in
+            guard let self else { return }
+            self.frontGate.mayHaveMoved()
+            guard reads, e.type == .leftMouseUp else { return }
+            if self.fieldKindOn || self.readAboveOn { self.mouseUp() }
+            self.barTextMoved("click")
         }
         if let off = offSince, ProcessInfo.processInfo.systemUptime - off > Self.forgetAfter { typist.forgetRecent() }
         offSince = nil
@@ -492,6 +523,12 @@ final class Engine {
             }
         }
         runEnded()
+        typist.lineToRecent()
+        fieldLine.reset(on: false, readable: false)
+        typist.holdsLine = false
+        fieldLineNext = nil
+        fieldLineLook?.cancel()
+        fieldLineLook = nil
         readTimer?.cancel()
         readTimer = nil
         holdTimer?.cancel()
@@ -632,7 +669,7 @@ final class Engine {
         if !k.isRepeat { keyWait.took(pressed: k.time, at: ProcessInfo.processInfo.systemUptime).forEach { count($0) } }
         sites?.key(at: ProcessInfo.processInfo.systemUptime)
         if readAboveOn { focus.typed(text: k.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty) }
-        if readAboveOn && Self.selects(k.keyCode, k.flags) { selected() }
+        if readAboveOn && !fieldLine.on && Self.selects(k.keyCode, k.flags) { selected() }
         if Self.focusKeys.contains(k.keyCode) && k.flags.intersection(Self.notFocusKeys).isEmpty { focus.navigated() }
         if edit.pair.noCapital && !k.flags.contains(.maskShift) && !(edit.pair.spaceShift != nil && Self.spaceIsDown()) {
             count("shifts-release-missed")
@@ -715,7 +752,7 @@ final class Engine {
     }
 
     private func spaceAsShift(_ k: TapKey) -> TapAction? {
-        guard k.keyCode == Keys.space, Keys.map.hand != nil, nextByShiftsOn else { return nil }
+        guard k.keyCode == Keys.space, let h = Keys.map.hand, h != .all, nextByShiftsOn else { return nil }
         if k.isRepeat { return edit.pair.spaceShift != nil ? .swallow : nil }
         guard k.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty,
               edit.pair.spaceFor(at: k.time) != nil, authReason() == nil, !passwordLine, frontGate.allows(frontNow()),
@@ -1001,7 +1038,7 @@ final class Engine {
         decoder.contextApp = front
         decoder.keyTime = k.time
         decoder.contextKind = PlaceKind.of(launcher: spotlight, bar: found.on && !found.spotlight,
-                                           field: fieldKindOn ? focus.kind : nil, app: front,
+                                           box: boxed(frontGate.boxKind), field: fieldKindOn ? focus.kind : nil, app: front,
                                            terminal: FieldWatch.terminals.contains(front ?? ""))
         decoder.pageKind = fieldKindOn ? focus.page.kind : nil
         typist.longWait = decoder.contextKind == "address" ? AddressBar.wait : nil
@@ -1020,14 +1057,19 @@ final class Engine {
             ahead.left()
             if field.on && !field.spotlight { DispatchQueue.main.async { [weak self] in self?.barAhead() } }
         }
+        let lineKind = lineKey(input)
         if !wasComposing && !norman {
             count("not-layout-passed")
+            if lineKind == .types { applyLine(fieldLine.passed(nil)) }
             return .pass
         }
         let pending = checkPending
         let snap = DeleteWatch.Snap(typist)
         let runsBefore = typist.runsEnded
         let routed = router.key(input, typist: typist, found: found, env)
+        if lineKind == .types && !typist.isComposing {
+            applyLine(fieldLine.passed(input.modifiers.contains(.option) ? nil : input.character))
+        }
         let way = routed.way
         let started = routed.started
         if pending && input.keyCode != Keys.backspace && (!typist.isComposing || typist.runsEnded != runsBefore) {
@@ -1202,6 +1244,7 @@ final class Engine {
     private func mouseUp() {
         guard let p = CGEvent(source: nil)?.location else { return }
         let dragged = barFocus.mouseUp(x: Double(p.x), y: Double(p.y), now: ProcessInfo.processInfo.systemUptime)
+        if dragged && tap != nil && fieldLine.on { applyLine(fieldLine.click(selecting: true)) }
         let browser = AddressBar.browsers[frontApp ?? ""] != nil
         guard browser || dragged && readAboveOn else { return }
         focus.refresh(after: BarFocus.afterClick, again: readAboveOn, click: browser ? p : nil)
@@ -1213,6 +1256,89 @@ final class Engine {
                 self.focus.refresh(after: 0)
             }
         }
+    }
+
+    private func fieldLineFocus(pid: pid_t, text: Bool?, newField: Bool) {
+        guard newField, pid == frontPid, let app = frontApp else { return }
+        let bar = barText.on || field.on && !field.spotlight || focus.kind == "address"
+        let on = text != false && !field.spotlightShown
+            && FieldLine.applies(bar: bar, termBox: TermBox.apps.contains(app), terminal: FieldWatch.terminals.contains(app))
+        let readable = on && readAboveOn && AboveText.allowed(app, never: focus.neverRead) && !OfficeAbove.apps.contains(app)
+        fieldLineNext = (on, readable)
+        if !typist.isComposing { fieldLineTake() }
+    }
+
+    private func fieldLineTake() {
+        guard let n = fieldLineNext else { return }
+        fieldLineNext = nil
+        typist.lineToRecent()
+        fieldLine.reset(on: n.on, readable: n.readable)
+        typist.holdsLine = fieldLine.on
+        fieldLineLook?.cancel()
+        fieldLineLook = nil
+        count(n.on ? (n.readable ? "line-field-read" : "line-field-unread") : "line-field-off")
+    }
+
+    private func lineKey(_ input: KeyInput) -> FieldKey? {
+        guard FieldLine.hears(byShifts: typist.nextByShifts, composing: typist.isComposing) else { return nil }
+        fieldLineTake()
+        guard fieldLine.on else { return nil }
+        let k = FieldKey.of(keyCode: input.keyCode, modifiers: input.modifiers, character: input.character)
+        applyLine(fieldLine.key(k, composing: typist.isComposing))
+        return k
+    }
+
+    private func lineClick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let p = CGEvent(source: nil)?.location ?? .zero
+        let double = now - lastDown.at < NSEvent.doubleClickInterval && abs(Double(p.x) - lastDown.x) < 5
+            && abs(Double(p.y) - lastDown.y) < 5
+        lastDown = (now, Double(p.x), Double(p.y))
+        fieldLineTake()
+        guard fieldLine.on else { return }
+        applyLine(fieldLine.click(selecting: double || NSEvent.modifierFlags.contains(.shift)))
+    }
+
+    private func applyLine(_ s: FieldLine.Step) {
+        if s.drop { typist.dropLine() }
+        if s.finish {
+            typist.lineToRecent()
+            count("line-finished-emptied")
+        }
+        if s.box { dropAboveBox() }
+        if s.read { fieldLineLookSoon() }
+    }
+
+    private func fieldLineLookSoon() {
+        fieldLineLook?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.tap != nil, self.fieldLine.readable else { return }
+            self.fieldLineLook = nil
+            self.focus.refresh(after: 0, again: true, line: self.fieldLine.moment)
+        }
+        fieldLineLook = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + FieldLine.quiet, execute: w)
+    }
+
+    private func boxed(_ box: PlaceKind.Box?) -> PlaceKind.Box? { fieldKindOn ? box : box?.unnamed }
+
+    private func lineAhead(box: PlaceKind.Box?) {
+        guard boxAheadOn, fieldLine.readable, !typist.isComposing, tap != nil, let app = frontApp, authReason() == nil,
+              AboveText.allowed(app, never: focus.neverRead), !field.spotlightShown,
+              let f = fieldLine.forRequest, !f.before.isEmpty, let r = typist.requestAhead(field: f) else { return }
+        let kind = PlaceKind.of(launcher: false, bar: false, box: boxed(box), field: fieldKindOn ? focus.kind : nil, app: app,
+                                terminal: FieldWatch.terminals.contains(app)) ?? (fieldKindOn ? focus.page.kind : nil)
+        if decoder.aheadText(r, kind: kind, app: app) { count("line-ahead") }
+    }
+
+    private func dropAboveBox() {
+        guard var l = lastAbove, !l.send.before.isEmpty || !l.send.after.isEmpty else { return }
+        l.send.before = ""
+        l.send.after = ""
+        l.send.keepBox = false
+        decoder.above(l.send, app: l.app, kind: l.kind)
+        lastAbove = l
+        count("line-box-dropped")
     }
 
     private func selected() {
@@ -1941,6 +2067,60 @@ final class Engine {
                      windowsTold: heard.told, asked: heard.asked, ownWindow: own)
     }
 
+    static func fieldNow(_ pid: pid_t) -> FrontGate.FieldRead? {
+        let until = ProcessInfo.processInfo.systemUptime + 0.05
+        func left() -> Float? {
+            let l = until - ProcessInfo.processInfo.systemUptime
+            return l > 0.002 ? Float(l) : nil
+        }
+        func unknown(_ e: AnyHashable) -> FrontGate.FieldRead {
+            FrontGate.field(role: nil, subrole: nil, names: [], valueSettable: false, element: e)
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var v: CFTypeRef?
+        let found = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &v)
+        if found == .cannotComplete { return nil }
+        guard found == .success, let f = v, CFGetTypeID(f) == AXUIElementGetTypeID() else { return unknown(NoElement()) }
+        let e = f as! AXUIElement, same = AnyHashable(SameElement(e))
+        guard let w1 = left() else { return nil }
+        AXUIElementSetMessagingTimeout(e, w1)
+        var r: CFTypeRef?
+        let gotRole = AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &r)
+        if gotRole == .cannotComplete { return nil }
+        guard gotRole == .success, let role = r as? String else { return unknown(same) }
+        guard let w2 = left() else { return nil }
+        AXUIElementSetMessagingTimeout(e, w2)
+        var n: CFArray?
+        let gotNames = AXUIElementCopyAttributeNames(e, &n)
+        if gotNames == .cannotComplete { return nil }
+        let names = gotNames == .success ? n as? [String] ?? [] : []
+        guard names.contains(kAXSelectedTextRangeAttribute as String) else {
+            return ProcessInfo.processInfo.systemUptime <= until
+                ? FrontGate.field(role: role, subrole: nil, names: names, valueSettable: false, element: same) : nil
+        }
+        guard let w3 = left() else { return nil }
+        AXUIElementSetMessagingTimeout(e, w3)
+        var settable: DarwinBoolean = false
+        let s = AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
+        if s == .cannotComplete { return nil }
+        guard let w4 = left() else { return nil }
+        AXUIElementSetMessagingTimeout(e, w4)
+        var sub: CFTypeRef?
+        if AXUIElementCopyAttributeValue(e, kAXSubroleAttribute as CFString, &sub) == .cannotComplete { return nil }
+        guard ProcessInfo.processInfo.systemUptime <= until else { return nil }
+        return FrontGate.field(role: role, subrole: sub as? String, names: names,
+                               valueSettable: s == .success && settable.boolValue, element: same)
+    }
+
+    struct SameElement: Hashable {
+        let element: AXUIElement
+        init(_ e: AXUIElement) { element = e }
+        static func == (a: SameElement, b: SameElement) -> Bool { CFEqual(a.element, b.element) }
+        func hash(into h: inout Hasher) { h.combine(CFHash(element)) }
+    }
+    struct NoElement: Hashable {}
+
     private static let systemWide: AXUIElement = {
         let s = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(s, 0.05)
@@ -1987,6 +2167,7 @@ final class Engine {
 
     private func breakRun(_ reason: String) {
         defer { runEnded() }
+        frontGate.mayHaveMoved()
         passwordLine = false
         passwordLines.dropped()
         if reason == "mouse" { typist.dropLatePick(.click) }
@@ -2025,7 +2206,12 @@ final class Engine {
         let inPanel = field.on && field.spotlight
         field.reset()
         typist.endRun()
-        if reason == "mouse" { barClicked = true }
+        if reason == "mouse" {
+            barClicked = true
+            lineClick()
+        } else {
+            applyLine(fieldLine.lost())
+        }
         barTextMoved()
         if inPanel { flushCounts() }
     }

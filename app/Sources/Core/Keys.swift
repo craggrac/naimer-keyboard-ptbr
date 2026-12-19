@@ -135,7 +135,7 @@ enum Keys {
 }
 
 enum Hand: String {
-    case right, left
+    case right, left, all
 
     init?(setting: String?) {
         guard let s = setting?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), let h = Hand(rawValue: s) else {
@@ -175,7 +175,15 @@ struct KeyMap: Equatable {
         let rows = (grids[layout] ?? grids["norman"]!).map(Array.init)
         let names = grids["norman"]!.map(Array.init)
         var columns: [Character: String] = [:], home: [UInt16: Character] = [:], own: [Character: Character] = [:]
-        if let hand {
+        if hand == .all {
+            for r in 0..<3 {
+                for j in 0..<10 {
+                    columns[names[r][j]] = String(rows[r][j])
+                    home[codes[r][j]] = names[r][j]
+                    own[names[r][j]] = rows[r][j]
+                }
+            }
+        } else if let hand {
             for r in 0..<3 {
                 for j in hand == .left ? 0..<5 : 5..<10 {
                     columns[names[r][j]] = String([rows[r][j], rows[r][9 - j]])
@@ -228,7 +236,18 @@ extension KeyMap {
 }
 
 extension Keys {
-    static var map = KeyMap.chosen(hand: UserDefaults.standard.string(forKey: "hand"), layout: layoutName)
+    static var map = chosen()
+
+    static func chosen() -> KeyMap {
+        let all = UserDefaults.standard.integer(forKey: "keys") == 26
+        return KeyMap.chosen(hand: all ? Hand.all.rawValue : UserDefaults.standard.string(forKey: "hand"), layout: layoutName)
+    }
+
+    static func keep(all: Bool) {
+        if all { UserDefaults.standard.set(26, forKey: "keys") } else { UserDefaults.standard.removeObject(forKey: "keys") }
+    }
+
+    static var handSet: Hand? { Hand(setting: UserDefaults.standard.string(forKey: "hand")) }
 
     static let leftOption: UInt16 = 58
     static let rightOption: UInt16 = 61

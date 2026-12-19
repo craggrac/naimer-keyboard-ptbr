@@ -60,6 +60,7 @@ from homerow import keymap as _keymap
 PUT_IN = frozenset("'") if getattr(_keymap, 'HAND', '') else frozenset()
 SHIFT_OF = {base: s for s, base in SHIFTED.items()}
 UNSHIFTED = {k: ''.join((c for c in cands if not (c.isupper() or c in SHIFTED))) for k, cands in CANDIDATES.items()}
+SHIFT_SET = {k: ''.join((c for c in cands if c.isupper() or c in SHIFTED)) for k, cands in CANDIDATES.items()}
 
 def unshifted(c):
     if c in SHIFTED:
@@ -165,11 +166,11 @@ def key_for_key(typed_w, text_w, fixed_w):
             return False
     return True
 
-def shift_first(fixed_w, exact):
+def shift_first(fixed_w, exact, key=None):
     if not exact or len(fixed_w) != 1:
         return False
     a = fixed_w.get(0)
-    return a is not None and len(a) > 1 and all((c != unshifted(c) for c in a))
+    return a is not None and (len(a) > 1 or (key is not None and a == SHIFT_SET.get(key))) and all((c != unshifted(c) for c in a))
 
 def hand_line():
     hand = getattr(_keymap, 'HAND', '') or ''
@@ -181,7 +182,7 @@ def hand_line():
     return {'hand': hand, 'keys': ''.join(HOME_KEYS), 'slip_tables': 'own' if own else 'off', 'slip_counts': 'on' if os.environ.get('HOMEROW_SLIPS_FILE', '') else 'off', 'online': 'off' if os.environ.get('HOMEROW_SLIPS_ONLINE', '') in ('', '0') else 'on'}
 
 def slip_reading(typed_w, text_w, fixed_w, continues, exact=False):
-    return (not fixed_w or shift_first(fixed_w, exact)) and (not continues) and (len(typed_w) <= SLIP_MAX_KEYS) and (abs(len(text_w) - len(typed_w)) <= SLIP_MAX_LENGTH) and bool(text_w) and all((c in KEY_OF or c in typed_w or c in PUT_IN for c in text_w)) and (distance(encode(text_w), typed_w, SLIP_MAX_DISTANCE) <= SLIP_MAX_DISTANCE)
+    return (not fixed_w or shift_first(fixed_w, exact, typed_w[:1] or None)) and (not continues) and (len(typed_w) <= SLIP_MAX_KEYS) and (abs(len(text_w) - len(typed_w)) <= SLIP_MAX_LENGTH) and bool(text_w) and all((c in KEY_OF or c in typed_w or c in PUT_IN for c in text_w)) and (distance(encode(text_w), typed_w, SLIP_MAX_DISTANCE) <= SLIP_MAX_DISTANCE)
 
 def is_mark(a):
     return len(a) == 1 and a == unshifted(a) and (not a.isalnum())

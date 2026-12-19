@@ -93,6 +93,20 @@ final class Typist {
     private(set) var allowed: [Int: String] = [:]
     private(set) var chosen: [(range: Range<Int>, text: [Character], exact: Bool)] = []
     private(set) var recent: [String] = []
+    var holdsLine = false
+    private(set) var line: [String] = []
+
+    func dropLine() {
+        if !line.isEmpty { onCount?("line-dropped") }
+        line = []
+    }
+
+    func lineToRecent() {
+        guard !line.isEmpty else { return }
+        recent += line
+        line = []
+        if recent.count > settings.recentWords { recent.removeFirst(recent.count - settings.recentWords) }
+    }
     private var cycle: (range: Range<Int>, keys: [Character], options: [[Character]], index: Int)?
     private struct RunCycle {
         var keys: [Character]
@@ -475,7 +489,10 @@ final class Typist {
         return fix
     }
 
-    func forgetRecent() { recent = [] }
+    func forgetRecent() {
+        recent = []
+        line = []
+    }
 
     func resync(to text: [Character]) {
         guard isComposing, text != screen else { return }
@@ -771,7 +788,9 @@ final class Typist {
             let kept = holdLearning || heldRun != nil ? decideHeld(runsEnded) : true
             if onRecord != nil { note(.end, endHow ?? (keep ? "other" : "dropped"), answered: endAnswered) }
             runsEnded += 1
-            if keep && kept { remember(screen) }
+            if keep && kept {
+                if holdsLine && !lineEnding { hold(screen) } else { lineToRecent(); remember(screen) }
+            }
         }
         endHow = nil
         endAnswered = false
@@ -827,6 +846,12 @@ final class Typist {
         guard settings.recentWords > 0 else { return }
         for w in s.split(separator: " ") where !w.isEmpty { recent.append(Self.plain(String(w))) }
         if recent.count > settings.recentWords { recent.removeFirst(recent.count - settings.recentWords) }
+    }
+
+    private func hold(_ s: [Character]) {
+        guard settings.recentWords > 0 else { return }
+        for w in s.split(separator: " ") where !w.isEmpty { line.append(Self.plain(String(w))) }
+        if line.count > settings.recentWords { line.removeFirst(line.count - settings.recentWords) }
     }
 
     private func endByKey(asShown: StaticString? = nil) -> Outcome {
@@ -2272,22 +2297,18 @@ final class Typist {
             if ch.range == r { return false }
             for (i, c) in zip(ch.range, ch.text) where r.contains(i) { fixed[i - r.lowerBound] = String(c) }
         }
+        let all = Keys.map.hand == .all
+        let shiftOne = all && fixed.count == 1 && fixed[0].map { $0 == Keys.map.shiftedColumns[keys[0]] && $0.allSatisfy(Self.isShifted) } == true
+        if fixed.count == keys.count && fixed.values.allSatisfy({ $0.count == 1 }) && !shiftOne && !(all && capsWord(r)) { return false }
         if capsWord(r), !chosen.contains(where: { $0.exact && $0.range.overlaps(r) }), !text.contains(where: \.isLowercase),
            Self.exactCase(keys: keys, text: text.map { Character($0.lowercased()) }, shiftFirst: false) { return true }
-        let shiftFirst = fixed.count == 1 && fixed[0].map(Self.isShiftSet) == true
+        let shiftFirst = fixed.count == 1 && fixed[0].map(Self.isShiftSet) == true || shiftOne
         if (fixed.isEmpty || shiftFirst) && Self.exactCase(keys: keys, text: text, shiftFirst: shiftFirst) { return true }
         return Self.shiftKept(keys: keys, shifted: fixed, text: text, marks: true)
     }
 
     func capsWord(_ r: Range<Int>) -> Bool {
         r.allSatisfy { capsStamps.contains(stamps[$0]) && allowed[$0] == Keys.map.capsColumns[typed[$0]] }
-    }
-
-    private func readsMore(_ text: [Character], than w0: [Character]) -> Bool {
-        let w = Self.unsplit(w0)
-        let keys = w.map { Keys.map.keyOf[$0] ?? $0 }
-        return settings.slips && settings.exactShift && Self.slipOK(keys: keys, text: text)
-            && Self.shiftKept(keys: keys, shifted: Dictionary(uniqueKeysWithValues: w.enumerated().map { ($0.offset, String($0.element)) }), text: text)
     }
 
     private func splitReading(_ r: Range<Int>, _ text: [Character]) -> Bool {
@@ -2352,7 +2373,10 @@ final class Typist {
         }
         go(0, 0, 0)
         found.sort { $0.miss != $1.miss ? $0.miss < $1.miss : $0.counts.lexicographicallyPrecedes($1.counts) }
-        return Array(found.prefix(cap).map(\.counts))
+        var out: [[Int]] = []
+        if let first = counts(typed, shown) { out.append(first) }
+        for f in found where out.count < cap && !out.contains(f.counts) { out.append(f.counts) }
+        return out
     }
 
     static func isShifted(_ c: Character) -> Bool {
@@ -2616,8 +2640,7 @@ final class Typist {
                 continue
             }
             if a == r.lowerBound, let ch = chosen.first(where: { $0.range == r }) {
-                if let o, let held = f.held, Self.unsplit(o) != Self.unsplit(held).map(Self.plain),
-                   !readsMore(o, than: held.map(Self.plain)) { return nil }
+                if let o, let held = f.held, Self.unsplit(o) != Self.unsplit(held).map(Self.plain) { return nil }
                 result.append(Part(keys: r, shown: ch.text, whole: !ch.exact))
                 continue
             }

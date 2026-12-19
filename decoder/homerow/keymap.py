@@ -1,4 +1,4 @@
-# The ten home-row keys and the characters each one stands for, on QWERTY or Norman, or one hand's 15 keys.
+# The ten home-row keys and the characters each one stands for, on QWERTY or Norman, or one hand's 15 keys, or all 26 letters'.
 import os
 import sys
 QWERTY = {'a': 'qaz', 's': 'wsx', 'e': 'edc', 't': 'rfv', 'g': 'tgb', 'y': 'yhn', 'n': 'ujm', 'i': 'ik,', 'o': 'ol.', 'h': "p;/'"}
@@ -19,9 +19,9 @@ def _layout():
 
 def _hand():
     v = os.environ.get('HOMEROW_HAND', '').strip().lower()
-    if v not in ('', 'right', 'left', 'both'):
-        sys.stderr.write('homerow: the hand %s (HOMEROW_HAND) is not a value it takes: both hands (right, left or both)\n' % v)
-    return v if v in ('right', 'left') else ''
+    if v not in ('', 'right', 'left', 'all', 'both'):
+        sys.stderr.write('homerow: the hand %s (HOMEROW_HAND) is not a value it takes: both hands (right, left, all or both)\n' % v)
+    return v if v in ('right', 'left', 'all') else ''
 LAYOUT = _layout()
 HAND = _hand()
 COLUMNS = dict(NORMAN if LAYOUT == 'norman' else QWERTY)

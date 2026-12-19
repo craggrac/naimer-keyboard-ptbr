@@ -96,7 +96,7 @@ def codes_of(typed, fixed, caps, E):
             a = (fixed or {}).get(i)
             if not a or i in caps:
                 out.append(E.key(c, 0))
-            elif len(a) == 1:
+            elif len(a) == 1 and (not (len(SHIFTS[c]) == 1 and a in SHIFTS[c])):
                 out.append(E.known(a))
             elif set(a) <= SHIFTS[c]:
                 out.append(E.key(c, 1))

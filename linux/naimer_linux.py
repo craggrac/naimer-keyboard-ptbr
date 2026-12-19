@@ -524,10 +524,13 @@ class Keyboard:
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         self.sig = None
         log('loading the model; double-tap the right Alt key to switch on')
+        scanned = time.monotonic()
         while True:
             ready = sel.select(timeout=3)
-            if not ready:
+            # mouse and window events keep select busy: keyboards plugged in are looked for every 3 s regardless
+            if time.monotonic() - scanned >= 3:
                 self.rescan(sel)
+                scanned = time.monotonic()
             for k, _ in ready:
                 what = k.data
                 if what == 'key':

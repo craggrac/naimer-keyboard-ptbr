@@ -32,7 +32,8 @@ download() {    # TAG DIR NAME...
     shift 2
     for name in "$@"; do
         [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "a release file has a name that is not allowed: $name"
-        curl -fL --retry 3 ${PROGRESS:+--progress-bar} ${PROGRESS:--sS} -o "$dir/$name" "$GITHUB/$REPO/releases/download/$tag/$name" || return 1
+        if [[ -n ${PROGRESS:-} ]]; then show=--progress-bar; else show=-sS; fi
+        curl -fL --retry 3 "$show" -o "$dir/$name" "$GITHUB/$REPO/releases/download/$tag/$name" || return 1
     done
 }
 json() { python3 -c 'import json,sys; print(json.load(open(sys.argv[2]))[sys.argv[1]])' "$1" "$2"; }

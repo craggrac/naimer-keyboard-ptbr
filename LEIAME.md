@@ -66,12 +66,32 @@ listas deste fork.
 - Enter mantém o que está na tela. Cada linha terminada com Enter fica no seu PC e ensina o teclado a escrever como
   você.
 
+## Um contexto para cada app
+
+`naimer-keyboard config` abre as configurações no navegador. Para cada app dá para ligar um perfil próprio: modo
+casual ou formal, quanto texto ele lê antes da sua linha (pouco, normal, muito) e de onde vem esse texto:
+
+- **Seus prompts dos agentes de código** (T3 Code, Claude Code, Codex, omp, opencode). O botão *Importar e corrigir*
+  manda cada prompt uma vez ao DeepSeek (pela assinatura Go do opencode, com a chave que o opencode já guarda), que
+  separa os que você digitou dos ditados por voz e dos gerados por ferramenta, e conserta só os erros de digitação:
+  abreviações, gírias e minúsculas ficam. Só os digitados entram. Dá para ver cada um, editar ou deixar de fora.
+- **O que você digitar naquele app** com o teclado.
+
+Cada perfil vale depois de *Aplicar*, que recarrega o modelo. Tudo fica em `~/.local/share/naimer-keyboard/support`.
+
+**Texto da tela.** Ele lê, pela acessibilidade do Linux (AT-SPI), o texto antes e depois do cursor e o que aparece
+acima do campo (a mensagem que você responde), só na memória. Nunca em campos de senha nem em gerenciadores de senha.
+Apps feitos com Chromium ou Electron (navegadores, T3 Code, Claude) só mostram esse texto se abrirem com
+`--force-renderer-accessibility`: a página de configurações acrescenta isso ao atalho do app e guarda o original.
+
 ## Comandos
 
 ```
 naimer-keyboard on | off
 naimer-keyboard modo casual | formal
 naimer-keyboard lingua pt | en
+naimer-keyboard config
+naimer-keyboard importar
 naimer-keyboard status | logs | restart | uninstall
 ```
 

@@ -798,6 +798,12 @@ def open_engine():
     kinds = {x.strip().partition('=')[0] for x in os.environ.get('HOMEROW_SENT_PLACES', KINDS).split(',')} - {''}
     front, cap, newer = own_front(enc, end, ntok, kinds)
     places = {}
+    # an app's own place may read more (or less) of its text than the others (HOMEROW_SENT_PLACE_TOKENS: place=tokens)
+    sized = {}
+    for x in os.environ.get('HOMEROW_SENT_PLACE_TOKENS', '').split(','):
+        kind, _, n = x.strip().rpartition('=')
+        if kind and n.isdigit():
+            sized[kind] = int(n)
     for x in os.environ.get('HOMEROW_SENT_PLACES', KINDS).split(','):
         kind, _, p = x.strip().partition('=')
         if kind:
@@ -805,8 +811,9 @@ def open_engine():
             if t is None:
                 p, t = ('', '')
             t = t.rstrip('\n')
-            if p and t and ntok:
-                places[kind] = [end] + front_text(enc, [_path(p)], [], ntok - cap, 'place ' + kind)[0]
+            n = sized.get(kind, ntok - cap if ntok else 0)
+            if p and t and n > 0:
+                places[kind] = [end] + front_text(enc, [_path(p)], [], n, 'place ' + kind)[0]
             else:
                 places[kind] = [end] + (enc(t + '\n') if t else []) if p else None
     if os.environ.get('HOMEROW_SENT_APPS', '').strip() not in ('', '0'):

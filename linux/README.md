@@ -34,15 +34,20 @@ starts load in about 10 seconds.
   own that holds every character it may type.
 - Any key with Ctrl, Alt or Super, any other key (arrows, Tab, Escape...), a mouse click or another window in front
   ends the line and passes through.
-- The text in front of the line is what you typed in the same window since it was last in front (Hyprland's window
-  events), the mode's example text and your own newest lines. It does not read the screen as the Mac app does.
+- The text in front of the line is the field's text before the cursor and the text shown above the field, read
+  through AT-SPI by `screen.py` (under the system Python, which has PyGObject) when a line starts; where the app shows
+  none (terminals, Chromium and Electron apps opened without `--force-renderer-accessibility`), what you typed in the
+  same window since it was last in front (Hyprland's window events). Password fields and password managers are never
+  read, and nothing read is kept.
+- Each app may have a place of its own (`naimer-keyboard config`, a page served on 127.0.0.1): its mode's example
+  text, your prompts to coding agents (read by `prompts.py`, sorted and fixed by DeepSeek through `correct.py`) and
+  the lines you typed in it. The decoder builds them when it loads (`homerow/profiles.py`).
 
 ## Not on Linux (yet)
 
-- Reading the text around the cursor and above the field.
 - Changing an earlier word by holding both Shift keys and typing it again; one-hand typing; the Norman layout.
 - Readings of another length than the keys offered by both Shift keys.
 
 ## Commands
 
-`naimer-keyboard on | off | modo casual|formal | lingua pt|en | status | logs | start | stop | restart | uninstall`
+`naimer-keyboard on | off | modo casual|formal | lingua pt|en | config | importar | status | logs | start | stop | restart | uninstall`

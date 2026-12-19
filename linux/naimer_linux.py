@@ -109,11 +109,66 @@ class Decoder:
         self.p.terminate()
 
 
+class Screen:
+    """screen.py, the reader of the text around the field (AT-SPI), under the system Python that has PyGObject"""
+
+    def __init__(self):
+        self.p = subprocess.Popen(['/usr/bin/python3', os.path.join(ROOT, 'screen.py')], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        os.set_blocking(self.p.stdout.fileno(), False)
+        self.buf = b''
+        self.waiting = None
+
+    def fileno(self):
+        return self.p.stdout.fileno()
+
+    def ask(self, pid):
+        if self.waiting is not None and time.monotonic() - self.waiting < 1:
+            return False
+        self.waiting = time.monotonic()
+        self.p.stdin.write(('read %s\n' % (pid or '')).encode())
+        self.p.stdin.flush()
+        return True
+
+    def lines(self):
+        try:
+            chunk = os.read(self.fileno(), 1 << 16)
+        except BlockingIOError:
+            return []
+        if not chunk:
+            raise EOFError
+        self.buf += chunk
+        *done, self.buf = self.buf.split(b'\n')
+        out = []
+        for x in done:
+            try:
+                r = json.loads(x)
+            except ValueError:
+                continue
+            if not r.get('ready'):
+                self.waiting = None
+                out.append(r)
+        return out
+
+    def stop(self):
+        self.p.terminate()
+
+
+def app_settings():
+    try:
+        with open(os.path.join(SUPPORT, 'apps.json'), encoding='utf-8') as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 class Hypr:
     """the window in front, from Hyprland's event socket (none elsewhere: then every line has the same place)"""
 
     def __init__(self):
         self.sock = None
+        self.sig = None
         self.buf = b''
         base = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid(), 'hypr')
         sig = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
@@ -126,6 +181,7 @@ class Hypr:
             path = os.path.join(base, sig, '.socket2.sock') if sig else None
         if not path:
             return
+        self.sig = os.path.basename(os.path.dirname(path))
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.connect(path)
@@ -172,6 +228,15 @@ class Keyboard:
             self.vk = None
             log('no Wayland virtual keyboard (%s): typing through uinput, without accents' % e)
         self.hypr = Hypr()
+        self.settings = app_settings()
+        self.screen = None
+        if self.settings.get('screen', True) is not False and os.path.exists('/usr/bin/python3'):
+            try:
+                self.screen = Screen()
+            except OSError as e:
+                log('no screen reading:', e)
+        self.pid = None
+        self.screen_for = None
         self.on = False
         self.want_on = False
         self.down = set()        # keys held on the real keyboards
@@ -181,6 +246,8 @@ class Keyboard:
         self.caps = False
         self.window = ''
         self.kind = None
+        self.app = None
+        self.seen_apps = {}
         self.context = {}
         self.runs = 0
         self.shift_order = []
@@ -225,6 +292,8 @@ class Keyboard:
             q['caps_slips'] = True
         if self.kind:
             q['context_kind'] = self.kind
+        if self.app:
+            q['context_app'] = self.app
         q.update(more)
         return self.dec.send(**q)
 
@@ -370,6 +439,8 @@ class Keyboard:
     def press(self, code, c, shift):
         i = len(self.typed)
         self.alt = None
+        if i == 0:
+            self.read_screen()
         if c == ' ':
             self.typed.append(' ')
         elif c in KEY_OF:
@@ -513,12 +584,72 @@ class Keyboard:
 
     def place(self, name, data):
         if name == 'activewindow':
-            cls = data.partition(',')[0].lower()
-            self.kind = 'prompt' if cls in TERMINALS else None
+            cls, _, title = data.partition(',')
+            self.kind = 'prompt' if cls.lower() in TERMINALS else None
+            if cls != self.app:
+                self.pid = None
+            self.app = cls or None
+            if cls:
+                self.saw(cls, title)
         elif name == 'activewindowv2':
             if data != self.window:
                 self.commit()
                 self.window = data
+                self.pid = None
+
+    # ---- the text on screen around the field (screen.py)
+    def read_screen(self):
+        if self.screen is None or not self.app or self.kind == 'prompt':
+            return
+        c = (self.settings.get('apps') or {}).get(self.app) or {}
+        if c.get('screen') is False:
+            return
+        if self.pid is None:
+            try:
+                env = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=self.hypr.sig) if self.hypr.sig else None
+                w = json.loads(subprocess.run(['hyprctl', 'activewindow', '-j'], capture_output=True, timeout=1, env=env).stdout or b'{}')
+                self.pid = w.get('pid') if isinstance(w, dict) else None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return
+        if self.screen.ask(self.pid):
+            self.screen_for = (self.window, self.pid)
+
+    def screen_read(self, r):
+        if DEBUG:
+            log('screen', json.dumps(r, ensure_ascii=False)[:300])
+        if not r.get('ok') or self.screen_for != (self.window, self.pid) or r.get('pid') != self.pid:
+            return
+        before, after, above = r.get('before'), r.get('after') or '', r.get('above') or ''
+        if before is not None:
+            # the reading may already hold the first keys of the line: the text before them only
+            for k in range(len(self.shown), 0, -1):
+                if before.endswith(self.shown[:k]):
+                    before = before[:-k]
+                    break
+            self.context[self.window] = before[-CONTEXT_CHARS:]
+        self.dec.send(op='above', text=above, before=before or '', after=after, app=self.app,
+                      **({'context_kind': self.kind} if self.kind else {}))
+        if self.typed:
+            self.ask()
+
+    def saw(self, cls, title):
+        # the apps you typed in, for naimer-keyboard config to list (class and the last title seen, nothing typed)
+        if cls in self.seen_apps:
+            return
+        self.seen_apps[cls] = title
+        path = os.path.join(SUPPORT, 'seen-apps.json')
+        try:
+            with open(path, encoding='utf-8') as f:
+                seen = json.load(f)
+        except (OSError, ValueError):
+            seen = {}
+        seen[cls] = dict(title=title[:120], last=int(time.time()))
+        try:
+            with open(path + '.tmp', 'w', encoding='utf-8') as f:
+                json.dump(seen, f, ensure_ascii=False)
+            os.replace(path + '.tmp', path)
+        except OSError:
+            pass
 
     def rescan(self, sel):
         # keyboards plugged in since: grabbed like the first ones (their keys must be among the uinput keyboard's)
@@ -543,6 +674,8 @@ class Keyboard:
         for m in self.mice:
             sel.register(m, selectors.EVENT_READ, 'mouse')
         sel.register(self.dec, selectors.EVENT_READ, 'dec')
+        if self.screen is not None:
+            sel.register(self.screen, selectors.EVENT_READ, 'screen')
         if self.hypr.sock:
             sel.register(self.hypr.sock, selectors.EVENT_READ, 'hypr')
         r, w = os.pipe()
@@ -553,6 +686,15 @@ class Keyboard:
         signal.signal(signal.SIGUSR2, lambda *_: setattr(self, 'sig', False))
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         self.sig = None
+        try:
+            # the window in front already: Hyprland tells only of the next ones
+            env = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=self.hypr.sig) if self.hypr.sig else None
+            w = json.loads(subprocess.run(['hyprctl', 'activewindow', '-j'], capture_output=True, timeout=2, env=env).stdout or b'{}')
+            if isinstance(w, dict) and w.get('class'):
+                self.place('activewindow', '%s,%s' % (w['class'], w.get('title', '')))
+                self.window = w.get('address', '').removeprefix('0x')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
         log('loading the model; double-tap the right Alt key to switch on')
         scanned = time.monotonic()
         while True:
@@ -586,6 +728,14 @@ class Keyboard:
                 elif what == 'dec':
                     for x in self.dec.lines():
                         self.answer(x)
+                elif what == 'screen':
+                    try:
+                        for x in self.screen.lines():
+                            self.screen_read(x)
+                    except EOFError:
+                        log('screen reading stopped')
+                        sel.unregister(k.fileobj)
+                        self.screen = None
                 elif what == 'hypr':
                     for name, data in self.hypr.events():
                         self.place(name, data)
@@ -607,6 +757,8 @@ class Keyboard:
                 pass
         self.out.close()
         self.dec.stop()
+        if self.screen is not None:
+            self.screen.stop()
 
 
 def main():

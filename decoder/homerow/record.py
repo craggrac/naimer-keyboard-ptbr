@@ -58,7 +58,7 @@ def add(text, corrected=None, ended=True, kind=None):
         rec = {'time': datetime.datetime.now().astimezone().isoformat(timespec='seconds'), 'text': text, 'ended': bool(ended)}
         if corrected:
             rec['corrected'] = corrected
-        if kind in KINDS:
+        if kind in KINDS or (isinstance(kind, str) and kind.startswith('app:')):
             rec['kind'] = kind
         fd = os.open(FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 384)
         with os.fdopen(fd, 'a', encoding='utf-8') as f:

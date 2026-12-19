@@ -68,6 +68,13 @@ def _open():
             extra = LANG.mode_path('memory.txt') if LANG.PT else None
             if extra:
                 os.environ['HOMEROW_SENT_TEXT'] = extra + (':' + earlier if earlier else '')
+            # the apps set up in naimer-keyboard config: a place each, with its own text
+            from homerow import profiles as PR
+            own = PR.places()
+            if own:
+                os.environ['HOMEROW_SENT_PLACES'] = ','.join([os.environ['HOMEROW_SENT_PLACES']] + ['%s=%s' % (k, p) for k, p, _ in own])
+                os.environ['HOMEROW_SENT_PLACE_TOKENS'] = ','.join('%s=%d' % (k, n) for k, _, n in own)
+                os.environ['HOMEROW_PROFILE_APPS'] = ','.join(k[len(PR.PREFIX):] for k, _, _ in own)
         if REC.on():
             os.environ.setdefault('HOMEROW_SLIPS_FILE', REC.SLIPS)
         else:

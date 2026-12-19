@@ -32,6 +32,18 @@ case "${1:-help}" in
             *) echo "lingua pt | en" >&2; exit 2 ;;
         esac
         ;;
+    config | configurar)
+        # the settings page in your browser (stops by itself after 30 minutes without use)
+        exec "$DATA/rt/.venv/bin/python" "$DATA/rt/linux/config_ui.py"
+        ;;
+    importar | import)
+        # your prompts from the coding agents, sorted and fixed by DeepSeek (only the new ones)
+        exec "$DATA/rt/.venv/bin/python" -c 'import os, sys; sys.path.insert(0, os.path.expanduser("~/.local/share/naimer-keyboard/rt/linux"))
+import prompts, correct
+s = os.path.expanduser("~/.local/share/naimer-keyboard/support/prompts.jsonl")
+correct.run(prompts.collect(), s, lambda d, t: print("\r%d de %d" % (d, t), end="", flush=True))
+print()'
+        ;;
     status) systemctl --user --no-pager status "$S" ;;
     logs) journalctl --user -u "$S" -n "${2:-50}" --no-pager ;;
     start | stop | restart) systemctl --user "$1" "$S" ;;
@@ -48,6 +60,8 @@ case "${1:-help}" in
 naimer-keyboard on | off             liga ou desliga (ou toque duas vezes no Alt da direita)
 naimer-keyboard modo [casual|formal] mostra ou troca o modo (casual: conversa; formal: texto cuidado)
 naimer-keyboard lingua [pt|en]       mostra ou troca a língua
+naimer-keyboard config               abre as configurações no navegador (perfis por app, seus prompts)
+naimer-keyboard importar             importa e corrige os prompts novos dos agentes (DeepSeek)
 naimer-keyboard status               estado do serviço
 naimer-keyboard logs [N]             as últimas N linhas do log
 naimer-keyboard start | stop | restart

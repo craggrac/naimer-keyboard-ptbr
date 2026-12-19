@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Naimer Keyboard: configurações</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
+  --accent: #0b6e5b; --accent-ink: #ffffff; --warn: #9a5b00; --bad: #a3261b; --mark: #fff1b8; --gone: #f6d5d2;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a09f99; --line: #34332f;
+          --accent: #4cc2a4; --accent-ink: #0b1a16; --warn: #e0a64a; --bad: #f08a7e; --mark: #4a3f12; --gone: #4a2421; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+header { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1040px; margin: 0 auto; padding: var(--s3) var(--s5); display: flex; gap: var(--s4); align-items: center; flex-wrap: wrap; }
+.bar h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+.bar .grow { flex: 1; }
+main { max-width: 1040px; margin: 0 auto; padding: var(--s5); display: grid; gap: var(--s7); }
+h2 { font-size: 15px; text-transform: none; margin: 0 0 var(--s2); font-weight: 650; }
+p.lead { margin: 0 0 var(--s4); color: var(--muted); max-width: 70ch; text-wrap: pretty; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--panel); padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.small { padding: 2px 8px; font-size: 13px; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+select, input[type=text], textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+label { cursor: pointer; }
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 12.5px; }
+.status { font-size: 13px; color: var(--muted); min-height: 1.4em; }
+.status.bad { color: var(--bad); }
+
+/* apps */
+.apps { border-top: 1px solid var(--line); }
+.app { border-bottom: 1px solid var(--line); padding: var(--s3) 0; }
+.app-head { display: flex; gap: var(--s3); align-items: baseline; flex-wrap: wrap; }
+.app-head .name { font-weight: 600; }
+.tag { font-size: 12px; padding: 1px 6px; border-radius: 3px; background: var(--line); color: var(--ink); }
+.tag.warn { background: transparent; color: var(--warn); padding: 0; }
+.tag.ok { background: transparent; color: var(--accent); padding: 0; }
+.app-body { display: grid; grid-template-columns: 150px 1fr; gap: var(--s2) var(--s4); margin: var(--s3) 0 var(--s1) 0; padding-left: 26px; }
+.app-body .k { color: var(--muted); font-size: 13.5px; padding-top: 2px; }
+.app-body .v { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); align-items: center; }
+.preview { grid-column: 1 / -1; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: var(--s3); max-height: 320px; overflow: auto; white-space: pre-wrap; font-size: 13px; }
+
+/* prompts */
+table.counts { border-collapse: collapse; margin-bottom: var(--s4); font-variant-numeric: tabular-nums; }
+table.counts th, table.counts td { padding: 4px 14px 4px 0; text-align: right; border-bottom: 1px solid var(--line); font-size: 14px; }
+table.counts th:first-child, table.counts td:first-child { text-align: left; }
+table.counts th { font-weight: 500; color: var(--muted); }
+.importbox { display: flex; gap: var(--s3); align-items: center; flex-wrap: wrap; margin-bottom: var(--s5); }
+progress { width: 220px; accent-color: var(--accent); }
+.filters { display: flex; gap: var(--s3); align-items: center; flex-wrap: wrap; margin-bottom: var(--s3); }
+.plist { border-top: 1px solid var(--line); }
+.p { display: grid; grid-template-columns: 1fr auto; gap: var(--s1) var(--s4); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.p .orig { color: var(--muted); font-size: 13.5px; }
+.p .fixed { font-size: 15px; }
+.p .fixed ins { text-decoration: none; background: var(--mark); border-radius: 2px; }
+.p .orig del { text-decoration: none; background: var(--gone); border-radius: 2px; }
+.p.skip .fixed, .p.skip .orig { opacity: .45; text-decoration: line-through; }
+.p .meta { font-size: 12px; color: var(--muted); }
+.p .acts { display: flex; gap: var(--s1); align-items: start; flex-wrap: wrap; justify-content: end; max-width: 240px; }
+.p textarea { width: 100%; min-height: 3.5em; }
+.more { margin-top: var(--s3); }
+@media (max-width: 640px) {
+  .app-body { grid-template-columns: 1fr; padding-left: 0; }
+  .p { grid-template-columns: 1fr; }
+  .p .acts { justify-content: start; max-width: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Naimer Keyboard</h1>
+    <label><input type="checkbox" id="g-accents"> acentos nos seus prompts</label>
+    <label><input type="checkbox" id="g-screen"> ler o texto da tela</label>
+    <span class="grow"></span>
+    <span class="status" id="apply-status"></span>
+    <button class="primary" id="apply">Aplicar</button>
+  </div>
+</header>
+<main>
+  <section>
+    <h2>Apps</h2>
+    <p class="lead">Ligue o perfil de um app para ele ter o próprio contexto: os prompts que você escolher e o que você
+      digitar nele. As mudanças valem depois de <b>Aplicar</b>, que recarrega o modelo (uns 12 segundos).</p>
+    <div class="apps" id="apps"></div>
+  </section>
+
+  <section>
+    <h2>Seus prompts</h2>
+    <p class="lead">Os prompts que você mandou para os agentes de código. O DeepSeek (<span id="model" class="mono"></span>, pela
+      assinatura Go do opencode) separa os que você digitou dos ditados por voz e dos gerados por ferramenta, e corrige
+      só os erros de digitação. Só os digitados entram no contexto.</p>
+    <table class="counts" id="counts"></table>
+    <div class="importbox">
+      <button id="import">Importar e corrigir os novos</button>
+      <progress id="prog" hidden></progress>
+      <span class="status" id="import-status"></span>
+    </div>
+    <div class="filters">
+      <label>Fonte <select id="f-source"><option value="">todas</option></select></label>
+      <label>Tipo <select id="f-kind">
+        <option value="typed">digitados</option><option value="voice">ditados por voz</option>
+        <option value="other">outros</option><option value="">todos</option></select></label>
+      <label><input type="checkbox" id="f-changed"> só os que mudaram</label>
+      <span class="muted" id="f-count"></span>
+    </div>
+    <div class="plist" id="plist"></div>
+    <button class="more" id="more" hidden>Mostrar mais</button>
+  </section>
+</main>
+<script>
+const T = '__TOKEN__';
+const KINDS = {typed: 'digitado', voice: 'ditado por voz', other: 'outro'};
+const CONTEXT_NAMES = {pouco: 'pouco', normal: 'normal', muito: 'muito'};
+let S = null, rows = [], shown = 0;
+
+async function api(path, body) {
+  const r = await fetch(path + (path.includes('?') ? '&' : '?') + 't=' + T,
+    body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  return r.json();
+}
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, ''); else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+function setStatus(id, text, bad) { const s = document.getElementById(id); s.textContent = text; s.classList.toggle('bad', !!bad); }
+
+async function load() {
+  S = await api('/api/state');
+  document.getElementById('g-accents').checked = S.accents;
+  document.getElementById('g-screen').checked = S.screen;
+  document.getElementById('model').textContent = S.model;
+  renderApps(); renderCounts(); renderJob(S.job);
+  const fs = document.getElementById('f-source');
+  if (fs.options.length === 1) for (const [k, v] of Object.entries(S.sources)) fs.append(el('option', {value: k}, v.name));
+}
+
+function defaults() {
+  return {on: true, mode: 'casual', context: 'normal', sources: Object.keys(S.sources), typed: true, screen: true};
+}
+async function saveApp(app, config) { await api('/api/settings', {app, config}); setStatus('apply-status', 'Mudou: clique em Aplicar'); }
+
+function renderApps() {
+  const box = document.getElementById('apps'); box.replaceChildren();
+  const list = [...S.apps].sort((a, b) => (!!b.config - !!a.config) || (b.running - a.running) || a.name.localeCompare(b.name));
+  for (const a of list) box.append(appRow(a));
+}
+function appRow(a) {
+  const c = a.config;
+  const id = 'app-' + a.app.replace(/[^\w]/g, '_');
+  const on = el('input', {type: 'checkbox', id, checked: !!c, onchange: async e => {
+    a.config = e.target.checked ? defaults() : null; await saveApp(a.app, a.config); row.replaceWith(appRow(a)); }});
+  let screenTag = null;
+  if (a.screen_state === 'reads') screenTag = el('span', {class: 'tag ok'}, 'a tela pode ser lida');
+  else if (a.screen_state === 'blind') screenTag = el('span', {class: 'tag warn'}, a.flagged
+    ? 'leitura ativada no atalho: feche e abra o app de novo' : 'não mostra o texto da tela');
+  const row = el('div', {class: 'app'},
+    el('div', {class: 'app-head'}, on, el('label', {for: id, class: 'name'}, a.name),
+      el('span', {class: 'mono muted'}, a.app), a.running ? el('span', {class: 'tag'}, 'aberto') : null, screenTag));
+  if (!c) return row;
+  const set = async (k, v) => { c[k] = v; await saveApp(a.app, c); };
+  const radio = (k, v, text) => el('label', {}, el('input', {type: 'radio', name: id + k, checked: c[k] === v, onchange: () => set(k, v)}), ' ' + text);
+  const src = Object.entries(S.sources).map(([k, s]) => el('label', {}, el('input', {type: 'checkbox', checked: c.sources.includes(k),
+    onchange: e => set('sources', e.target.checked ? [...c.sources, k] : c.sources.filter(x => x !== k))}), ' ' + s.name + ' ',
+    el('span', {class: 'muted'}, '(' + s.typed + ')')));
+  const pv = el('div', {class: 'preview', hidden: true});
+  const body = el('div', {class: 'app-body'},
+    el('div', {class: 'k'}, 'Modo'), el('div', {class: 'v'}, radio('mode', 'casual', 'casual'), radio('mode', 'formal', 'formal')),
+    el('div', {class: 'k'}, 'Contexto'), el('div', {class: 'v'}, el('select', {onchange: e => set('context', e.target.value)},
+      Object.entries(S.contexts).map(([k, n]) => el('option', {value: k, selected: c.context === k}, CONTEXT_NAMES[k] + ' (' + n + ' tokens)'))),
+      el('span', {class: 'muted'}, 'quanto texto ele lê antes da sua linha')),
+    el('div', {class: 'k'}, 'Prompts de'), el('div', {class: 'v'}, src),
+    el('div', {class: 'k'}, 'Também'), el('div', {class: 'v'},
+      el('label', {}, el('input', {type: 'checkbox', checked: c.typed, onchange: e => set('typed', e.target.checked)}), ' aprender o que eu digitar neste app'),
+      el('label', {}, el('input', {type: 'checkbox', checked: c.screen, onchange: e => set('screen', e.target.checked)}), ' ler a tela deste app')),
+    a.screen_state === 'blind' && a.launcher ? [el('div', {class: 'k'}, 'Leitura da tela'), el('div', {class: 'v'},
+      el('span', {class: 'muted'}, 'Apps feitos com Chromium ou Electron só mostram o texto se abrirem com ', el('span', {class: 'mono'}, '--force-renderer-accessibility'), '.'),
+      el('button', {class: 'small', onclick: async () => {
+        const r = await api('/api/launcher', {app: a.app, on: !a.flagged});
+        setStatus('apply-status', r.ok ? (a.flagged ? 'Atalho voltou ao original' : 'Atalho alterado: feche e abra o app de novo') : r.why, !r.ok);
+        await load(); }}, a.flagged ? 'tirar do atalho' : 'ativar no atalho'))] : null,
+    el('div', {class: 'k'}, ''), el('div', {class: 'v'}, el('button', {class: 'small', onclick: async () => {
+      if (!pv.hidden) { pv.hidden = true; return; }
+      const p = await api('/api/preview?app=' + encodeURIComponent(a.app));
+      pv.textContent = p.fits ? `Ele lê as ${p.fits} linhas mais novas de ${p.total} (as últimas aqui embaixo):\n\n` + p.lines.join('\n')
+        : 'Nada para ler ainda: escolha de onde vêm os prompts ou importe-os abaixo.';
+      pv.hidden = false; pv.scrollTop = pv.scrollHeight; }}, 'ver o que ele lê')),
+    pv);
+  row.append(body);
+  return row;
+}
+
+function renderCounts() {
+  const t = document.getElementById('counts'); t.replaceChildren(
+    el('tr', {}, el('th', {}, 'Fonte'), el('th', {}, 'digitados'), el('th', {}, 'por voz'), el('th', {}, 'outros')));
+  for (const s of Object.values(S.sources)) t.append(el('tr', {}, el('td', {}, s.name), el('td', {}, s.typed), el('td', {}, s.voice), el('td', {}, s.other)));
+}
+
+let polling = null;
+function renderJob(j) {
+  const p = document.getElementById('prog'), b = document.getElementById('import');
+  b.disabled = j.running; p.hidden = !j.running;
+  if (j.running) { p.max = j.total || 1; p.value = j.done; setStatus('import-status', j.total ? `${j.done} de ${j.total}` : 'lendo os prompts...'); }
+  else if (j.error) setStatus('import-status', j.error, true);
+  else if (j.finished) setStatus('import-status', 'Pronto. Clique em Aplicar para o teclado usar.');
+  if (j.running && !polling) polling = setInterval(async () => {
+    const s = await api('/api/state'); renderJob(s.job);
+    if (!s.job.running) { clearInterval(polling); polling = null; S = s; renderCounts(); renderApps(); loadPrompts(); }
+  }, 2000);
+}
+
+// the words of a that b changed, and the other way: a word diff (longest common subsequence)
+function diff(a, b) {
+  const x = a.split(/\s+/).filter(Boolean), y = b.split(/\s+/).filter(Boolean);
+  const n = x.length, m = y.length, L = Array.from({length: n + 1}, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const ox = [], oy = []; let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { ox.push([x[i++], 0]); oy.push([y[j++], 0]); }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) oy.push([y[j++], 1]);
+    else ox.push([x[i++], 1]);
+  }
+  return [ox, oy];
+}
+function words(list, tag) {
+  const out = [];
+  list.forEach(([w, ch], k) => { if (k) out.push(' '); out.push(ch ? el(tag, {}, w) : w); });
+  return out;
+}
+
+async function loadPrompts() {
+  const src = document.getElementById('f-source').value, kind = document.getElementById('f-kind').value;
+  rows = await api(`/api/prompts?source=${src}&kind=${kind}`);
+  if (document.getElementById('f-changed').checked) rows = rows.filter(r => r.fixed && r.fixed !== r.text || r.edit);
+  document.getElementById('f-count').textContent = rows.length + ' prompts';
+  shown = 0; document.getElementById('plist').replaceChildren(); more();
+}
+function more() {
+  const box = document.getElementById('plist');
+  for (const r of rows.slice(shown, shown + 60)) box.append(promptRow(r));
+  shown += 60; document.getElementById('more').hidden = shown >= rows.length;
+}
+function promptRow(r) {
+  const e = r.edit || {}, kind = e.kind || r.kind;
+  const final = e.text || (S.accents ? r.accented : null) || r.fixed || r.text;
+  const row = el('div', {class: 'p' + (e.skip ? ' skip' : '')});
+  const save = async patch => { r.edit = Object.assign({}, e, patch); await api('/api/edit', Object.assign({hash: r.hash}, r.edit));
+    row.replaceWith(promptRow(r)); setStatus('apply-status', 'Mudou: clique em Aplicar'); };
+  const [ox, oy] = diff(r.text, final);
+  const text = el('div', {},
+    kind === 'typed' ? el('div', {class: 'fixed'}, words(oy, 'ins')) : el('div', {class: 'fixed'}, r.text),
+    kind === 'typed' && final !== r.text ? el('div', {class: 'orig'}, words(ox, 'del')) : null,
+    el('div', {class: 'meta'}, (S.sources[r.source] || {}).name + ' · ' + KINDS[kind] + (r.when ? ' · ' + new Date(r.when * 1000).toLocaleDateString('pt-BR') : '') + (e.text ? ' · editado' : '')));
+  const acts = el('div', {class: 'acts'});
+  if (kind === 'typed') {
+    acts.append(el('button', {class: 'small', onclick: () => {
+      const ta = el('textarea', {}, final);
+      text.replaceChildren(ta, el('div', {}, el('button', {class: 'small', onclick: () => save({text: ta.value.trim() === final ? e.text : ta.value.trim()})}, 'salvar'), ' ',
+        el('button', {class: 'small', onclick: () => save({text: null})}, 'voltar à correção')));
+      ta.focus(); }}, 'editar'));
+    acts.append(el('button', {class: 'small', onclick: () => save({skip: !e.skip})}, e.skip ? 'usar' : 'não usar'));
+    acts.append(el('button', {class: 'small', onclick: () => save({kind: r.kind === 'typed' ? 'other' : null})}, 'não fui eu que digitei'));
+  } else {
+    acts.append(el('button', {class: 'small', onclick: () => save({kind: 'typed'})}, 'eu digitei este'));
+  }
+  row.append(text, acts);
+  return row;
+}
+
+document.getElementById('more').onclick = more;
+for (const id of ['f-source', 'f-kind', 'f-changed']) document.getElementById(id).onchange = loadPrompts;
+document.getElementById('g-accents').onchange = async e => { await api('/api/settings', {accents: e.target.checked}); S.accents = e.target.checked; loadPrompts(); setStatus('apply-status', 'Mudou: clique em Aplicar'); };
+document.getElementById('g-screen').onchange = async e => { await api('/api/settings', {screen: e.target.checked}); setStatus('apply-status', 'Mudou: clique em Aplicar'); };
+document.getElementById('import').onclick = async () => { const r = await api('/api/import', {}); if (r.error) setStatus('import-status', r.error, true); renderJob({running: true, done: 0, total: 0}); };
+document.getElementById('apply').onclick = async () => {
+  setStatus('apply-status', 'Recarregando o modelo...');
+  const r = await api('/api/apply', {});
+  setStatus('apply-status', r.ok ? 'Aplicado. O teclado volta em uns 12 segundos.' : 'Falhou: ' + r.error, !r.ok);
+};
+load().then(loadPrompts);
+</script>
+</body>
+</html>

@@ -119,7 +119,7 @@ ln -sfn "$venv" "$new/.venv"
 (cd decoder && find homerow -name '*.py' -print0 | xargs -0 cp --parents -t "$new")
 cp decoder/settings.env "$new/settings.env"
 cp -r decoder/lang "$new/"
-cp linux/naimer_linux.py linux/vkbd.py "$new/linux/"
+cp linux/naimer_linux.py linux/vkbd.py linux/screen.py linux/prompts.py linux/correct.py linux/config_ui.py linux/config.html "$new/linux/"
 if (( gpu )); then
     sp=$("$venv/bin/python" -c 'import nvidia, os; print(os.path.dirname(nvidia.__path__[0]))')/nvidia
     mkdir -p "$new/cuda/include"

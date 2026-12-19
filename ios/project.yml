@@ -1,0 +1,62 @@
+# The iPhone keyboard: a keyboard extension that sends each key to naimer-keyboard on your PC over Tailscale
+# (linux/phone.py) and applies its answers, and the app that carries it. Built by .github/workflows/ios.yml with
+# XcodeGen, unsigned: SideStore signs it with your own Apple Account when it installs it.
+name: NaimerPhone
+options:
+  bundleIdPrefix: io.github.craggrac
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    NAIMER_HOST: ""
+    CODE_SIGNING_ALLOWED: "NO"
+targets:
+  Naimer:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.craggrac.naimer
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Naimer
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NaimerHost: $(NAIMER_HOST)
+    entitlements:
+      path: App/Naimer.entitlements
+      properties:
+        com.apple.security.application-groups: [group.io.github.craggrac.naimer]
+    dependencies:
+      - target: NaimerKeys
+    scheme: {}
+  NaimerKeys:
+    type: app-extension
+    platform: iOS
+    sources: [Keyboard, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.craggrac.naimer.keys
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: Naimer
+        NaimerHost: $(NAIMER_HOST)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: false
+            PrefersRightToLeft: false
+            PrimaryLanguage: pt-BR
+            RequestsOpenAccess: true
+    entitlements:
+      path: Keyboard/NaimerKeys.entitlements
+      properties:
+        com.apple.security.application-groups: [group.io.github.craggrac.naimer]

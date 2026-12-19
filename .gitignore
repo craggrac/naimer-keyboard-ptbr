@@ -10,3 +10,7 @@ decoder/homerow/sentence/*.npz
 decoder/homerow/sentence/*.COPYRIGHT
 __pycache__/
 linux/core/build/
+ios/build/
+ios/*.xcodeproj/
+ios/Payload/
+ios/*.ipa

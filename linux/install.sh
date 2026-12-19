@@ -120,7 +120,7 @@ ln -sfn "$venv" "$new/.venv"
 (cd decoder && find homerow -name '*.py' -print0 | xargs -0 cp --parents -t "$new")
 cp decoder/settings.env "$new/settings.env"
 cp -r decoder/lang "$new/"
-cp linux/naimer_linux.py linux/vkbd.py linux/screen.py linux/prompts.py linux/correct.py linux/config_ui.py linux/config.html "$new/linux/"
+cp linux/naimer_linux.py linux/phone.py linux/vkbd.py linux/screen.py linux/prompts.py linux/correct.py linux/config_ui.py linux/config.html "$new/linux/"
 # naimer-core, the Mac app's typing logic built for Linux: it needs Swift, set up in $DATA/../swift if there is none
 if ! command -v swiftc >/dev/null && ! ls "$HOME"/.local/share/swift/*/usr/bin/swiftc >/dev/null 2>&1; then
     say "Downloading Swift $SWIFT_VERSION to build the typing core (about 900 MB, in ~/.local/share/swift)"

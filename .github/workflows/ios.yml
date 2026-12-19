@@ -1,0 +1,53 @@
+# Builds the iPhone keyboard (ios/) unsigned, for SideStore to sign with your own Apple Account as it installs it.
+# Run it by hand ("Run workflow") with your PC's Tailscale address to publish Naimer.ipa on the ios-latest release;
+# a push only checks that it builds.
+name: iOS
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "PC address on Tailscale (built in as the default; the app can change it)"
+        required: false
+        default: ""
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Build
+        run: |
+          cd ios
+          xcodebuild -project NaimerPhone.xcodeproj -scheme Naimer -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO NAIMER_HOST="${{ github.event.inputs.host }}" build | tail -n 40
+          test -d build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex
+      - name: Package
+        run: |
+          cd ios
+          app=build/Build/Products/Release-iphoneos/Naimer.app
+          # ad-hoc signatures carrying the entitlements, so SideStore knows the app group to give them
+          codesign -f -s - --entitlements Keyboard/NaimerKeys.entitlements "$app/PlugIns/NaimerKeys.appex"
+          codesign -f -s - --entitlements App/Naimer.entitlements "$app"
+          rm -rf Payload && mkdir Payload && cp -R "$app" Payload/
+          zip -qry Naimer.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Naimer-ipa
+          path: ios/Naimer.ipa
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-latest -y --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+          gh release create ios-latest ios/Naimer.ipa -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+            --title "iPhone keyboard (latest build)" \
+            --notes "Naimer.ipa: install it with SideStore. Built from $GITHUB_SHA."

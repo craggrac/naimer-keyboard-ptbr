@@ -4,7 +4,8 @@
 # cursor) and sends the changes that come later. They are typed through a Wayland virtual keyboard, accents included.
 # It also tells naimer-core the window in front (Hyprland), clicks, a password asked for in a terminal, and the text
 # around the field (screen.py). Double-tap the right Alt key to switch it on or off; SIGUSR1 switches it on, SIGUSR2 off.
-# While off every key passes through unchanged.
+# While off every key passes through unchanged. The iPhone keyboard (ios/) types through the same naimer-core over
+# Tailscale (phone.py): while the phone types, naimer-core's place is the phone and its answers go there.
 import collections
 import fcntl
 import glob
@@ -29,6 +30,7 @@ sys.path.insert(0, RT)
 os.environ.setdefault('HOMEROW_LAYOUT', 'qwerty')
 from homerow.keymap import KEY_OF  # noqa: E402
 sys.path.insert(0, ROOT)
+import phone  # noqa: E402
 import vkbd  # noqa: E402
 
 SUPPORT = os.path.expanduser(os.environ.get('NAIMER_SUPPORT') or '~/.local/share/naimer-keyboard/support')
@@ -301,6 +303,19 @@ class Keyboard:
         # key events read while waiting for naimer-core's answer to a key, handled after it (releases told at once)
         self.pending = collections.deque()
         self.sent_down = set()   # keys naimer-core was told went down, and not yet that they went up
+        # the iPhone keyboard: whom naimer-core types for ('pc' or 'phone'), and the ping that marks the switch (the
+        # changes naimer-core sends before its answer still belong to the place before)
+        self.route = 'pc'
+        self.fence = None
+        self.phone = None
+        self.phone_ids = {}      # naimer-core's id of a phone key -> the phone's own id
+        self.listener = None
+        if self.settings.get('phone', True) is not False:
+            try:
+                self.listener = phone.Listener()
+                log('iPhone keyboard: listening on', self.listener.where)
+            except OSError as e:
+                log('no iPhone keyboard:', e)
 
     @staticmethod
     def take_device(d):
@@ -391,18 +406,121 @@ class Keyboard:
     def take(self, m):
         if DEBUG:
             log('core', json.dumps(m, ensure_ascii=False)[:200])
-        if 'post' in m:
+        i = m.get('id')
+        if i is not None and i in self.phone_ids:
+            pid = self.phone_ids.pop(i)
+            if self.phone is not None:
+                self.phone.write(dict(m, id=pid))
+        elif i is not None and i == self.fence:
+            self.fence = None
+        elif 'post' in m:
             # naimer-core sends changes only while on (the last one as it switches off)
             d, t = m['post']
-            self.change(d, t)
+            to = self.route if self.fence is None else ('pc' if self.route == 'phone' else 'phone')
+            if to == 'phone':
+                if self.phone is not None:
+                    self.phone.write(m)
+            else:
+                self.change(d, t)
         elif 'ready' in m:
             self.ready = bool(m['ready'])
             if not self.ready:
                 raise SystemExit('the decoder did not load (see ~/.local/state/naimer-keyboard/core.log)')
             log('model loaded')
+            if self.phone is not None:
+                self.phone.write(dict(ready=True))
             if self.want_on:
                 self.want_on = False
                 self.switch(True)
+
+    def pc(self, msg):
+        """a message about the PC's own place, told only while naimer-core types for the PC"""
+        if self.route == 'pc':
+            self.core.write(msg)
+
+    # ---- the iPhone keyboard
+    def mark(self):
+        self.id += 1
+        self.fence = self.id
+        self.core.write(dict(t='ping', id=self.id))
+
+    def to_phone(self):
+        if self.route == 'phone':
+            return
+        self.route = 'phone'
+        self.core.write(dict(t='front', app='iphone', window='iphone', kind=None, terminal=False))
+        if self.guarded:
+            self.core.write(dict(t='guard', on=False))
+        if not self.on:
+            self.core.write(dict(t='on'))
+        self.mark()
+
+    def to_pc(self):
+        if self.route == 'pc':
+            return
+        self.route = 'pc'
+        self.tell_front()
+        if not self.on:
+            self.core.write(dict(t='off'))
+        if self.guarded:
+            self.core.write(dict(t='guard', on=True))
+        self.mark()
+
+    def phone_came(self, p, sel):
+        if self.phone is not None:
+            self.phone_gone(sel)
+        self.phone = p
+        sel.register(p, selectors.EVENT_READ, 'phone')
+        self.saw('iphone', p.name)
+        log('iPhone keyboard connected:', p.name)
+
+    def phone_gone(self, sel):
+        p, self.phone = self.phone, None
+        if p is None:
+            return
+        try:
+            sel.unregister(p)
+        except (KeyError, ValueError):
+            pass
+        p.close()
+        self.to_pc()
+        log('iPhone keyboard disconnected')
+
+    def phone_msg(self, m):
+        t = m.get('t')
+        p = self.phone
+        if t == 'ping':
+            p.write(dict(pong=m.get('id')))
+            return
+        if t == 'hello':
+            p.write(dict(ready=self.ready))
+            return
+        if not self.ready:
+            if t == 'key':
+                p.write(dict(id=m.get('id'), way='pass'))
+            return
+        try:
+            if t == 'key':
+                self.to_phone()
+                self.id += 1
+                self.phone_ids[self.id] = m.get('id')
+                self.core.write(dict(t='key', id=self.id, code=int(m['code']), mods=int(m.get('mods') or 0),
+                                     rep=bool(m.get('rep')),
+                                     time=p.time(m.get('time'))))
+            elif t == 'up':
+                self.core.write(dict(t='up', code=int(m['code']), time=p.time(m.get('time'))))
+            elif t == 'shift':
+                self.to_phone()
+                self.core.write(dict(t='shift', code=int(m['code']), down=bool(m.get('down')), time=p.time(m.get('time'))))
+            elif t == 'above':
+                self.to_phone()
+                self.core.write(dict(t='above', text='', before=str(m.get('before') or ''), after=str(m.get('after') or '')))
+            elif t == 'break':
+                if self.route == 'phone':
+                    self.core.write(dict(t='break', why=str(m.get('why') or 'mouse')))
+        except (KeyError, TypeError, ValueError):
+            if t == 'key':
+                p.write(dict(id=m.get('id'), way='pass'))
 
     def ask_key(self, code, rep, at):
         """naimer-core's answer to a key going down; the changes it sends meanwhile are typed first. The keys pressed and
@@ -449,7 +567,7 @@ class Keyboard:
             self.want_on = True
             log('switching on once the model has loaded')
             return
-        self.core.write(dict(t='on' if on else 'off'))
+        self.pc(dict(t='on' if on else 'off'))
         self.on = on
         if on:
             self.tell_front()
@@ -483,6 +601,7 @@ class Keyboard:
         if not self.on or self.guarded:
             self.through(ev)
             return
+        self.to_pc()
         if code in SHIFTS:
             if v != 2:
                 self.core.write(dict(t='shift', code=SHIFTS[code], down=v == 1, time=ev.timestamp()))
@@ -531,7 +650,7 @@ class Keyboard:
         cls = self.app or ''
         terminal = cls.lower() in TERMINALS
         kind = 'prompt' if terminal or cls in ASSISTANTS else None
-        self.core.write(dict(t='front', app=cls or None, window=self.window or None, kind=kind, terminal=terminal))
+        self.pc(dict(t='front', app=cls or None, window=self.window or None, kind=kind, terminal=terminal))
 
     def place(self, name, data):
         if name == 'activewindow':
@@ -564,12 +683,13 @@ class Keyboard:
         g = (self.app or '').lower() in TERMINALS and password_wait(self.front_pid())
         if g != self.guarded:
             self.guarded = g
-            self.core.write(dict(t='guard', on=g))
+            self.pc(dict(t='guard', on=g))
             log('password asked for: keys pass untouched' if g else 'password prompt over')
 
     # ---- the text on screen around the field (screen.py)
     def read_screen(self):
-        if self.screen is None or not self.on or not self.app or self.guarded or (self.app or '').lower() in TERMINALS:
+        if self.screen is None or not self.on or self.route != 'pc' or not self.app or self.guarded \
+                or (self.app or '').lower() in TERMINALS:
             return
         c = (self.settings.get('apps') or {}).get(self.app) or {}
         if c.get('screen') is False:
@@ -583,7 +703,7 @@ class Keyboard:
             log('screen', json.dumps(r, ensure_ascii=False)[:300])
         if not r.get('ok') or self.screen_for != (self.window, self.pid) or r.get('pid') != self.pid:
             return
-        self.core.write(dict(t='above', text=r.get('above') or '', before=r.get('before') or '', after=r.get('after') or ''))
+        self.pc(dict(t='above', text=r.get('above') or '', before=r.get('before') or '', after=r.get('after') or ''))
 
     def saw(self, cls, title):
         # the apps you typed in, for naimer-keyboard config to list (class and the last title seen, nothing typed)
@@ -627,6 +747,8 @@ class Keyboard:
         for m in self.mice:
             sel.register(m, selectors.EVENT_READ, 'mouse')
         sel.register(self.core, selectors.EVENT_READ, 'core')
+        if self.listener is not None:
+            sel.register(self.listener, selectors.EVENT_READ, 'phone-listen')
         if self.screen is not None:
             sel.register(self.screen, selectors.EVENT_READ, 'screen')
         if self.hypr.sock:
@@ -654,6 +776,8 @@ class Keyboard:
                 self.rescan(sel)
                 scanned = time.monotonic()
             self.check_guard()
+            if self.phone is not None and self.phone.stale():
+                self.phone_gone(sel)
             for k, _ in ready:
                 what = k.data
                 if what == 'key':
@@ -677,8 +801,23 @@ class Keyboard:
                         continue
                     if self.on and any(ev.type == E.EV_KEY and ev.value == 1 for ev in evs):
                         # a click can move the cursor: the line is over, and the text around it is read again
-                        self.core.write(dict(t='break', why='mouse'))
+                        self.pc(dict(t='break', why='mouse'))
                         self.read_screen()
+                elif what == 'phone-listen':
+                    p = self.listener.accept()
+                    if p is not None:
+                        self.phone_came(p, sel)
+                        p.write(dict(ready=self.ready))
+                elif what == 'phone':
+                    if k.fileobj is not self.phone:
+                        continue
+                    try:
+                        for m in self.phone.lines():
+                            if DEBUG:
+                                log('phone', json.dumps(m, ensure_ascii=False)[:200])
+                            self.phone_msg(m)
+                    except EOFError:
+                        self.phone_gone(sel)
                 elif what == 'core':
                     try:
                         for m in self.core.lines():
@@ -713,6 +852,10 @@ class Keyboard:
             except OSError:
                 pass
         self.out.close()
+        if self.phone is not None:
+            self.phone.close()
+        if self.listener is not None:
+            self.listener.close()
         self.core.stop()
         if self.screen is not None:
             self.screen.stop()

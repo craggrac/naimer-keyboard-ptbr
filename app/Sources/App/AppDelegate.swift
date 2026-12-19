@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["layout": "qwerty", "decoder": "sent", "holdPinMs": 200,
-                                                  "maxRewriteChars": 96, "rewriteWords": 4, "slips": true,
+                                                  "maxRewriteChars": 400, "rewriteWords": 50, "slips": true,
                                                   "chatNames": true, "wordDeleteByField": true])
         port = Control.serve { [weak self] cmd in self?.command(cmd) ?? "off" }
         Log.event("app-started", [("trusted", Permission.trusted ? 1 : 0)])
@@ -72,6 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showLoading(!up)
             }
             e.onTrustLost = { [weak self] in self?.trustLost() }
+            e.onHandOff = { [weak self] in
+                guard let self, self.isOn else { return }
+                Log.event("off-left-option-hand-alone")
+                self.setOn(false)
+            }
             guard e.start() else {
                 Log.event("on-failed")
                 retryAtUnlock()

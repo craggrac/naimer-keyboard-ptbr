@@ -53,6 +53,7 @@ public final class KeyTap {
     private let onBreak: (String) -> Void
     public var onKeyUp: ((UInt16, TimeInterval) -> Void)?
     public var onModifier: ((UInt16, UInt64, TimeInterval) -> Void)?
+    public var remap: ((UInt16, CGEventFlags) -> UInt16?)?
     public var clearEachBackspace = false
     public var mark: Character?
     public var trusted: () -> Bool = { AXIsProcessTrusted() }
@@ -63,6 +64,7 @@ public final class KeyTap {
     private var layout: [Character: UInt16] = [:]
     private var own = OwnEvents()
     private var upSwallowed = Set<UInt16>()
+    private var remapped: [UInt16: UInt16] = [:]
 
     public init(onKey: @escaping (TapKey) -> TapAction, onBreak: @escaping (String) -> Void) {
         self.onKey = onKey
@@ -148,6 +150,7 @@ public final class KeyTap {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             own.forget()
             upSwallowed.removeAll()
+            remapped.removeAll()
             guard trusted() else {
                 onBreak("trust-lost")
                 return passed
@@ -174,7 +177,13 @@ public final class KeyTap {
             onBreak("mouse")
             return passInOrder(event)
         }
-        let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        var code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        if let to = type == .keyUp ? remapped.removeValue(forKey: code)
+            : remapped[code] ?? remap?(code, event.flags).flatMap({ $0 == KeyTap.returnKeyCode ? $0 : nil }) {
+            if type == .keyDown { remapped[code] = to }
+            KeyTap.become(event, to)
+            code = to
+        }
         if type == .keyUp {
             onKeyUp?(code, KeyTap.time(of: event))
             if upSwallowed.remove(code) != nil { return nil }
@@ -202,6 +211,11 @@ public final class KeyTap {
         post(KeyTap.plan(deleteCount: deleteCount, text: text, clearingSuggestion: clearing, clearEach: clearEachBackspace,
                          mark: mark, keyFor: keyFor))
         return thenPass ? passInOrder(event) : nil
+    }
+
+    static func become(_ event: CGEvent, _ to: UInt16) {
+        event.setIntegerValueField(.keyboardEventKeycode, value: Int64(to))
+        if to == returnKeyCode { event.keyboardSetUnicodeString(stringLength: 1, unicodeString: [13]) }
     }
 
     private func passInOrder(_ event: CGEvent) -> Unmanaged<CGEvent>? {

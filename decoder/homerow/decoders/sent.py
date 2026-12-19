@@ -60,6 +60,14 @@ def _open():
                 os.environ['HOMEROW_SENT_FRONT'] = recent
             if 'HOMEROW_SENT_PLACES' not in os.environ:
                 os.environ['HOMEROW_SENT_PLACES'] = REC.places(kinds)
+            # the mode's own text first (how a casual or a formal line reads), your own newest lines after it
+            from homerow import lang as LANG
+            prime = LANG.mode_path('front.txt') if LANG.PT else None
+            if prime:
+                os.environ['HOMEROW_SENT_FRONT'] = prime + (':' + recent if recent else '')
+            extra = LANG.mode_path('memory.txt') if LANG.PT else None
+            if extra:
+                os.environ['HOMEROW_SENT_TEXT'] = extra + (':' + earlier if earlier else '')
         if REC.on():
             os.environ.setdefault('HOMEROW_SLIPS_FILE', REC.SLIPS)
         else:

@@ -58,11 +58,13 @@ class Tab:
         return self._version if P is None else self._version + P.tag
 
     def known_columns(self, col):
+        from homerow.sentence.rows import KNOWN_INDEX
         t = bytearray(self.symtab)
         for c, k in col.items():
             for x in {c, c.upper()}:
-                if 32 <= ord(x) < 127 and 0 <= self.KNOWN + ord(x) - 32 < 256:
-                    t[self.KNOWN + ord(x) - 32] = 48 + k
+                i = KNOWN_INDEX.get(x)
+                if i is not None and 0 <= self.KNOWN + i < 256:
+                    t[self.KNOWN + i] = 48 + k
         self.symtab = bytes(t)
 
     def _on(self):

@@ -25,6 +25,11 @@ def _hand():
 LAYOUT = _layout()
 HAND = _hand()
 COLUMNS = dict(NORMAN if LAYOUT == 'norman' else QWERTY)
+from homerow import lang as _lang
+if _lang.PT:
+    # Portuguese: each letter with an accent is one more reading of its letter's key, so "nao" typed reads "não"
+    for _k, _chars in list(COLUMNS.items()):
+        COLUMNS[_k] = _chars + ''.join(_lang.ACCENTED.get(_c, '') for _c in _chars)
 SHIFTED = {':': ';', '?': '/', '"': "'", '<': ',', '>': '.'}
 HOME_KEYS = 'asetgynioh'
 KEY_OF = {}

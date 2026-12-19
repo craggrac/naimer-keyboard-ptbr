@@ -12,6 +12,10 @@ CANDS = {}
 for _k in HOME_KEYS:
     CANDS[_k, 0] = ''.join((c for c in CANDIDATES[_k] if not needs_shift(c)))
     CANDS[_k, 1] = ''.join((c for c in CANDIDATES[_k] if needs_shift(c)))
+# the characters a code can hold exactly ("known": a letter typed with its own key, or picked): printable ASCII, then
+# the letters of the keys beyond it (Portuguese accents)
+KNOWN_CHARS = [chr(o) for o in range(32, 127)] + sorted((c for c in KEY_OF if ord(c) > 126))
+KNOWN_INDEX = {c: i for i, c in enumerate(KNOWN_CHARS)}
 CHAR_TOKEN = {}
 for _c, _k in KEY_OF.items():
     _s = int(needs_shift(_c))

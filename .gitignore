@@ -1,0 +1,11 @@
+# a development runtime made in decoder/ from the upstream release (tools/eval_decoder.py runs it)
+decoder/.venv
+decoder/cuda
+decoder/models
+decoder/data/
+decoder/homerow/sentence/*.tsv
+decoder/homerow/sentence/*.txt
+decoder/homerow/sentence/*.json
+decoder/homerow/sentence/*.npz
+decoder/homerow/sentence/*.COPYRIGHT
+__pycache__/

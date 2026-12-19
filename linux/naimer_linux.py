@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import time
+import unicodedata
 
 import evdev
 from evdev import UInput, ecodes as E
@@ -21,6 +22,8 @@ RT = os.path.expanduser(os.environ.get('NAIMER_RT') or '~/.local/share/naimer-ke
 sys.path.insert(0, RT)
 os.environ.setdefault('HOMEROW_LAYOUT', 'qwerty')
 from homerow.keymap import COLUMNS, KEY_OF, SHIFTED  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vkbd  # noqa: E402
 
 SUPPORT = os.path.expanduser(os.environ.get('NAIMER_SUPPORT') or '~/.local/share/naimer-keyboard/support')
 DOUBLE_TAP = 0.4
@@ -51,6 +54,10 @@ HOME = {E.KEY_A, E.KEY_S, E.KEY_D, E.KEY_F, E.KEY_G, E.KEY_H, E.KEY_J, E.KEY_K, 
 SHIFTS = {E.KEY_LEFTSHIFT: 'L', E.KEY_RIGHTSHIFT: 'R'}
 MODS = {E.KEY_LEFTCTRL, E.KEY_RIGHTCTRL, E.KEY_LEFTALT, E.KEY_LEFTMETA, E.KEY_RIGHTMETA}
 SHIFT_OF = {b: s for s, b in SHIFTED.items()}
+
+
+def fold(c):
+    return unicodedata.normalize('NFD', c)[:1]
 
 
 def shifted(c):
@@ -157,6 +164,13 @@ class Keyboard:
             d.grab()
         log('keyboards:', ', '.join(d.name for d in self.devs))
         self.dec = Decoder()
+        self.vk_dirty = False
+        try:
+            self.vk = vkbd.VirtualKeyboard(set(KEY_OF) | {chr(o) for o in range(32, 127)} | set('\u2019\u2018\u201c\u201d'))
+            log('typing through a Wayland virtual keyboard')
+        except OSError as e:
+            self.vk = None
+            log('no Wayland virtual keyboard (%s): typing through uinput, without accents' % e)
         self.hypr = Hypr()
         self.on = False
         self.want_on = False
@@ -220,6 +234,10 @@ class Keyboard:
 
     # ---- output
     def emit(self, code, value):
+        if self.vk_dirty:
+            # what the virtual keyboard typed is handled before any key of the uinput keyboard comes after it
+            self.vk_dirty = False
+            self.vk.roundtrip()
         self.out.write(E.EV_KEY, code, value)
         self.out.syn()
         (self.vdown.add if value else self.vdown.discard)(code)
@@ -242,10 +260,19 @@ class Keyboard:
         n = 0
         while n < min(len(text), len(self.shown)) and text[n] == self.shown[n]:
             n += 1
+        if self.vk is not None:
+            try:
+                self.vk.type(text[n:], backspaces=len(self.shown) - n)
+                self.vk_dirty = True
+                self.shown = text
+                return
+            except OSError as e:
+                log('the virtual keyboard failed (%s): typing through uinput, without accents' % e)
+                self.vk = None
         for _ in range(len(self.shown) - n):
             self.tap(E.KEY_BACKSPACE)
         for c in text[n:]:
-            k = US.get(c) or US.get({'\u2019': "'", '\u2018': "'", '\u201c': '"', '\u201d': '"'}.get(c, '?'))
+            k = US.get(c) or US.get(fold(c)) or US.get({'\u2019': "'", '\u2018': "'", '\u201c': '"', '\u201d': '"'}.get(c, '?'))
             self.tap(*k)
         self.shown = text
 
@@ -257,6 +284,9 @@ class Keyboard:
                     self.emit(s, 1)
         if ev.value == 0 and ev.code not in self.vdown:
             return
+        if self.vk_dirty:
+            self.vk_dirty = False
+            self.vk.roundtrip()
         self.out.write(E.EV_KEY, ev.code, ev.value)
         self.out.syn()
         if ev.value == 1:

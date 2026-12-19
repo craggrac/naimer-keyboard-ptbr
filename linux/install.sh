@@ -114,7 +114,12 @@ mkdir -p "$new/models" "$new/linux"
 tar xzf "$tmp/naimer-keyboard-runtime-$ver.tar.gz" -C "$new"
 for pair in "${models[@]}"; do ln -sfn "$DATA/models/${pair#*=}" "$new/models/${pair%%=*}"; done
 ln -sfn "$venv" "$new/.venv"
-cp linux/naimer_linux.py "$new/linux/"
+# this fork's decoder over the release's: its code, its settings and the Portuguese lists (the release keeps what is
+# not in the repository: the model, the slip tables and the English lists)
+(cd decoder && find homerow -name '*.py' -print0 | xargs -0 cp --parents -t "$new")
+cp decoder/settings.env "$new/settings.env"
+cp -r decoder/lang "$new/"
+cp linux/naimer_linux.py linux/vkbd.py "$new/linux/"
 if (( gpu )); then
     sp=$("$venv/bin/python" -c 'import nvidia, os; print(os.path.dirname(nvidia.__path__[0]))')/nvidia
     mkdir -p "$new/cuda/include"

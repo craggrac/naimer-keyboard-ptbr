@@ -5,6 +5,7 @@ import re
 import sys
 import unicodedata
 from homerow.keymap import KEY_OF
+from homerow import lang as LANG
 MEMORY = [0.0039, [1, 1, 1, 1], [0, 0.4, 0.2, 0], [42, 15, 12.4, 11]]
 SESSION = 1500
 LINES_BYTES = 1 << 20
@@ -155,7 +156,7 @@ class Place:
         self.base, self.session, self.F, self.lines = (list(base), [], None, 0)
 
 class Engine:
-    WARM = 'please send the notes from this morning to everyone on the team'
+    WARM = 'manda as fotos de ontem pro pessoal do grupo quando puder' if LANG.PT else 'please send the notes from this morning to everyone on the team'
     lf = lb = lwant = None
     lt = ''
 
@@ -658,7 +659,7 @@ def edge_mark(keys, w):
     return 0 < d <= most and any((slips(code[:p] + code[p + 1:], w[:p] + w[p + 1:]) < d for p in edge))
 
 def _slips(SD, keys, code, w, most):
-    own = [chr(k - SD.KNOWN + 32) if k >= SD.KNOWN else None for k in keys]
+    own = [SD.known_char(k) if k >= SD.KNOWN else None for k in keys]
     it = keys.translate(SD.UNKNOWN).translate(SD.COLS)
     m, big = (len(code), most + 1)
     before, prev = (None, [min(j, big) for j in range(m + 1)])
@@ -762,8 +763,11 @@ def slip_table(S, R, here, scale, cscale, spell):
         tab = ST.Tab(T, scale=scale, KEY0=R.KEY0, KNOWN=S.KNOWN, SP=S.SP)
     if hand:
         tab.marks = tuple(sorted({R.KEYIDX[KEY_OF[c]] for c in ',.?\'"' if c in KEY_OF}))
-    if spell:
-        tab.spelling(ST.contracted(spell, os.path.join(here, 'contractions.tsv')), {c: R.KEYIDX[k] for c, k in KEY_OF.items() if c.isalpha() and c.islower()}, apos=None if "'" in KEY_OF else S.CODE.get("'"))
+    if spell or LANG.PT:
+        contractions = LANG.path('contractions.tsv') if LANG.PT else os.path.join(here, 'contractions.tsv')
+        pairs = ST.contracted(spell, contractions) if contractions else spell
+        if pairs:
+            tab.spelling(pairs, {c: R.KEYIDX[k] for c, k in KEY_OF.items() if c.isalpha() and c.islower()}, apos=None if "'" in KEY_OF else S.CODE.get("'"))
     return tab
 
 def open_engine():
@@ -775,7 +779,7 @@ def open_engine():
         _model_file(folder, f)
     from homerow.sentence import live as L, search as S, memory as M, model, rows as R
     import mlx.core as mx
-    mx.set_cache_limit(int(os.environ.get('HOMEROW_SENT_CACHE_MB') or 1024) << 20)
+    mx.set_cache_limit(int(os.environ.get('HOMEROW_SENT_CACHE_MB') or 128) << 20)
     w, tok = model.load(folder)
     enc = lambda s: tok.encode(s, add_special_tokens=False).ids
     first = getattr(model, 'first_token', None)
@@ -816,8 +820,15 @@ def open_engine():
     here = os.path.dirname(os.path.abspath(__file__))
     if os.environ.get('HOMEROW_SENT_SPELL', '').strip() not in ('', '0'):
         from homerow.sentence import sliptab as ST
-        spell = ST.misspelled(os.path.join(here, 'misspelled.tsv'))
-        real = ST.dictionary(os.path.join(here, 'dictionary.txt'))
+        if LANG.PT:
+            # Portuguese: its own misspellings (if any) and its own dictionary
+            p = LANG.mode_path('misspelled.tsv')
+            spell = ST.misspelled(p) if p else {}
+            p = LANG.path('dictionary.txt')
+            real = ST.dictionary(p) if p else frozenset()
+        else:
+            spell = ST.misspelled(os.path.join(here, 'misspelled.tsv'))
+            real = ST.dictionary(os.path.join(here, 'dictionary.txt'))
     cscale = float(os.environ.get('HOMEROW_SENT_SLIPCTX') or 0)
     S.TAB = slip_table(S, R, here, scale, cscale, spell)
     limit = os.environ.get('HOMEROW_SENT_LIMIT', '0.12')
@@ -825,6 +836,8 @@ def open_engine():
     live.yields = os.environ.get('HOMEROW_SENT_IDLE_YIELD', '').strip() not in ('', '0')
     weights = os.environ.get('HOMEROW_SENT_WORDS', '8,3')
     wfile = _path(os.environ.get('HOMEROW_SENT_WORDS_FILE') or os.path.join(folder, 'words.tsv'))
+    if LANG.PT and LANG.mode_path('words.tsv'):
+        wfile = LANG.mode_path('words.tsv')
     if weights.strip() and (os.path.isfile(wfile) or os.environ.get('HOMEROW_SENT_WORDS')):
         from homerow.sentence import words as WD
         d1, d2, d0 = ([float(x) for x in weights.split(',')] + [0.0])[:3]
@@ -876,7 +889,7 @@ def open_engine():
         for p in _files('HOMEROW_DOMAINS'):
             before.update(_part('domains', ST.listed, p) or {})
         live.sites = ST.load(before, float(share))
-    coding = (S.SP, R.NL, lambda k, s: R.KEY0 + 2 * R.KEYIDX[k] + s, lambda c: S.KNOWN + ord(c) - 32 if c in KEY_OF else S.CODE.get(c), lambda c: S.CODE.get(c))
+    coding = (S.SP, R.NL, lambda k, s: R.KEY0 + 2 * R.KEYIDX[k] + s, lambda c: (S.known_code(c) or S.CODE.get(c)) if c in KEY_OF else S.CODE.get(c), lambda c: S.CODE.get(c))
     reply = None
     rlive = False
     e = Engine(live, tok, front, mem, coding, reply, places)

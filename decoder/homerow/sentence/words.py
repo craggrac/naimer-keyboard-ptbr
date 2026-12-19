@@ -1,8 +1,10 @@
 # How often people write each word (data/words.tsv): a finished word that is no word at all pays for it.
 import math
 import re
-PART = re.compile("[A-Z]?[a-z']+|[A-Z]+(?![a-z])")
-ANY = re.compile("[A-Za-z']+")
+# letters with the accents Portuguese writes, beside ASCII's
+_LO, _UP = ('a-záàâãéêíóôõúüç', 'A-ZÁÀÂÃÉÊÍÓÔÕÚÜÇ')
+PART = re.compile("[%s]?[%s']+|[%s]+(?![%s])" % (_UP, _LO, _UP, _LO))
+ANY = re.compile("[%s%s']+" % (_LO, _UP))
 
 def words_in(text):
     return {x.strip("'").lower() for x in ANY.findall(text)}

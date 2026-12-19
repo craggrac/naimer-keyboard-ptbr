@@ -1,0 +1,84 @@
+# Naimer Keyboard em português (Linux)
+
+Fork do [Naimer Keyboard](https://github.com/jackn11/naimer-keyboard) que escreve **português do Brasil** e roda no
+**Linux**. Você digita só com as dez teclas da fileira do meio, e um modelo de linguagem rodando no seu PC descobre as
+palavras, **com os acentos**: você nunca digita acento, ele põe sozinho.
+
+```
+gl;l j jdl dkfkfl jdjf kjlfr ;ffs, kjll fd sjfk
+↓
+tô no ônibus chego em dez minutos
+```
+
+## O que mudou em relação ao original
+
+- **Português.** Cada tecla também vale pelas letras acentuadas da sua coluna (`a` vale por q a z á à â ã, `d` por e
+  d c é ê ç, e assim por diante). O modelo (Llama 3.2 1B, que já fala português) escolhe a palavra; listas de palavras
+  do português do Brasil (legendas e tweets) e o dicionário do LibreOffice dizem o que é palavra e o que é erro.
+- **Modo casual e modo formal.** O casual escreve como numa conversa (vc, pq, tá, né, kkkk); o formal escreve texto
+  cuidado e trata abreviação de chat como erro. O padrão é o casual.
+- **Linux.** Em vez do app de Mac, um serviço lê o teclado (evdev), escreve por um teclado virtual do Wayland (por isso
+  sai acento em qualquer layout) e roda o modelo na placa NVIDIA (CUDA) ou no processador.
+- **Mais leve e rápido.** Traz as otimizações do fork do [sdraeger](https://github.com/sdraeger/naimer-keyboard)
+  (atenção rápida, projeções juntas, menos memória de vídeo, sem espera ocupada no servidor).
+
+## Precisão
+
+Medida com `tools/eval_decoder.py`, digitando tecla por tecla:
+
+| Conjunto | Palavras certas |
+|---|---|
+| 171 mensagens casuais (`tools/ptbr/casual-test.txt`) | 98% |
+| 120 tweets reais (`tools/ptbr/tweets-test.txt`, com os erros de digitação de quem escreveu) | 93% |
+
+Sem o texto de exemplo do modo casual no começo, o mesmo modelo acertava 78% das mensagens: é ele que diz ao modelo
+que aquilo é uma conversa em português.
+
+## Instalar
+
+Precisa de Linux com Wayland (testado no Hyprland), seu usuário no grupo `input`, `uv`, `curl`, `ssh-keygen`, systemd
+e uns 3 GB de disco. Placa NVIDIA é recomendada; sem ela roda no processador, mais devagar.
+
+```
+git clone https://github.com/SEU_USUARIO/naimer-keyboard-ptbr.git
+cd naimer-keyboard-ptbr
+linux/install.sh
+```
+
+O instalador baixa o modelo e o resto do original (conferindo a assinatura do autor) e põe por cima o código e as
+listas deste fork.
+
+## Usar
+
+- **Toque duas vezes no Alt da direita** para ligar ou desligar. Desligado, o teclado funciona normal.
+- Digite cada letra com a tecla da fileira do meio que fica na coluna dela:
+
+  | Tecla | a | s | d | f | g | h | j | k | l | ; |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | Letras | q a z á à â ã | w s x | e d c é ê ç | r f v | t g b | y h n | u j m ú ü | i k , í | o l . ó ô õ | p ; / ' |
+
+- **Palavra errada?** Aperte os dois Shifts juntos e solte: Shift esquerdo primeiro troca a última palavra, Shift direito
+  primeiro troca a linha inteira. Repita para a próxima opção.
+- Para uma letra exata, aperte a tecla dela (`e` dá sempre e) ou segure a tecla da fileira do meio um instante.
+- Enter mantém o que está na tela. Cada linha terminada com Enter fica no seu PC e ensina o teclado a escrever como
+  você.
+
+## Comandos
+
+```
+naimer-keyboard on | off
+naimer-keyboard modo casual | formal
+naimer-keyboard lingua pt | en
+naimer-keyboard status | logs | restart | uninstall
+```
+
+## De onde vêm os dados
+
+- Contagem de palavras: [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (legendas do OpenSubtitles,
+  CC BY-SA 4.0) e os tweets do [ToLD-Br](https://github.com/JAugusto97/ToLD-Br) (CC BY-SA 4.0); refeitas com
+  `tools/ptbr/build_data.py` e `tools/ptbr/tweets.py`.
+- Dicionário: VERO, o corretor do LibreOffice (LGPL 3 / MPL 2).
+- Modelo: Llama 3.2 1B (Llama 3.2 Community License), o mesmo do original.
+
+O código continua sob a [PolyForm Noncommercial 1.0.0](LICENSE): uso, mudança e distribuição só para fins não
+comerciais. Required Notice: Copyright Jack Naimer.

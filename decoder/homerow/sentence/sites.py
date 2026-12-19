@@ -99,7 +99,7 @@ class Sites:
         return {'sites_typed': self.typed, 'sites_seen': self.seen}
 
     def _known(self, code, out):
-        at = [(i, chr(b - SD.KNOWN + 32)) for i, b in enumerate(code) if b >= SD.KNOWN]
+        at = [(i, SD.known_char(b)) for i, b in enumerate(code) if b >= SD.KNOWN]
         return {x: v for x, v in out.items() if all((x[i] == c for i, c in at))}
 
     def whole(self, code, front=True):

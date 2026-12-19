@@ -274,8 +274,9 @@ def check(typed, text, fixed, slips, continues, plain=None, exact=False, split=F
             xw = xw if word_ok(tw, xw, fw, False, True, exact) else held(tw, xw, fw, exact)
         out.append(xw)
     return ''.join(out)
-UP = str.maketrans('abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-LOW = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+_LOWER = ''.join(sorted({c for c in KEY_OF if c.isalpha() and c.islower() and len(c.upper()) == 1} | set('abcdefghijklmnopqrstuvwxyz')))
+UP = str.maketrans(_LOWER, _LOWER.upper())
+LOW = str.maketrans(_LOWER.upper(), _LOWER)
 
 def caps_set(k):
     return {c.upper() for c in COLUMNS[k]}
@@ -292,7 +293,7 @@ def uncapped(r, shade=None):
             if i in W and (v is None or set(v) == caps_set(r.typed[i])):
                 fixed.pop(i, None)
                 U.add(i)
-            elif v is not None and len(v) == 1 and ('A' <= v <= 'Z'):
+            elif v is not None and len(v) == 1 and v.isalpha() and v.isupper():
                 fixed[i] = v.lower()
                 U.add(i)
                 W.add(i)
@@ -749,10 +750,9 @@ def run_next_reply(dec, req, finals=None):
     return {'id': rid, 'changes': changes}
 
 def between(fd, last):
-    end = last + POLL_MS / 1000
-    while time.monotonic() < end:
-        if select.select([fd], [], [], 0)[0]:
-            return
+    wait = last + POLL_MS / 1000 - time.monotonic()
+    if wait > 0:
+        select.select([fd], [], [], wait)
 
 def serve(dec, proto, fd=0, finals=None):
     buf = b''

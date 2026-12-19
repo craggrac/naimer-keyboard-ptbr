@@ -7,10 +7,23 @@ from homerow.sentence import rows as R
 INF = float('inf')
 K = 16
 KNOWN = 128 if R.KEY0 + 2 * len(HOME_KEYS) <= 128 else 160
+NK = min(len(R.KNOWN_CHARS), 256 - KNOWN)
+KCH = R.KNOWN_CHARS[:NK]
+
+
+def known_char(b):
+    """the character a known code holds"""
+    return KCH[b - KNOWN]
+
+
+def known_code(c):
+    """the known code of character c, or None"""
+    i = R.KNOWN_INDEX.get(c)
+    return KNOWN + i if i is not None and i < NK else None
 SLIP = dict(rate=0.065, stray=0.18, repeated=0.15, near=0.32, missed=0.18, swapped=0.09, nospace=0.03, xspace=0.02, spswap=0.03, second=0.1)
 CODE = {chr(o): R.CHAR0 + o - 32 for o in range(32, 127)}
 CODE.update({c: t for c, (t, _) in R.CHAR_TOKEN.items()})
-UNKNOWN = bytes((CODE[chr(b - KNOWN + 32)] if KNOWN <= b < KNOWN + 95 else b for b in range(256)))
+UNKNOWN = bytes((CODE[known_char(b)] if KNOWN <= b < KNOWN + NK else b for b in range(256)))
 NEARS = {}
 for _k in HOME_KEYS:
     _w = [SL.NEAR_WEIGHT[SL.pair_kind(_k, o)] for o in SL.NEIGHBOURS[_k]]
@@ -27,11 +40,11 @@ def code_of(s):
         return None
 TAKES = True
 SLIP_MAX_KEYS, SLIP_MAX_LENGTH, SLIP_MAX_DISTANCE = (40, 2, 2)
-STAND = bytes((1 if R.KEY0 <= t < KNOWN and (t - R.KEY0) % 2 or (KNOWN <= t < KNOWN + 95 and R.needs_shift(chr(t - KNOWN + 32))) else 0 for t in range(256)))
-HELD = bytes((1 if KNOWN <= t < KNOWN + 95 and (not R.needs_shift(chr(t - KNOWN + 32))) else 0 for t in range(256)))
+STAND = bytes((1 if R.KEY0 <= t < KNOWN and (t - R.KEY0) % 2 or (KNOWN <= t < KNOWN + NK and R.needs_shift(known_char(t))) else 0 for t in range(256)))
+HELD = bytes((1 if KNOWN <= t < KNOWN + NK and (not R.needs_shift(known_char(t))) else 0 for t in range(256)))
 SHK = bytes((1 if R.KEY0 <= t < KNOWN and (t - R.KEY0) % 2 else 0 for t in range(256)))
 MARKS = False
-MARK = bytes((1 if HELD[t] and (not chr(t - KNOWN + 32).isalnum()) else 0 for t in range(256)))
+MARK = bytes((1 if HELD[t] and (not known_char(t).isalnum()) else 0 for t in range(256)))
 STAND_M = bytes((STAND[t] | MARK[t] for t in range(256)))
 HELD_M = bytes((HELD[t] & 1 - MARK[t] for t in range(256)))
 COLS = bytes((R.KEY0 + 2 * ((t - R.KEY0) // 2) if R.KEY0 <= t < KNOWN else t for t in range(256)))
@@ -304,7 +317,7 @@ def token_strings(tok, vocab):
     ids = [i for i in range(min(tok.get_vocab_size(), vocab)) if i not in special]
     out = [None] * vocab
     for i, s in zip(ids, tok.decode_batch([[i] for i in ids], skip_special_tokens=False)):
-        out[i] = s if s and all((32 <= ord(c) <= 126 or c == '\n' for c in s)) else None
+        out[i] = s if s and all((32 <= ord(c) <= 126 or c == '\n' or c in R.KEY_OF for c in s)) else None
     return out
 
 class Tokens:
@@ -342,7 +355,7 @@ class Tokens:
         a = self.by[s].get(code.translate(UNKNOWN) if max(code) >= KNOWN else code)
         if a is None or max(code) < KNOWN:
             return a
-        fixed = [(j + s, chr(b - KNOWN + 32)) for j, b in enumerate(code) if b >= KNOWN]
+        fixed = [(j + s, known_char(b)) for j, b in enumerate(code) if b >= KNOWN]
         a = a[[all((self.S[i][j] == c for j, c in fixed)) for i in a]]
         return a if len(a) else None
 

@@ -1,11 +1,37 @@
 #!/bin/bash
-# naimer-keyboard on Linux: switch the keyboard on or off, and look after its service.
+# naimer-keyboard on Linux: switch the keyboard on or off, choose its mode and language, and look after its service.
 set -euo pipefail
 S=naimer-keyboard.service
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/naimer-keyboard"
+SUP="$DATA/support"
+restart() { systemctl --user restart "$S"; echo "Recarregando o modelo (uns 10 segundos)."; }
 case "${1:-help}" in
-    on) systemctl --user kill -s USR1 "$S" ;;
-    off) systemctl --user kill -s USR2 "$S" ;;
+    on | ligar) systemctl --user kill -s USR1 "$S" ;;
+    off | desligar) systemctl --user kill -s USR2 "$S" ;;
+    modo | mode)
+        case "${2:-}" in
+            casual | formal)
+                mkdir -p "$SUP"
+                printf '%s\n' "$2" > "$SUP/mode"
+                echo "Modo: $2"
+                restart
+                ;;
+            "") echo "Modo: $(cat "$SUP/mode" 2>/dev/null || echo casual)" ;;
+            *) echo "modo casual | formal" >&2; exit 2 ;;
+        esac
+        ;;
+    lingua | lang)
+        case "${2:-}" in
+            pt | en)
+                mkdir -p "$SUP"
+                printf '%s\n' "$2" > "$SUP/lang"
+                echo "Língua: $2"
+                restart
+                ;;
+            "") echo "Língua: $(cat "$SUP/lang" 2>/dev/null || echo pt)" ;;
+            *) echo "lingua pt | en" >&2; exit 2 ;;
+        esac
+        ;;
     status) systemctl --user --no-pager status "$S" ;;
     logs) journalctl --user -u "$S" -n "${2:-50}" --no-pager ;;
     start | stop | restart) systemctl --user "$1" "$S" ;;
@@ -14,15 +40,16 @@ case "${1:-help}" in
         rm -f "$HOME/.config/systemd/user/$S"
         systemctl --user daemon-reload
         rm -rf "$DATA/rt" "$DATA/venv" "$DATA/models"
-        say=$DATA/support
-        echo "Removed. What it learned from your typing is kept in $say: remove it with rm -rf $(printf %q "$DATA")"
+        echo "Removido. O que ele aprendeu com a sua digitação ficou em $SUP: apague com rm -rf $(printf %q "$DATA")"
         rm -f "$HOME/.local/bin/naimer-keyboard"
         ;;
     *)
         cat <<EOF
-naimer-keyboard on | off      switch the keyboard on or off (or double-tap the right Alt key)
-naimer-keyboard status        the service's state
-naimer-keyboard logs [N]      its last N lines of log
+naimer-keyboard on | off             liga ou desliga (ou toque duas vezes no Alt da direita)
+naimer-keyboard modo [casual|formal] mostra ou troca o modo (casual: conversa; formal: texto cuidado)
+naimer-keyboard lingua [pt|en]       mostra ou troca a língua
+naimer-keyboard status               estado do serviço
+naimer-keyboard logs [N]             as últimas N linhas do log
 naimer-keyboard start | stop | restart
 naimer-keyboard uninstall
 EOF

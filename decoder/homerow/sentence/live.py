@@ -46,8 +46,8 @@ class Beside:
 
 class Steps:
     __slots__ = ('S0', 'cache', 'LP', 'tails', 'voc', 'child', 'total', 'R0', 'used')
-    ROWS, COLS = (128, 24)
-    BYTES = 1 << 29
+    ROWS, COLS = (96, 24)
+    BYTES = 1 << 27
 
     def __init__(self, S0):
         self.S0, self.cache, self.LP, self.voc, self.child, self.used = (S0, None, S0.LP, S0.voc, {}, set())
@@ -160,7 +160,7 @@ def letters(keys):
     out = []
     for b in keys:
         if b >= SD.KNOWN:
-            out.append(chr(b - SD.KNOWN + 32))
+            out.append(SD.known_char(b))
         elif b >= R.KEY0:
             k = HOME_KEYS[(b - R.KEY0) // 2]
             out.append(k.upper() if (b - R.KEY0) % 2 else k)
@@ -181,7 +181,7 @@ class Live(SD.Search):
     _inword = None
     _seen = None
 
-    def __init__(self, w, tok, memory=None, beam=4, inner=16, delta=8.0, rate=0.01, keep=64, end=2.0, lam=1.0, rho=0.8, same=1, slip=None, few=4, retry=16.0, limit=None, cut=SD.INF, apart=False):
+    def __init__(self, w, tok, memory=None, beam=4, inner=16, delta=8.0, rate=0.01, keep=32, end=2.0, lam=1.0, rho=0.8, same=1, slip=None, few=4, retry=16.0, limit=None, cut=SD.INF, apart=False):
         SD.Search.__init__(self, tok, w.W['model.embed_tokens.weight'].shape[0], lam=lam, beam=beam, inner=inner, rho=rho, delta=float(delta), same=same, slip=dict(slip) if slip is not None else dict(SD.SLIP, rate=rate), side=1, settle=6, joined=False, few=few, retry=retry, cut=cut, apart=apart)
         self.w, self.dev, self.dt = (w, 'mlx', w.dt)
         self.EOT = first_token(w, tok)
@@ -683,7 +683,7 @@ class Live(SD.Search):
             ids = np.concatenate(ids_by[lo:hi]) if hi > lo else np.zeros(0, np.int64)
             letters_ = [self.T.S[t][s:] for t in ids]
             if known and len(ids):
-                fixed = [(j, chr(b - SD.KNOWN + 32)) for j, b in enumerate(c) if b >= SD.KNOWN]
+                fixed = [(j, SD.known_char(b)) for j, b in enumerate(c) if b >= SD.KNOWN]
                 ok = np.array([all((x[j] == ch for j, ch in fixed)) for x in letters_], bool)
                 ids, letters_ = (ids[ok], [x for x, k in zip(letters_, ok) if k])
             n, groups = (len(c), {})

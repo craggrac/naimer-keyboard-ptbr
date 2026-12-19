@@ -1,3 +1,5 @@
+> **Este é um fork em português do Brasil, para Linux: leia o [LEIAME](LEIAME.md).** Below is the upstream README.
+
 # Naimer Keyboard
 
 Type with ten keys. Your fingers stay on the home row, each key stands for its whole column, and a language model running on your Mac works out which words you meant.

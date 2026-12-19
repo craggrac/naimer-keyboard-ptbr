@@ -9,3 +9,4 @@ decoder/homerow/sentence/*.json
 decoder/homerow/sentence/*.npz
 decoder/homerow/sentence/*.COPYRIGHT
 __pycache__/
+linux/core/build/

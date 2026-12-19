@@ -65,11 +65,12 @@ def _open():
             prime = LANG.mode_path('front.txt') if LANG.PT else None
             if prime:
                 os.environ['HOMEROW_SENT_FRONT'] = prime + (':' + recent if recent else '')
-            extra = LANG.mode_path('memory.txt') if LANG.PT else None
-            if extra:
-                os.environ['HOMEROW_SENT_TEXT'] = extra + (':' + earlier if earlier else '')
             # the apps set up in naimer-keyboard config: a place each, with its own text
             from homerow import profiles as PR
+            extra = LANG.mode_path('memory.txt') if LANG.PT else None
+            if extra:
+                own_prompts = PR.memory_file()
+                os.environ['HOMEROW_SENT_TEXT'] = ':'.join(x for x in (extra, own_prompts, earlier) if x)
             own = PR.places()
             if own:
                 os.environ['HOMEROW_SENT_PLACES'] = ','.join([os.environ['HOMEROW_SENT_PLACES']] + ['%s=%s' % (k, p) for k, p, _ in own])

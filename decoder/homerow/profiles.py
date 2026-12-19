@@ -14,6 +14,8 @@ EDITS = os.path.join(SUPPORT, 'prompts-edits.json')
 TYPED = os.path.join(SUPPORT, 'typed.jsonl')
 # the amount of context: tokens of text before the lines (the model reads them once, when the app is first used)
 CONTEXT = {'pouco': 800, 'normal': 2000, 'muito': 5000}
+# on held-out prompts (tools/bench.py), 800 tokens read as well as 5000 at well under half the time a key
+DEFAULT_CONTEXT = 'pouco'
 PREFIX = 'app:'
 
 
@@ -47,12 +49,12 @@ def settings():
 
 
 def prompt_lines(sources, accents=True):
-    """your typed prompts from these sources, fixed (and with accents, unless turned off), oldest first"""
+    """your typed prompts from these sources (None: all of them), fixed (and with accents, unless turned off), oldest first"""
     edits = _json(EDITS, {})
     got = []
     for r in _lines(PROMPTS):
         e = edits.get(r.get('hash')) or {}
-        if (e.get('kind') or r.get('kind')) != 'typed' or r.get('source') not in sources or e.get('skip'):
+        if (e.get('kind') or r.get('kind')) != 'typed' or (sources is not None and r.get('source') not in sources) or e.get('skip'):
             continue
         t = e.get('text') or (r.get('accented') if accents else None) or r.get('fixed') or r.get('text')
         if isinstance(t, str) and t.strip():
@@ -97,6 +99,20 @@ def _mode_text(mode):
         return []
 
 
+def memory_file():
+    """every typed prompt you kept (fixed, from any source), written as a text the decoder's word memory reads, one prompt
+    a chat; None when there are none. The memory makes the words and word runs you use likelier in every app."""
+    s = settings()
+    if _json(APPS, {}).get('memory') is False or os.environ.get('NAIMER_PROMPT_MEMORY') == '0':
+        return None
+    lines = prompt_lines(None, s['accents'])
+    if not lines:
+        return None
+    path = os.path.join(SUPPORT, 'memory-prompts.txt')
+    _write_private(path, '\n\n'.join(lines) + '\n')
+    return path
+
+
 def places():
     """(place name, text file, tokens) for every app switched on, its text file written anew"""
     s = settings()
@@ -112,7 +128,7 @@ def places():
             lines += typed_lines(app)
         path = os.path.join(SUPPORT, 'place-%s.txt' % ''.join(ch if ch.isalnum() or ch in '.-_' else '_' for ch in app))
         _write_private(path, '\n'.join(lines) + '\n')
-        out.append((PREFIX + app, path, CONTEXT.get(c.get('context'), CONTEXT['normal'])))
+        out.append((PREFIX + app, path, CONTEXT.get(c.get('context'), CONTEXT[DEFAULT_CONTEXT])))
     return out
 
 

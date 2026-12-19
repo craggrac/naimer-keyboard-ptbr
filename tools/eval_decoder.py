@@ -31,7 +31,8 @@ class Server:
             e.setdefault('CUDA_HOME', os.path.join(DECODER, 'cuda'))
         self.err = open(os.environ.get('EVAL_STDERR', '/dev/null'), 'w')
         py = os.path.join(DECODER, '.venv', 'bin', 'python')
-        self.p = subprocess.Popen([py if os.path.exists(py) else sys.executable, '-m', 'homerow.server', '--decoder', 'sent'],
+        keep = ['--keep-stderr'] if os.environ.get('EVAL_STDERR') else []
+        self.p = subprocess.Popen([py if os.path.exists(py) else sys.executable, '-m', 'homerow.server', '--decoder', 'sent'] + keep,
                                   cwd=DECODER, env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True)
         hello = json.loads(self.p.stdout.readline() or '{}')
         if not hello.get('ready'):
@@ -77,6 +78,10 @@ def main():
     ap.add_argument('--pause', action='store_true', help='take the reading shown after a pause at the end')
     ap.add_argument('--json', help='write the results here')
     ap.add_argument('--pace', type=float, default=0.15, help='seconds from one key to the next (the decoder reads on between keys)')
+    ap.add_argument('--app', help='the app the lines are typed in (its profile from apps.json, if it has one)')
+    ap.add_argument('--warm', type=float, default=0, help='seconds the decoder idles after loading, as it does before you '
+                    'first type (it reads the app texts then)')
+    ap.add_argument('--gap', type=float, default=0, help='seconds of idle before each line, as between your lines')
     a = ap.parse_args()
     env = dict(x.split('=', 1) for x in a.set)
     for k, v in env.items():
@@ -88,6 +93,8 @@ def main():
     if a.limit:
         lines = lines[:a.limit]
     srv = Server(env)
+    if a.warm:
+        time.sleep(a.warm)
     words = right = right_f = lines_ok = 0
     ms = []
     bad = []
@@ -107,6 +114,8 @@ def main():
                 fixed[str(i)] = c
         ctx = '\n'.join(lines[max(0, n - a.context):n]) + '\n' if a.context and n else ''
         got = ''
+        if a.gap:
+            srv.pause(a.gap)
         for i in range(1, len(typed) + 1):
             t = time.perf_counter()
             if i > 1 and a.pace:
@@ -115,7 +124,7 @@ def main():
             last = t
             r = srv.ask(op='decode', typed=''.join(typed[:i]), fixed={k: v for k, v in fixed.items() if int(k) < i},
                         live=True, slips=True, exact_shift=True, shift_slips=True, mark_slips=True, run=n + 1,
-                        run_offset=0, context=ctx)
+                        run_offset=0, context=ctx, **({'context_app': a.app} if a.app else {}))
             ms.append((time.perf_counter() - t) * 1000)
             got = r.get('text') or got
         if a.pause:

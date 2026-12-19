@@ -43,7 +43,21 @@ enum Keys {
         "a": "qaz", "s": "wsx", "e": "edc", "t": "rfv", "g": "tgb",
         "y": "yhn", "n": "ujm", "i": "ik,", "o": "ol.", "h": "p;/'",
     ]
-    static let columns: [Character: String] = layoutName == "norman" ? normanColumns : qwertyColumns
+    // the language the decoder writes, as decoder/homerow/lang.py reads it: HOMEROW_LANG, else the file "lang" in the
+    // support folder, else Portuguese (this fork's own)
+    static let language: String = {
+        let env = ProcessInfo.processInfo.environment
+        if let l = env["HOMEROW_LANG"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !l.isEmpty { return l }
+        let support = env["NAIMER_SUPPORT"] ?? NSHomeDirectory() + "/Library/Application Support/Naimer Keyboard"
+        let f = (try? String(contentsOfFile: support + "/lang", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return f.map { $0.lowercased() }.flatMap { $0.isEmpty ? nil : $0 } ?? "pt"
+    }()
+    // Portuguese: each letter with an accent is one more reading of its letter's key (lang.py's ACCENTED)
+    static let accented: [Character: String] = language == "pt"
+        ? ["a": "áàâã", "e": "éê", "i": "í", "o": "óôõ", "u": "úü", "c": "ç"] : [:]
+    static let columns: [Character: String] = (layoutName == "norman" ? normanColumns : qwertyColumns).mapValues { chars in
+        chars + chars.compactMap { accented[$0] }.joined()
+    }
     static let shifted: [Character: Character] = [":": ";", "?": "/", "\"": "'", "<": ",", ">": "."]
 
     static let keyOf: [Character: Character] = {
@@ -131,7 +145,7 @@ enum Keys {
 
     static let table: [UInt16: (Character, Character)] = layoutName == "norman" ? norman : qwerty
 
-    static let typeable: Set<Character> = Set(table.values.flatMap { [$0.0, $0.1] })
+    static let typeable: Set<Character> = Set(table.values.flatMap { [$0.0, $0.1] }).union(keyOf.keys)
 }
 
 enum Hand: String {

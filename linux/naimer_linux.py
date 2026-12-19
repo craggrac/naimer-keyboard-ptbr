@@ -1,16 +1,22 @@
-# Naimer Keyboard for Linux: the front end that the macOS app (app/) is on the Mac.
-# It grabs the keyboards through evdev, turns the home-row keys into the decoder's key names, asks the decoder
-# (homerow.server, the same process the Mac app starts) for the reading of the line, and types the reading through a
-# uinput keyboard, rewriting what changed with Backspace. Double-tap the right Alt key to switch it on or off;
-# SIGUSR1 switches it on, SIGUSR2 off. While off every key passes through unchanged.
+# Naimer Keyboard for Linux: what KeyTap and the window watchers are in the Mac app (app/).
+# It grabs the keyboards through evdev and hands every key to naimer-core (linux/core: the Mac app's own typist, decoder
+# client, both-Shift gestures and holds), which answers each key (let it through, drop it, or change the text before the
+# cursor) and sends the changes that come later. They are typed through a Wayland virtual keyboard, accents included.
+# It also tells naimer-core the window in front (Hyprland), clicks, a password asked for in a terminal, and the text
+# around the field (screen.py). Double-tap the right Alt key to switch it on or off; SIGUSR1 switches it on, SIGUSR2 off.
+# While off every key passes through unchanged.
+import collections
+import fcntl
+import glob
 import json
 import os
-import select
 import selectors
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import termios
 import time
 import unicodedata
 
@@ -21,21 +27,40 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 RT = os.path.expanduser(os.environ.get('NAIMER_RT') or '~/.local/share/naimer-keyboard/rt')
 sys.path.insert(0, RT)
 os.environ.setdefault('HOMEROW_LAYOUT', 'qwerty')
-from homerow.keymap import COLUMNS, KEY_OF, SHIFTED  # noqa: E402
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from homerow.keymap import KEY_OF  # noqa: E402
+sys.path.insert(0, ROOT)
 import vkbd  # noqa: E402
 
 SUPPORT = os.path.expanduser(os.environ.get('NAIMER_SUPPORT') or '~/.local/share/naimer-keyboard/support')
+CORE = os.environ.get('NAIMER_CORE') or os.path.join(ROOT, 'naimer-core')
 DOUBLE_TAP = 0.4
-HOLD = float(os.environ.get('NAIMER_HOLD') or 0.2)
 DEBUG = os.environ.get('NAIMER_DEBUG', '') not in ('', '0')
-ENTER_WAIT = 2.0
-CONTEXT_CHARS = 1500
+KEY_WAIT = 3.0
+EVIOCSCLOCKID = 0x400445a0
+GUARD_EVERY = 0.3
 TERMINALS = {'kitty', 'foot', 'footclient', 'alacritty', 'org.wezfurlong.wezterm', 'com.mitchellh.ghostty', 'ghostty',
              'konsole', 'org.kde.konsole', 'gnome-terminal-server', 'org.gnome.terminal', 'org.gnome.ptyxis', 'xterm',
              'tilix', 'com.raggesilver.blackbox', 'wezterm', 'st', 'urxvt'}
+# where you write to a coding agent, as a terminal is: the decoder reads these lines as prompts
+ASSISTANTS = {'com.t3tools.T3Code', 'claude-desktop', 'com.anthropic.Claude', 'chatgpt', 'opencode'}
 
-# the U.S. layout: character -> (key code, shift)
+# evdev key codes and the Mac's (what naimer-core reads), U.S. layout
+MAC = {E.KEY_A: 0, E.KEY_S: 1, E.KEY_D: 2, E.KEY_F: 3, E.KEY_H: 4, E.KEY_G: 5, E.KEY_Z: 6, E.KEY_X: 7, E.KEY_C: 8,
+       E.KEY_V: 9, E.KEY_B: 11, E.KEY_Q: 12, E.KEY_W: 13, E.KEY_E: 14, E.KEY_R: 15, E.KEY_Y: 16, E.KEY_T: 17,
+       E.KEY_1: 18, E.KEY_2: 19, E.KEY_3: 20, E.KEY_4: 21, E.KEY_6: 22, E.KEY_5: 23, E.KEY_EQUAL: 24, E.KEY_9: 25,
+       E.KEY_7: 26, E.KEY_MINUS: 27, E.KEY_8: 28, E.KEY_0: 29, E.KEY_RIGHTBRACE: 30, E.KEY_O: 31, E.KEY_U: 32,
+       E.KEY_LEFTBRACE: 33, E.KEY_I: 34, E.KEY_P: 35, E.KEY_ENTER: 36, E.KEY_L: 37, E.KEY_J: 38, E.KEY_APOSTROPHE: 39,
+       E.KEY_K: 40, E.KEY_SEMICOLON: 41, E.KEY_BACKSLASH: 42, E.KEY_COMMA: 43, E.KEY_SLASH: 44, E.KEY_N: 45,
+       E.KEY_M: 46, E.KEY_DOT: 47, E.KEY_TAB: 48, E.KEY_SPACE: 49, E.KEY_GRAVE: 50, E.KEY_BACKSPACE: 51,
+       E.KEY_ESC: 53, E.KEY_KPENTER: 76, E.KEY_DELETE: 117, E.KEY_HOME: 115, E.KEY_END: 119, E.KEY_PAGEUP: 116,
+       E.KEY_PAGEDOWN: 121, E.KEY_LEFT: 123, E.KEY_RIGHT: 124, E.KEY_DOWN: 125, E.KEY_UP: 126}
+SHIFTS = {E.KEY_LEFTSHIFT: 56, E.KEY_RIGHTSHIFT: 60}
+# naimer-core's Modifiers bits
+M_SHIFT, M_CONTROL, M_OPTION, M_COMMAND, M_CAPS = 1, 2, 4, 8, 16
+MODS = {E.KEY_LEFTCTRL: M_CONTROL, E.KEY_RIGHTCTRL: M_CONTROL, E.KEY_LEFTALT: M_OPTION, E.KEY_LEFTMETA: M_COMMAND,
+        E.KEY_RIGHTMETA: M_COMMAND}
+
+# the U.S. layout, for typing through uinput when there is no Wayland virtual keyboard: character -> (key code, shift)
 US = {}
 for _row, _shifted, _codes in (
         ("`1234567890-=", "~!@#$%^&*()_+", [E.KEY_GRAVE] + [getattr(E, 'KEY_%d' % d) for d in (1, 2, 3, 4, 5, 6, 7, 8, 9, 0)] + [E.KEY_MINUS, E.KEY_EQUAL]),
@@ -48,51 +73,31 @@ for _row, _shifted, _codes in (
 US[' '] = (E.KEY_SPACE, False)
 US['\n'] = (E.KEY_ENTER, False)
 US['\t'] = (E.KEY_TAB, False)
-CHAR = {k: c for c, (k, s) in US.items() if not s}      # key code -> its unshifted character
-SHIFT_CHAR = {k: c for c, (k, s) in US.items() if s}
-HOME = {E.KEY_A, E.KEY_S, E.KEY_D, E.KEY_F, E.KEY_G, E.KEY_H, E.KEY_J, E.KEY_K, E.KEY_L, E.KEY_SEMICOLON}
-SHIFTS = {E.KEY_LEFTSHIFT: 'L', E.KEY_RIGHTSHIFT: 'R'}
-MODS = {E.KEY_LEFTCTRL, E.KEY_RIGHTCTRL, E.KEY_LEFTALT, E.KEY_LEFTMETA, E.KEY_RIGHTMETA}
-SHIFT_OF = {b: s for s, b in SHIFTED.items()}
 
 
 def fold(c):
     return unicodedata.normalize('NFD', c)[:1]
 
 
-def shifted(c):
-    return SHIFT_OF.get(c) or c.upper()
-
-
 def log(*a):
     print(time.strftime('%H:%M:%S'), *a, file=sys.stderr, flush=True)
 
 
-class Decoder:
-    """homerow.server as a child process: one JSON request a line on its stdin, answers on its stdout"""
+class Lines:
+    """a child process spoken to one JSON object a line"""
 
-    def __init__(self):
-        env = dict(os.environ, PYTHONUNBUFFERED='1', NAIMER_SUPPORT=SUPPORT)
-        cuda = os.path.join(RT, 'cuda')
-        if os.path.isdir(cuda):
-            env.setdefault('CUDA_HOME', cuda)
-        os.makedirs(SUPPORT, mode=0o700, exist_ok=True)
-        self.p = subprocess.Popen([sys.executable, '-m', 'homerow.server', '--decoder', 'sent'], cwd=RT, env=env,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    def __init__(self, cmd, env=None, cwd=None, err=None):
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env, cwd=cwd,
+                                  start_new_session=True)
         os.set_blocking(self.p.stdout.fileno(), False)
         self.buf = b''
-        self.ready = False
-        self.id = 0
 
     def fileno(self):
         return self.p.stdout.fileno()
 
-    def send(self, **q):
-        self.id += 1
-        q['id'] = self.id
-        self.p.stdin.write((json.dumps(q) + '\n').encode())
+    def write(self, obj):
+        self.p.stdin.write((json.dumps(obj) + '\n').encode())
         self.p.stdin.flush()
-        return self.id
 
     def lines(self):
         try:
@@ -100,27 +105,34 @@ class Decoder:
         except BlockingIOError:
             return []
         if not chunk:
-            raise EOFError('the decoder stopped (exit %s)' % self.p.poll())
+            raise EOFError('stopped (exit %s)' % self.p.poll())
         self.buf += chunk
         *done, self.buf = self.buf.split(b'\n')
-        return [json.loads(x) for x in done if x.strip()]
+        out = []
+        for x in done:
+            try:
+                out.append(json.loads(x))
+            except ValueError:
+                pass
+        return out
 
     def stop(self):
-        self.p.terminate()
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(3)
+        except subprocess.TimeoutExpired:
+            self.p.terminate()
 
 
-class Screen:
+class Screen(Lines):
     """screen.py, the reader of the text around the field (AT-SPI), under the system Python that has PyGObject"""
 
     def __init__(self):
-        self.p = subprocess.Popen(['/usr/bin/python3', os.path.join(ROOT, 'screen.py')], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        os.set_blocking(self.p.stdout.fileno(), False)
-        self.buf = b''
+        super().__init__(['/usr/bin/python3', os.path.join(ROOT, 'screen.py')], err=subprocess.DEVNULL)
         self.waiting = None
-
-    def fileno(self):
-        return self.p.stdout.fileno()
 
     def ask(self, pid):
         if self.waiting is not None and time.monotonic() - self.waiting < 1:
@@ -131,27 +143,10 @@ class Screen:
         return True
 
     def lines(self):
-        try:
-            chunk = os.read(self.fileno(), 1 << 16)
-        except BlockingIOError:
-            return []
-        if not chunk:
-            raise EOFError
-        self.buf += chunk
-        *done, self.buf = self.buf.split(b'\n')
-        out = []
-        for x in done:
-            try:
-                r = json.loads(x)
-            except ValueError:
-                continue
-            if not r.get('ready'):
-                self.waiting = None
-                out.append(r)
+        out = [r for r in super().lines() if not r.get('ready')]
+        if out:
+            self.waiting = None
         return out
-
-    def stop(self):
-        self.p.terminate()
 
 
 def app_settings():
@@ -161,6 +156,44 @@ def app_settings():
         return s if isinstance(s, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def password_wait(root):
+    """a terminal under process ROOT asks for a password: one of its ttys reads lines with echo off, as sudo and ssh do
+    (the Mac app's PasswordTTY.waits)"""
+    if not root:
+        return False
+    seen, todo, ttys = set(), [root], set()
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        for f in glob.glob('/proc/%d/task/*/children' % p):
+            try:
+                todo += [int(x) for x in open(f).read().split()]
+            except (OSError, ValueError):
+                pass
+        try:
+            t = os.readlink('/proc/%d/fd/0' % p)
+        except OSError:
+            continue
+        if t.startswith('/dev/pts/'):
+            ttys.add(t)
+    for t in ttys:
+        try:
+            fd = os.open(t, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            lflag = termios.tcgetattr(fd)[3]
+        except termios.error:
+            continue
+        finally:
+            os.close(fd)
+        if lflag & termios.ICANON and not lflag & termios.ECHO:
+            return True
+    return False
 
 
 class Hypr:
@@ -190,6 +223,14 @@ class Hypr:
         except OSError as e:
             log('no Hyprland events:', e)
 
+    def active(self):
+        try:
+            env = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=self.sig) if self.sig else None
+            w = json.loads(subprocess.run(['hyprctl', 'activewindow', '-j'], capture_output=True, timeout=1, env=env).stdout or b'{}')
+            return w if isinstance(w, dict) else {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+
     def events(self):
         try:
             chunk = self.sock.recv(1 << 16)
@@ -217,9 +258,14 @@ class Keyboard:
             keys |= set(d.capabilities().get(E.EV_KEY, []))
         self.out = UInput({E.EV_KEY: sorted(keys | {k for k, _ in US.values()})}, name='naimer-keyboard')
         for d in self.devs:
-            d.grab()
+            self.take_device(d)
         log('keyboards:', ', '.join(d.name for d in self.devs))
-        self.dec = Decoder()
+        env = dict(os.environ, NAIMER_SUPPORT=SUPPORT, NAIMER_RT=RT, PYTHONUNBUFFERED='1')
+        if os.path.isdir(os.path.join(RT, 'cuda')):
+            env.setdefault('CUDA_HOME', os.path.join(RT, 'cuda'))
+        os.makedirs(SUPPORT, mode=0o700, exist_ok=True)
+        self.core = Lines([CORE], env=env, cwd=RT)
+        self.ready = False
         self.vk_dirty = False
         try:
             self.vk = vkbd.VirtualKeyboard(set(KEY_OF))
@@ -235,25 +281,35 @@ class Keyboard:
                 self.screen = Screen()
             except OSError as e:
                 log('no screen reading:', e)
-        self.pid = None
-        self.screen_for = None
         self.on = False
         self.want_on = False
         self.down = set()        # keys held on the real keyboards
         self.vdown = set()       # keys held on the uinput keyboard
+        self.swallowed = set()   # keys naimer-core took: their release goes nowhere
         self.ralt_tap = 0.0
         self.ralt_clean = False
         self.caps = False
         self.window = ''
-        self.kind = None
         self.app = None
+        self.pid = None
+        self.guarded = False
+        self.guard_at = 0.0
+        self.composing = False
+        self.screen_for = None
         self.seen_apps = {}
-        self.context = {}
-        self.runs = 0
-        self.shift_order = []
-        self.shift_clean = False
-        self.alt = None
-        self.reset()
+        self.id = 0
+        # key events read while waiting for naimer-core's answer to a key, handled after it (releases told at once)
+        self.pending = collections.deque()
+        self.sent_down = set()   # keys naimer-core was told went down, and not yet that they went up
+
+    @staticmethod
+    def take_device(d):
+        # its events stamped with the monotonic clock, naimer-core's: how long a key was held is the keyboard's own time
+        try:
+            fcntl.ioctl(d.fd, EVIOCSCLOCKID, struct.pack('i', time.CLOCK_MONOTONIC))
+        except OSError:
+            pass
+        d.grab()
 
     @staticmethod
     def wanted(d):
@@ -263,43 +319,6 @@ class Keyboard:
             return d.name == only
         return (d.name != 'naimer-keyboard' and 'virtual' not in d.name.lower() and 'ydotool' not in d.name.lower()
                 and E.KEY_A in keys and E.KEY_SPACE in keys and E.EV_REL not in d.capabilities())
-
-    # ---- the line being typed
-    def reset(self):
-        self.typed = []
-        self.fixed = {}
-        self.capspos = []
-        self.shown = ''
-        self.asked = 0
-        self.alt = None
-        self.press_at = {}
-        # answers to requests sent before this line began are for another line
-        self.applied = self.dec.id
-
-    def commit(self):
-        if self.shown:
-            ctx = self.context.get(self.window, '') + self.shown
-            self.context[self.window] = ctx[-CONTEXT_CHARS:]
-        self.reset()
-
-    def request(self, op='decode', typed=None, **more):
-        typed = ''.join(self.typed) if typed is None else typed
-        q = dict(op=op, typed=typed, fixed={str(i): v for i, v in self.fixed.items() if i < len(typed)}, live=True,
-                 slips=True, exact_shift=True, shift_slips=True, mark_slips=True, run=self.runs,
-                 context=self.context.get(self.window, ''), run_offset=0)
-        if self.capspos:
-            q['caps'] = [i for i in self.capspos if i < len(typed)]
-            q['caps_slips'] = True
-        if self.kind:
-            q['context_kind'] = self.kind
-        if self.app:
-            q['context_app'] = self.app
-        q.update(more)
-        return self.dec.send(**q)
-
-    def ask(self):
-        if self.typed:
-            self.asked = self.request()
 
     # ---- output
     def emit(self, code, value):
@@ -317,7 +336,7 @@ class Keyboard:
             if shift:
                 self.emit(E.KEY_LEFTSHIFT, 1)
             else:
-                for s in (E.KEY_LEFTSHIFT, E.KEY_RIGHTSHIFT):
+                for s in SHIFTS:
                     if s in self.vdown:
                         self.emit(s, 0)
         self.emit(code, 1)
@@ -325,54 +344,115 @@ class Keyboard:
         if shift:
             self.emit(E.KEY_LEFTSHIFT, 0)
 
-    def show(self, text):
-        n = 0
-        while n < min(len(text), len(self.shown)) and text[n] == self.shown[n]:
-            n += 1
+    def change(self, d, text):
+        """Backspace d times, then type text"""
+        if not d and not text:
+            return
         if self.vk is not None:
             try:
-                self.vk.type(text[n:], backspaces=len(self.shown) - n)
+                # Shift held on the uinput keyboard would capitalize the virtual keyboard's letters
+                for s in SHIFTS:
+                    if s in self.vdown:
+                        self.emit(s, 0)
+                self.vk.type(text, backspaces=d)
                 self.vk_dirty = True
-                self.shown = text
                 return
             except OSError as e:
                 log('the virtual keyboard failed (%s): typing through uinput, without accents' % e)
                 self.vk = None
-        for _ in range(len(self.shown) - n):
+        for _ in range(d):
             self.tap(E.KEY_BACKSPACE)
-        for c in text[n:]:
+        for c in text:
             k = US.get(c) or US.get(fold(c)) or US.get({'\u2019': "'", '\u2018': "'", '\u201c': '"', '\u201d': '"'}.get(c, '?'))
             self.tap(*k)
-        self.shown = text
 
     def through(self, ev):
-        # a key the keyboard does not read: the real Shift keys held go with it
+        # a key let through: the real Shift keys held go with it
         if ev.value == 1:
             for s in SHIFTS:
                 if s in self.down and s not in self.vdown:
                     self.emit(s, 1)
         if ev.value == 0 and ev.code not in self.vdown:
             return
-        if self.vk_dirty:
-            self.vk_dirty = False
-            self.vk.roundtrip()
-        self.out.write(E.EV_KEY, ev.code, ev.value)
-        self.out.syn()
-        if ev.value == 1:
-            self.vdown.add(ev.code)
-        elif ev.value == 0:
-            self.vdown.discard(ev.code)
+        self.emit(ev.code, ev.value)
+
+    # ---- naimer-core
+    def mods(self):
+        m = 0
+        if E.KEY_LEFTSHIFT in self.down or E.KEY_RIGHTSHIFT in self.down:
+            m |= M_SHIFT
+        for k, bit in MODS.items():
+            if k in self.down:
+                m |= bit
+        if self.caps:
+            m |= M_CAPS
+        return m
+
+    def take(self, m):
+        if DEBUG:
+            log('core', json.dumps(m, ensure_ascii=False)[:200])
+        if 'post' in m:
+            # naimer-core sends changes only while on (the last one as it switches off)
+            d, t = m['post']
+            self.change(d, t)
+        elif 'ready' in m:
+            self.ready = bool(m['ready'])
+            if not self.ready:
+                raise SystemExit('the decoder did not load (see ~/.local/state/naimer-keyboard/core.log)')
+            log('model loaded')
+            if self.want_on:
+                self.want_on = False
+                self.switch(True)
+
+    def ask_key(self, code, rep, at):
+        """naimer-core's answer to a key going down; the changes it sends meanwhile are typed first. The keys pressed and
+        released meanwhile wait their turn, but each release is told at once: the hold timer must see it"""
+        self.id += 1
+        self.core.write(dict(t='key', id=self.id, code=code, mods=self.mods(), rep=rep, time=at))
+        self.sent_down.add(code)
+        end = time.monotonic() + KEY_WAIT
+        sel = selectors.DefaultSelector()
+        sel.register(self.core, selectors.EVENT_READ, None)
+        for d in self.devs:
+            sel.register(d, selectors.EVENT_READ, d)
+        try:
+            while time.monotonic() < end:
+                for m in self.core.lines():
+                    if m.get('id') == self.id:
+                        return m
+                    self.take(m)
+                for k, _ in sel.select(max(0.0, end - time.monotonic())):
+                    if k.data is None:
+                        continue
+                    try:
+                        evs = list(k.data.read())
+                    except OSError:
+                        continue
+                    for ev in evs:
+                        if ev.type != E.EV_KEY:
+                            continue
+                        told = ev.value == 0 and MAC.get(ev.code) in self.sent_down
+                        if told:
+                            self.sent_down.discard(MAC[ev.code])
+                            self.core.write(dict(t='up', code=MAC[ev.code], time=ev.timestamp()))
+                        self.pending.append((ev, told))
+        finally:
+            sel.close()
+        log('naimer-core did not answer a key: letting it through')
+        return dict(way='pass')
 
     # ---- switching
     def switch(self, on):
         if on == self.on:
             return
-        if on and not self.dec.ready:
+        if on and not self.ready:
             self.want_on = True
             log('switching on once the model has loaded')
             return
-        self.commit()
+        self.core.write(dict(t='on' if on else 'off'))
         self.on = on
+        if on:
+            self.tell_front()
         log('on' if on else 'off')
         try:
             subprocess.Popen(['notify-send', '-t', '1200', '-a', 'Naimer Keyboard', 'Naimer Keyboard ' + ('on' if on else 'off')],
@@ -381,7 +461,7 @@ class Keyboard:
             pass
 
     # ---- events
-    def key(self, ev):
+    def key(self, ev, told=False):
         code, v = ev.code, ev.value
         if v == 1:
             self.down.add(code)
@@ -400,192 +480,62 @@ class Keyboard:
             return
         if v == 1:
             self.ralt_clean = False
-        if not self.on:
+        if not self.on or self.guarded:
             self.through(ev)
             return
         if code in SHIFTS:
-            self.shift_key(ev)
+            if v != 2:
+                self.core.write(dict(t='shift', code=SHIFTS[code], down=v == 1, time=ev.timestamp()))
+            if v == 0 and code in self.vdown:
+                self.emit(code, 0)
             return
-        if v == 1:
-            self.shift_clean = False
-        if any(m in self.down for m in MODS):
-            if v == 1:
-                self.commit()
+        if code in MODS:
             self.through(ev)
             return
         if code == E.KEY_CAPSLOCK:
             if v == 1:
                 self.caps = not self.caps
-                log('caps lock', self.caps)
             return
-        shift = E.KEY_LEFTSHIFT in self.down or E.KEY_RIGHTSHIFT in self.down
-        c = CHAR.get(code)
-        if code == E.KEY_BACKSPACE and v in (1, 2):
-            self.backspace()
-            return
-        if code == E.KEY_ENTER and v == 1:
-            self.enter()
-            return
-        if c is not None and c not in '\n\t' and code != E.KEY_ENTER:
+        mac = MAC.get(code)
+        if mac is None:
+            # a key naimer-core has no name for (F keys, media keys): the line ends there, as at any other key it lets by
             if v == 1:
-                self.press(code, c, shift)
-            elif v == 0:
-                self.release(code, shift)
+                self.core.write(dict(t='break', why='key'))
+            self.through(ev)
             return
-        if v == 1:
-            self.commit()
-        self.through(ev)
-
-    def press(self, code, c, shift):
-        i = len(self.typed)
-        self.alt = None
-        if i == 0:
-            self.read_screen()
-        if c == ' ':
-            self.typed.append(' ')
-        elif c in KEY_OF:
-            name = KEY_OF[c]
-            self.typed.append(name)
-            if code in HOME:
-                if shift:
-                    self.fixed[i] = ''.join(shifted(x) for x in COLUMNS[name])
-                self.press_at[code] = (time.monotonic(), i, shifted(c) if shift else c)
+        if v == 0:
+            if not told:
+                self.sent_down.discard(mac)
+                self.core.write(dict(t='up', code=mac, time=ev.timestamp()))
+            if code in self.swallowed:
+                self.swallowed.discard(code)
+                return
+            self.through(ev)
+            return
+        r = self.ask_key(mac, v == 2, ev.timestamp())
+        way = r.get('way')
+        if way == 'swallow':
+            self.swallowed.add(code)
+        elif way == 'edit':
+            self.change(r.get('d', 0), r.get('text', ''))
+            if r.get('then'):
+                self.through(ev)
             else:
-                self.fixed[i] = shifted(c) if shift else c
+                self.swallowed.add(code)
         else:
-            ch = (SHIFT_CHAR.get(code) if shift else c) or c
-            self.typed.append(ch)
-            self.fixed[i] = ch
-        if self.caps:
-            self.capspos.append(i)
-        self.ask()
+            self.through(ev)
+        if code in (E.KEY_ENTER, E.KEY_KPENTER, E.KEY_ESC, E.KEY_TAB) and v == 1:
+            self.read_screen()
 
-    def release(self, code, shift):
-        p = self.press_at.pop(code, None)
-        if p is None:
-            return
-        t, i, c = p
-        if time.monotonic() - t >= HOLD and i < len(self.typed):
-            self.fixed[i] = c.upper() if self.caps and c.isalpha() else c
-            self.ask()
-
-    def backspace(self):
-        self.alt = None
-        if not self.typed:
-            self.tap(E.KEY_BACKSPACE)
-            ctx = self.context.get(self.window, '')
-            if ctx:
-                self.context[self.window] = ctx[:-1]
-            return
-        n = len(self.typed) - 1
-        del self.typed[n]
-        self.fixed.pop(n, None)
-        self.capspos = [i for i in self.capspos if i < n]
-        self.show(self.shown[:n])
-        self.ask()
-
-    def enter(self):
-        # Return keeps what is shown (HOMEROW_ENTER_AS_SHOWN), once the reading of every key typed is shown; the decoder
-        # still sees the line end, for what it learns
-        end = time.monotonic() + ENTER_WAIT
-        while self.applied < self.asked and time.monotonic() < end:
-            if select.select([self.dec], [], [], end - time.monotonic())[0]:
-                for x in self.dec.lines():
-                    self.answer(x)
-        line = self.shown
-        if self.typed:
-            typed = ''.join(self.typed) + '\n'
-            self.fixed[len(self.typed)] = '\n'
-            self.request(typed=typed)
-            if line.strip() and '\n' not in line:
-                self.dec.send(op='learn', text=line, corrected=[], ended=True)
-            self.runs += 1
-        self.tap(E.KEY_ENTER)
-        self.shown = line + '\n'
-        self.commit()
-
-    def shift_key(self, ev):
-        if ev.value == 1:
-            if not any(s in self.down - {ev.code} for s in SHIFTS):
-                self.shift_order = [SHIFTS[ev.code]]
-                self.shift_clean = True
-            elif self.shift_clean:
-                self.shift_order.append(SHIFTS[ev.code])
-        elif ev.value == 0:
-            if ev.code in self.vdown:
-                self.emit(ev.code, 0)
-            if not any(s in self.down for s in SHIFTS):
-                if self.shift_clean and len(self.shift_order) >= 2:
-                    self.next_reading(self.shift_order[0] == 'L')
-                self.shift_order = []
-                self.shift_clean = False
-
-    def next_reading(self, word):
-        if not self.typed:
-            return
-        t = ''.join(self.typed)
-        if word:
-            b = len(t.rstrip(' '))
-            a = max(t.rfind(' ', 0, b), t.rfind('\n', 0, b)) + 1
-        else:
-            a, b = 0, len(t)
-        if b <= a:
-            return
-        if self.alt and self.alt['range'] == (a, b) and self.alt['list'] is not None:
-            self.pick_alt()
-            return
-        self.alt = dict(range=(a, b), list=None, at=0)
-        self.alt['id'] = self.request(op='alternatives', start=a, end=b, n=12)
-
-    def pick_alt(self):
-        al = self.alt
-        if not al['list']:
-            return
-        al['at'] = (al['at'] + 1) % len(al['list'])
-        a, b = al['range']
-        x = al['list'][al['at']]
-        if len(x) != b - a:
-            return
-        for j, c in enumerate(x):
-            if self.typed[a + j] not in ' \n':
-                self.fixed[a + j] = c
-        self.show(self.shown[:a] + x + self.shown[b:])
-        self.ask()
-
-    def answer(self, r):
-        rid = r.get('id')
-        if DEBUG:
-            log('<-', json.dumps(r)[:300], 'asked', self.asked, 'applied', self.applied, 'shown', repr(self.shown))
-        if 'ready' in r:
-            if not r['ready']:
-                raise SystemExit('the decoder did not load: %s' % r.get('error'))
-            self.dec.ready = True
-            log('model loaded in %.1f s' % (r.get('load_ms', 0) / 1000))
-            if self.want_on:
-                self.want_on = False
-                self.switch(True)
-            return
-        if not self.on:
-            return
-        if 'text' in r and self.applied < rid <= self.asked:
-            if isinstance(r['text'], str):
-                self.applied = rid
-                self.show(r['text'][:len(self.typed)])
-        elif r.get('pause') and rid == self.asked and r.get('words'):
-            for a, b, x in r['words']:
-                if 0 <= a < b <= len(self.shown) and len(x) == b - a:
-                    self.show(self.shown[:a] + x + self.shown[b:])
-        elif 'alternatives' in r and self.alt and self.alt.get('id') == rid:
-            a, b = self.alt['range']
-            cur = self.shown[a:b]
-            alts = [x for x in r['alternatives'] if isinstance(x, str)]
-            self.alt['list'] = [cur] + [x for x in alts if x != cur]
-            self.pick_alt()
+    def tell_front(self):
+        cls = self.app or ''
+        terminal = cls.lower() in TERMINALS
+        kind = 'prompt' if terminal or cls in ASSISTANTS else None
+        self.core.write(dict(t='front', app=cls or None, window=self.window or None, kind=kind, terminal=terminal))
 
     def place(self, name, data):
         if name == 'activewindow':
             cls, _, title = data.partition(',')
-            self.kind = 'prompt' if cls.lower() in TERMINALS else None
             if cls != self.app:
                 self.pid = None
             self.app = cls or None
@@ -593,44 +543,47 @@ class Keyboard:
                 self.saw(cls, title)
         elif name == 'activewindowv2':
             if data != self.window:
-                self.commit()
                 self.window = data
                 self.pid = None
+                self.guarded = False
+                self.tell_front()
+                self.check_guard(force=True)
+                self.read_screen()
+
+    def front_pid(self):
+        if self.pid is None:
+            self.pid = self.hypr.active().get('pid')
+        return self.pid
+
+    # ---- a password asked for in the terminal in front: its keys pass untouched
+    def check_guard(self, force=False):
+        now = time.monotonic()
+        if not self.on or not force and now - self.guard_at < GUARD_EVERY:
+            return
+        self.guard_at = now
+        g = (self.app or '').lower() in TERMINALS and password_wait(self.front_pid())
+        if g != self.guarded:
+            self.guarded = g
+            self.core.write(dict(t='guard', on=g))
+            log('password asked for: keys pass untouched' if g else 'password prompt over')
 
     # ---- the text on screen around the field (screen.py)
     def read_screen(self):
-        if self.screen is None or not self.app or self.kind == 'prompt':
+        if self.screen is None or not self.on or not self.app or self.guarded or (self.app or '').lower() in TERMINALS:
             return
         c = (self.settings.get('apps') or {}).get(self.app) or {}
         if c.get('screen') is False:
             return
-        if self.pid is None:
-            try:
-                env = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=self.hypr.sig) if self.hypr.sig else None
-                w = json.loads(subprocess.run(['hyprctl', 'activewindow', '-j'], capture_output=True, timeout=1, env=env).stdout or b'{}')
-                self.pid = w.get('pid') if isinstance(w, dict) else None
-            except (OSError, ValueError, subprocess.SubprocessError):
-                return
-        if self.screen.ask(self.pid):
-            self.screen_for = (self.window, self.pid)
+        pid = self.front_pid()
+        if pid and self.screen.ask(pid):
+            self.screen_for = (self.window, pid)
 
     def screen_read(self, r):
         if DEBUG:
             log('screen', json.dumps(r, ensure_ascii=False)[:300])
         if not r.get('ok') or self.screen_for != (self.window, self.pid) or r.get('pid') != self.pid:
             return
-        before, after, above = r.get('before'), r.get('after') or '', r.get('above') or ''
-        if before is not None:
-            # the reading may already hold the first keys of the line: the text before them only
-            for k in range(len(self.shown), 0, -1):
-                if before.endswith(self.shown[:k]):
-                    before = before[:-k]
-                    break
-            self.context[self.window] = before[-CONTEXT_CHARS:]
-        self.dec.send(op='above', text=above, before=before or '', after=after, app=self.app,
-                      **({'context_kind': self.kind} if self.kind else {}))
-        if self.typed:
-            self.ask()
+        self.core.write(dict(t='above', text=r.get('above') or '', before=r.get('before') or '', after=r.get('after') or ''))
 
     def saw(self, cls, title):
         # the apps you typed in, for naimer-keyboard config to list (class and the last title seen, nothing typed)
@@ -659,7 +612,7 @@ class Keyboard:
                 d = evdev.InputDevice(path)
                 if not self.wanted(d):
                     continue
-                d.grab()
+                self.take_device(d)
             except OSError:
                 continue
             self.devs.append(d)
@@ -673,7 +626,7 @@ class Keyboard:
             sel.register(d, selectors.EVENT_READ, 'key')
         for m in self.mice:
             sel.register(m, selectors.EVENT_READ, 'mouse')
-        sel.register(self.dec, selectors.EVENT_READ, 'dec')
+        sel.register(self.core, selectors.EVENT_READ, 'core')
         if self.screen is not None:
             sel.register(self.screen, selectors.EVENT_READ, 'screen')
         if self.hypr.sock:
@@ -686,23 +639,21 @@ class Keyboard:
         signal.signal(signal.SIGUSR2, lambda *_: setattr(self, 'sig', False))
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         self.sig = None
-        try:
-            # the window in front already: Hyprland tells only of the next ones
-            env = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=self.hypr.sig) if self.hypr.sig else None
-            w = json.loads(subprocess.run(['hyprctl', 'activewindow', '-j'], capture_output=True, timeout=2, env=env).stdout or b'{}')
-            if isinstance(w, dict) and w.get('class'):
-                self.place('activewindow', '%s,%s' % (w['class'], w.get('title', '')))
-                self.window = w.get('address', '').removeprefix('0x')
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        # the window in front already: Hyprland tells only of the next ones
+        w0 = self.hypr.active()
+        if w0.get('class'):
+            self.app = w0['class']
+            self.window = w0.get('address', '').removeprefix('0x')
+            self.pid = w0.get('pid')
         log('loading the model; double-tap the right Alt key to switch on')
         scanned = time.monotonic()
         while True:
-            ready = sel.select(timeout=3)
+            ready = sel.select(timeout=GUARD_EVERY if self.on and (self.app or '').lower() in TERMINALS else 3)
             # mouse and window events keep select busy: keyboards plugged in are looked for every 3 s regardless
             if time.monotonic() - scanned >= 3:
                 self.rescan(sel)
                 scanned = time.monotonic()
+            self.check_guard()
             for k, _ in ready:
                 what = k.data
                 if what == 'key':
@@ -715,19 +666,25 @@ class Keyboard:
                     for ev in evs:
                         if ev.type == E.EV_KEY:
                             self.key(ev)
+                    # the keys read while an answer was awaited came after this batch
+                    while self.pending:
+                        self.key(*self.pending.popleft())
                 elif what == 'mouse':
                     try:
                         evs = list(k.fileobj.read())
                     except OSError:
                         sel.unregister(k.fileobj)
                         continue
-                    if any(ev.type == E.EV_KEY and ev.value == 1 for ev in evs):
-                        # a click can move the cursor: the text before it is no longer known
-                        self.commit()
-                        self.context.pop(self.window, None)
-                elif what == 'dec':
-                    for x in self.dec.lines():
-                        self.answer(x)
+                    if self.on and any(ev.type == E.EV_KEY and ev.value == 1 for ev in evs):
+                        # a click can move the cursor: the line is over, and the text around it is read again
+                        self.core.write(dict(t='break', why='mouse'))
+                        self.read_screen()
+                elif what == 'core':
+                    try:
+                        for m in self.core.lines():
+                            self.take(m)
+                    except EOFError as e:
+                        raise SystemExit('naimer-core %s' % e)
                 elif what == 'screen':
                     try:
                         for x in self.screen.lines():
@@ -756,7 +713,7 @@ class Keyboard:
             except OSError:
                 pass
         self.out.close()
-        self.dec.stop()
+        self.core.stop()
         if self.screen is not None:
             self.screen.stop()
 

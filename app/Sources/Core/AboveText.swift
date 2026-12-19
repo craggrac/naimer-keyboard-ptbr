@@ -1,7 +1,9 @@
 // The text shown above the field you type in, read through Accessibility for the decoder, kept in memory only.
 // Never in password fields, password managers or sign-in prompts (the lists below).
 import Foundation
+#if canImport(ApplicationServices)
 import ApplicationServices
+#endif
 
 public enum AboveText {
     public static let limit = 1500
@@ -804,6 +806,7 @@ struct Ahead {
     }
 }
 
+#if canImport(ApplicationServices)
 public final class AXAboveNode: AboveNode {
     let element: AXUIElement
     public init(_ element: AXUIElement) { self.element = element }
@@ -1184,3 +1187,4 @@ public final class AboveFocus<E> {
         return held
     }
 }
+#endif

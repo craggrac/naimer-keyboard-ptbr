@@ -124,7 +124,8 @@ def state():
         k = counts.setdefault(r.get('source'), dict(typed=0, voice=0, other=0))
         if r.get('kind') in k:
             k[r['kind']] += 1
-    return dict(accents=s.get('accents', True) is not False, screen=s.get('screen', True) is not False, apps=listed,
+    return dict(accents=s.get('accents', True) is not False, screen=s.get('screen', True) is not False,
+                memory=s.get('memory', True) is not False, apps=listed,
                 sources={k: dict(name=v[0], **counts.get(k, dict(typed=0, voice=0, other=0))) for k, v in prompts.SOURCES.items()},
                 contexts=profiles.CONTEXT, job=dict(job), model=correct.MODEL)
 
@@ -160,7 +161,7 @@ def preview(app):
     lines += profiles.prompt_lines([x for x in c.get('sources') or ()], s.get('accents', True) is not False)
     if c.get('typed', True) is not False:
         lines += profiles.typed_lines(app)
-    budget = profiles.CONTEXT.get(c.get('context'), profiles.CONTEXT['normal'])
+    budget = profiles.CONTEXT.get(c.get('context'), profiles.CONTEXT[profiles.DEFAULT_CONTEXT])
     # about 3.2 characters a token for this model's Portuguese: the newest lines that fit
     fits, n = 0, 0
     for x in reversed(lines):
@@ -278,7 +279,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(400, {'error': 'json'})
         if u.path == '/api/settings':
             s = read_json(APPS, {})
-            for k in ('accents', 'screen'):
+            for k in ('accents', 'screen', 'memory'):
                 if isinstance(body.get(k), bool):
                     s[k] = body[k]
             if isinstance(body.get('app'), str):
@@ -290,7 +291,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     apps[body['app']] = dict(
                         on=c.get('on', True) is not False,
                         mode=c.get('mode') if c.get('mode') in ('casual', 'formal') else 'casual',
-                        context=c.get('context') if c.get('context') in profiles.CONTEXT else 'normal',
+                        context=c.get('context') if c.get('context') in profiles.CONTEXT else profiles.DEFAULT_CONTEXT,
                         sources=[x for x in c.get('sources') or () if x in prompts.SOURCES],
                         typed=c.get('typed', True) is not False, screen=c.get('screen', True) is not False)
             write_json(APPS, s)

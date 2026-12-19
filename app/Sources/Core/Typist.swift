@@ -699,7 +699,7 @@ final class Typist {
     }
 
     static func plain(_ c: Character) -> Character {
-        if c.isASCII { return c }
+        if c.isASCII || Keys.keyOf[c] != nil { return c }
         let u = LineCheck.unmarked(c)
         if u.isASCII { return u }
         switch c {
@@ -711,7 +711,7 @@ final class Typist {
         return bare.flatMap { $0.isASCII ? Character($0) : nil } ?? "*"
     }
 
-    static func plain(_ s: String) -> String { s.allSatisfy(\.isASCII) ? s : String(s.map(plain)) }
+    static func plain(_ s: String) -> String { s.allSatisfy { $0.isASCII || Keys.keyOf[$0] != nil } ? s : String(s.map(plain)) }
 
     func decoderReady() {
         beforeFirstAnswer = isComposing
@@ -1200,7 +1200,8 @@ final class Typist {
     }
 
     private func learnSettle(_ r: Range<Int>, last: Bool = false) {
-        guard settings.learn, let ended = shownFor(r)?.shown, !ended.isEmpty, ended.allSatisfy(\.isASCII) else { return }
+        guard settings.learn, let ended = shownFor(r)?.shown, !ended.isEmpty,
+              ended.allSatisfy({ $0.isASCII || Keys.keyOf[$0] != nil }) else { return }
         let id = wordID(r)
         let keys = Array(typed[r])
         let place = Composer.words(typed).firstIndex(of: r)

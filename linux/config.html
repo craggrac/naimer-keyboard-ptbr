@@ -84,6 +84,7 @@ progress { width: 220px; accent-color: var(--accent); }
     <h1>Naimer Keyboard</h1>
     <label><input type="checkbox" id="g-accents"> acentos nos seus prompts</label>
     <label><input type="checkbox" id="g-screen"> ler o texto da tela</label>
+    <label title="Seus prompts digitados deixam as suas palavras mais prováveis em qualquer app"><input type="checkbox" id="g-memory"> seus prompts em todos os apps</label>
     <span class="grow"></span>
     <span class="status" id="apply-status"></span>
     <button class="primary" id="apply">Aplicar</button>
@@ -123,7 +124,7 @@ progress { width: 220px; accent-color: var(--accent); }
 <script>
 const T = '__TOKEN__';
 const KINDS = {typed: 'digitado', voice: 'ditado por voz', other: 'outro'};
-const CONTEXT_NAMES = {pouco: 'pouco', normal: 'normal', muito: 'muito'};
+const CONTEXT_NAMES = {pouco: 'pouco, o mais rápido', normal: 'normal', muito: 'muito, mais lento'};
 let S = null, rows = [], shown = 0;
 
 async function api(path, body) {
@@ -146,6 +147,7 @@ async function load() {
   S = await api('/api/state');
   document.getElementById('g-accents').checked = S.accents;
   document.getElementById('g-screen').checked = S.screen;
+  document.getElementById('g-memory').checked = S.memory;
   document.getElementById('model').textContent = S.model;
   renderApps(); renderCounts(); renderJob(S.job);
   const fs = document.getElementById('f-source');
@@ -153,7 +155,7 @@ async function load() {
 }
 
 function defaults() {
-  return {on: true, mode: 'casual', context: 'normal', sources: Object.keys(S.sources), typed: true, screen: true};
+  return {on: true, mode: 'casual', context: 'pouco', sources: Object.keys(S.sources), typed: true, screen: true};
 }
 async function saveApp(app, config) { await api('/api/settings', {app, config}); setStatus('apply-status', 'Mudou: clique em Aplicar'); }
 
@@ -288,6 +290,7 @@ document.getElementById('more').onclick = more;
 for (const id of ['f-source', 'f-kind', 'f-changed']) document.getElementById(id).onchange = loadPrompts;
 document.getElementById('g-accents').onchange = async e => { await api('/api/settings', {accents: e.target.checked}); S.accents = e.target.checked; loadPrompts(); setStatus('apply-status', 'Mudou: clique em Aplicar'); };
 document.getElementById('g-screen').onchange = async e => { await api('/api/settings', {screen: e.target.checked}); setStatus('apply-status', 'Mudou: clique em Aplicar'); };
+document.getElementById('g-memory').onchange = async e => { await api('/api/settings', {memory: e.target.checked}); setStatus('apply-status', 'Mudou: clique em Aplicar'); };
 document.getElementById('import').onclick = async () => { const r = await api('/api/import', {}); if (r.error) setStatus('import-status', r.error, true); renderJob({running: true, done: 0, total: 0}); };
 document.getElementById('apply').onclick = async () => {
   setStatus('apply-status', 'Recarregando o modelo...');

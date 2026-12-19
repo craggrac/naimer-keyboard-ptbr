@@ -17,8 +17,10 @@ tô no ônibus chego em dez minutos
   do português do Brasil (legendas e tweets) e o dicionário do LibreOffice dizem o que é palavra e o que é erro.
 - **Modo casual e modo formal.** O casual escreve como numa conversa (vc, pq, tá, né, kkkk); o formal escreve texto
   cuidado e trata abreviação de chat como erro. O padrão é o casual.
-- **Linux.** Em vez do app de Mac, um serviço lê o teclado (evdev), escreve por um teclado virtual do Wayland (por isso
-  sai acento em qualquer layout) e roda o modelo na placa NVIDIA (CUDA) ou no processador.
+- **Linux.** A lógica de digitação é a do próprio app de Mac (`app/Sources/Core`, compilada para Linux como
+  `naimer-core`): o que cada tecla faz, quando a leitura aparece e muda, os dois Shifts, segurar uma tecla. Em volta
+  dela, um serviço lê o teclado (evdev), escreve por um teclado virtual do Wayland (por isso sai acento em qualquer
+  layout) e roda o modelo na placa NVIDIA (CUDA) ou no processador.
 - **Mais leve e rápido.** Traz as otimizações do fork do [sdraeger](https://github.com/sdraeger/naimer-keyboard)
   (atenção rápida, projeções juntas, menos memória de vídeo, sem espera ocupada no servidor).
 
@@ -36,6 +38,20 @@ Cada tecla leva em média 42 ms para ser lida, e o modelo ocupa uns 2,8 GB de me
 
 Sem o texto de exemplo do modo casual no começo, o mesmo modelo acertava 78% das mensagens: é ele que diz ao modelo
 que aquilo é uma conversa em português.
+
+No seu próprio jeito de escrever: `tools/user_bench.py` separa 60 dos seus prompts digitados (que ficam fora de tudo
+que o teclado lê) e `tools/bench.py` compara as variantes neles, a 150 ms por tecla:
+
+| Variante | Palavras certas | Linhas inteiras certas | Tempo médio por tecla |
+|---|---|---|---|
+| Sem os seus prompts | 92,6% | 48% | 68 ms |
+| Seus prompts na memória de palavras (todos os apps) | 96,9% | 72% | 70 ms |
+| E o perfil do T3 Code, contexto "pouco" | 97,0% | 70% | 60 ms |
+| Perfil do T3 Code, contexto "muito", sem a memória | 96,4% | 68% | 147 ms |
+
+Outros modelos, numa triagem de 12 dessas frases sem pausa entre as teclas: Qwen3 0.6B e Qwen2.5 1.5B acertaram menos
+que o Llama 3.2 1B; o Qwen3 1.7B acertou um pouco mais (96,5% contra 95,6%), mas levou 45% mais tempo por tecla e, na
+rodada completa, não coube na memória de vídeo de 6 GB junto com a área de trabalho. O modelo continua o Llama 3.2 1B.
 
 ## Instalar
 
@@ -62,6 +78,9 @@ listas deste fork.
 
 - **Palavra errada?** Aperte os dois Shifts juntos e solte: Shift esquerdo primeiro troca a última palavra, Shift direito
   primeiro troca a linha inteira. Repita para a próxima opção.
+- **Uma palavra lá atrás?** Segure os dois Shifts e digite as teclas dela de novo: ao soltar, ela troca para a próxima
+  leitura.
+- **Senha no terminal** (`sudo`, `ssh`): enquanto o terminal pede a senha, as teclas passam sem mudança.
 - Para uma letra exata, aperte a tecla dela (`e` dá sempre e) ou segure a tecla da fileira do meio um instante.
 - Enter mantém o que está na tela. Cada linha terminada com Enter fica no seu PC e ensina o teclado a escrever como
   você.
@@ -69,13 +88,17 @@ listas deste fork.
 ## Um contexto para cada app
 
 `naimer-keyboard config` abre as configurações no navegador. Para cada app dá para ligar um perfil próprio: modo
-casual ou formal, quanto texto ele lê antes da sua linha (pouco, normal, muito) e de onde vem esse texto:
+casual ou formal, quanto texto ele lê antes da sua linha (pouco, o padrão e o mais rápido; normal; muito) e de onde
+vem esse texto:
 
 - **Seus prompts dos agentes de código** (T3 Code, Claude Code, Codex, omp, opencode). O botão *Importar e corrigir*
   manda cada prompt uma vez ao DeepSeek (pela assinatura Go do opencode, com a chave que o opencode já guarda), que
   separa os que você digitou dos ditados por voz e dos gerados por ferramenta, e conserta só os erros de digitação:
   abreviações, gírias e minúsculas ficam. Só os digitados entram. Dá para ver cada um, editar ou deixar de fora.
 - **O que você digitar naquele app** com o teclado.
+
+Os seus prompts digitados também entram na memória de palavras de todos os apps (desligue em *seus prompts em todos os
+apps*): é isso que mais ajuda, como mostra a tabela de precisão.
 
 Cada perfil vale depois de *Aplicar*, que recarrega o modelo. Tudo fica em `~/.local/share/naimer-keyboard/support`.
 

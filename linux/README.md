@@ -11,6 +11,8 @@ against the release key's signature; MLX runs the model on an NVIDIA GPU through
 - Your user in the `input` group (`sudo usermod -aG input $USER`, then log out and in): it reads the keyboards from
   `/dev/input` and passes the keys it does not read through `/dev/uinput`.
 - [uv](https://docs.astral.sh/uv/), `curl`, `ssh-keygen`, systemd (a user service), about 3 GB of disk.
+- Swift for Linux, to build the typing core: the installer downloads it into `~/.local/share/swift` (about 900 MB)
+  when there is no `swiftc`.
 - An NVIDIA GPU with a CUDA 12 driver (tested on a GTX 1660, 6 GB), or a CPU fast enough for a 1B model.
 
 The keys are read by their place on the keyboard, so any layout works (U.S., ABNT2...): the home row is the row of
@@ -28,25 +30,38 @@ starts load in about 10 seconds.
 
 ## How it works
 
-- `naimer_linux.py` grabs the keyboards (evdev). While it is off every key passes through a uinput keyboard unchanged.
-  While it is on, it sends the decoder (`homerow.server`, as the Mac app does) the keys of the line, and writes the
-  reading through `vkbd.py`, a Wayland virtual keyboard spoken over the Wayland socket directly, with a keymap of its
-  own that holds every character it may type.
-- Any key with Ctrl, Alt or Super, any other key (arrows, Tab, Escape...), a mouse click or another window in front
-  ends the line and passes through.
-- The text in front of the line is the field's text before the cursor and the text shown above the field, read
-  through AT-SPI by `screen.py` (under the system Python, which has PyGObject) when a line starts; where the app shows
-  none (terminals, Chromium and Electron apps opened without `--force-renderer-accessibility`), what you typed in the
-  same window since it was last in front (Hyprland's window events). Password fields and password managers are never
-  read, and nothing read is kept.
+- `naimer-core` (`core/`) is the Mac app's own typing logic, built for Linux from `app/Sources/Core`: the typist that
+  decides what each key does and when a reading is shown, the decoder client that starts `homerow.server`, both Shift
+  keys for the next reading and for retyping an earlier word, and holding a key for its own letter. `core/` adds the
+  part of the Mac app's engine that is not about macOS (`LinuxEngine.swift`) and speaks JSON lines with the front end.
+- `naimer_linux.py` is the front end: it grabs the keyboards (evdev), hands each key to `naimer-core` and does what it
+  answers (let the key through a uinput keyboard, drop it, or change the text before the cursor), and types the changes
+  through `vkbd.py`, a Wayland virtual keyboard spoken over the Wayland socket directly, with a keymap of its own that
+  holds every character it may type. While it is off every key passes through unchanged.
+- It tells `naimer-core` the window in front (Hyprland's events), clicks, and when a terminal in front asks for a
+  password (a tty under it reads with echo off, as `sudo` and `ssh` do): until it is answered every key passes through
+  untouched.
+- The text in front of the line is the field's text around the cursor and the text shown above the field, read through
+  AT-SPI by `screen.py` (under the system Python, which has PyGObject) when the window changes, after a click and after
+  Return; where the app shows none (terminals, Chromium and Electron apps opened without
+  `--force-renderer-accessibility`), the lines you typed in that window. Password fields and password managers are
+  never read, and nothing read is kept.
 - Each app may have a place of its own (`naimer-keyboard config`, a page served on 127.0.0.1): its mode's example
   text, your prompts to coding agents (read by `prompts.py`, sorted and fixed by DeepSeek through `correct.py`) and
   the lines you typed in it. The decoder builds them when it loads (`homerow/profiles.py`).
 
 ## Not on Linux (yet)
 
-- Changing an earlier word by holding both Shift keys and typing it again; one-hand typing; the Norman layout.
-- Readings of another length than the keys offered by both Shift keys.
+- One-hand typing; the Norman layout.
+- What the Mac app reads from the field itself: address bars and Spotlight, the words already in the field, the line as
+  it shows after a resync.
+
+## Checks
+
+- `tools/core_sim.py SENTENCES` types sentences into `naimer-core` key by key onto a screen of its own and checks the
+  screen (`--shifts` also tries both Shift keys); no window is needed.
+- `tools/user_bench.py` sets aside some of your own typed prompts as test lines, and `tools/bench.py` compares decoder
+  variants on them (a quick run on 12 lines, a full one at a person's pace).
 
 ## Commands
 

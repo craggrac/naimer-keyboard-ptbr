@@ -11,6 +11,7 @@ RT="$DATA/rt"
 SIGNERS="$PWD/scripts/release-key.pub"
 PY_VERSION=3.12
 MLX_VERSION=0.32.5
+SWIFT_VERSION=6.4.4
 UNIT="$HOME/.config/systemd/user/naimer-keyboard.service"
 
 say() { printf '%s\n' "$*"; }
@@ -120,6 +121,16 @@ ln -sfn "$venv" "$new/.venv"
 cp decoder/settings.env "$new/settings.env"
 cp -r decoder/lang "$new/"
 cp linux/naimer_linux.py linux/vkbd.py linux/screen.py linux/prompts.py linux/correct.py linux/config_ui.py linux/config.html "$new/linux/"
+# naimer-core, the Mac app's typing logic built for Linux: it needs Swift, set up in $DATA/../swift if there is none
+if ! command -v swiftc >/dev/null && ! ls "$HOME"/.local/share/swift/*/usr/bin/swiftc >/dev/null 2>&1; then
+    say "Downloading Swift $SWIFT_VERSION to build the typing core (about 900 MB, in ~/.local/share/swift)"
+    mkdir -p "$HOME/.local/share/swift"
+    if [[ -n ${PROGRESS:-} ]]; then show=--progress-bar; else show=-sS; fi
+    curl -fL --retry 3 "$show" "https://download.swift.org/swift-$SWIFT_VERSION-release/ubuntu2404/swift-$SWIFT_VERSION-RELEASE/swift-$SWIFT_VERSION-RELEASE-ubuntu24.04.tar.gz" \
+        | tar xz -C "$HOME/.local/share/swift" || die "could not download Swift"
+fi
+say "Building the typing core"
+linux/core/build.sh "$new/linux/naimer-core" >/dev/null || die "naimer-core did not build (linux/core/build.sh)"
 if (( gpu )); then
     sp=$("$venv/bin/python" -c 'import nvidia, os; print(os.path.dirname(nvidia.__path__[0]))')/nvidia
     mkdir -p "$new/cuda/include"

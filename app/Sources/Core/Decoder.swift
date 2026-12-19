@@ -128,6 +128,10 @@ final class ServerDecoder: DecoderClient {
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
         ]
         if let hand { e["HOMEROW_HAND"] = hand.rawValue }
+        #if os(Linux)
+        // on Linux the decoder needs what the service set up: CUDA_HOME, NAIMER_SUPPORT, the layout and the language
+        for (k, v) in ProcessInfo.processInfo.environment where e[k] == nil && k != "PYTHONHOME" { e[k] = v }
+        #endif
         return e
     }
     static let launchFailedStatus: Int32 = 127
@@ -500,7 +504,11 @@ final class ServerDecoder: DecoderClient {
                 var f: [(String, Double)] = [("ms", ms), ("load_ms", (obj["load_ms"] as? Double) ?? -1)]
                 for (k, v) in obj.sorted(by: { $0.key < $1.key }) where k != "ready" && k != "load_ms" {
                     if let n = v as? NSNumber {
+                        #if os(Linux)
+                        f.append((k, n.doubleValue))
+                        #else
                         f.append((k, CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? 1 : 0) : n.doubleValue))
+                        #endif
                     } else if k == "settings", let set = v as? [String: Any] {
                         for (name, value) in set.sorted(by: { $0.key < $1.key }) {
                             if let n = value as? NSNumber { f.append((name, n.doubleValue)) }

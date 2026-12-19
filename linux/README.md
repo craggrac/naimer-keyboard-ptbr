@@ -50,6 +50,20 @@ starts load in about 10 seconds.
   text, your prompts to coding agents (read by `prompts.py`, sorted and fixed by DeepSeek through `correct.py`) and
   the lines you typed in it. The decoder builds them when it loads (`homerow/profiles.py`).
 
+## On the iPhone
+
+The iPhone keyboard (`ios/`) sends each key to this PC over Tailscale and applies what naimer-core answers, so the
+phone uses the same model, app profiles and prompts. The service listens on the PC's Tailscale address only
+(port 47811), and only devices of the same Tailscale user may connect. The keyboard needs the PC on and Tailscale up
+on both.
+
+Installing it costs nothing: GitHub Actions builds `Naimer.ipa` (Actions › iOS › Run workflow, with the PC's Tailscale
+address) onto the `ios-latest` release, and SideStore installs it with a free Apple Account. Put SideStore on the phone
+once with iloader over USB; it renews the apps on the phone every 7 days (on Wi-Fi, with LocalDevVPN on). Then: Settings
+› General › Keyboard › Keyboards › Add New Keyboard › Naimer, and turn on Allow Full Access.
+
+`tools/phone_probe.py LINES` types lines as the phone does against the running service.
+
 ## Not on Linux (yet)
 
 - One-hand typing; the Norman layout.

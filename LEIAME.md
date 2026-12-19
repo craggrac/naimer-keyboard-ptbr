@@ -5,7 +5,7 @@ Fork do [Naimer Keyboard](https://github.com/jackn11/naimer-keyboard) que escrev
 palavras, **com os acentos**: você nunca digita acento, ele põe sozinho.
 
 ```
-gl;l j jdl dkfkfl jdjf kjlfr ;ffs, kjll fd sjfk
+gl hl lhkgjs dhdgl dj dda jkhjgls
 ↓
 tô no ônibus chego em dez minutos
 ```
@@ -24,12 +24,15 @@ tô no ônibus chego em dez minutos
 
 ## Precisão
 
-Medida com `tools/eval_decoder.py`, digitando tecla por tecla:
+Medida com `tools/eval_decoder.py`, digitando tecla por tecla numa GTX 1660:
 
-| Conjunto | Palavras certas |
-|---|---|
-| 171 mensagens casuais (`tools/ptbr/casual-test.txt`) | 98% |
-| 120 tweets reais (`tools/ptbr/tweets-test.txt`, com os erros de digitação de quem escreveu) | 93% |
+| Conjunto | Modo | Palavras certas |
+|---|---|---|
+| 171 mensagens casuais (`tools/ptbr/casual-test.txt`), uma tecla a cada 150 ms | casual | 98,4% |
+| 120 tweets reais (`tools/ptbr/tweets-test.txt`, com os erros de digitação de quem escreveu) | casual | 93% |
+| 30 frases formais (`tools/ptbr/formal-test.txt`) | formal | 99,5% |
+
+Cada tecla leva em média 42 ms para ser lida, e o modelo ocupa uns 2,8 GB de memória de vídeo.
 
 Sem o texto de exemplo do modo casual no começo, o mesmo modelo acertava 78% das mensagens: é ele que diz ao modelo
 que aquilo é uma conversa em português.
@@ -40,7 +43,7 @@ Precisa de Linux com Wayland (testado no Hyprland), seu usuário no grupo `input
 e uns 3 GB de disco. Placa NVIDIA é recomendada; sem ela roda no processador, mais devagar.
 
 ```
-git clone https://github.com/SEU_USUARIO/naimer-keyboard-ptbr.git
+git clone https://github.com/craggrac/naimer-keyboard-ptbr.git
 cd naimer-keyboard-ptbr
 linux/install.sh
 ```

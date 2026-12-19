@@ -10,7 +10,19 @@ import time
 
 DISPLAY = 1
 XKB_V1 = 1
-SPECIAL = {'\b': 'BackSpace', '\n': 'Return', '\t': 'Tab'}
+SHIFT = 1
+# keys at the evdev codes a U.S. keyboard has them on (apps that look at the code see an ordinary key), each with its
+# character and the one Shift gives
+US = [(2, '1!'), (3, '2@'), (4, '3#'), (5, '4$'), (6, '5%'), (7, '6^'), (8, '7&'), (9, '8*'), (10, '9('), (11, '0)'),
+      (12, '-_'), (13, '=+'), (16, 'qQ'), (17, 'wW'), (18, 'eE'), (19, 'rR'), (20, 'tT'), (21, 'yY'), (22, 'uU'),
+      (23, 'iI'), (24, 'oO'), (25, 'pP'), (26, '[{'), (27, ']}'), (30, 'aA'), (31, 'sS'), (32, 'dD'), (33, 'fF'),
+      (34, 'gG'), (35, 'hH'), (36, 'jJ'), (37, 'kK'), (38, 'lL'), (39, ';:'), (40, "'\""), (41, '`~'), (43, '\\|'),
+      (44, 'zZ'), (45, 'xX'), (46, 'cC'), (47, 'vV'), (48, 'bB'), (49, 'nN'), (50, 'mM'), (51, ',<'), (52, '.>'),
+      (53, '/?'), (57, '  ')]
+SPECIAL = {'\b': (14, 'BackSpace'), '\t': (15, 'Tab'), '\n': (28, 'Return')}
+# codes no keyboard sends (195 to 199) and F13 to F20, for the characters beyond: a code a media or brightness key has
+# would be taken by the compositor's bindings for that key, whatever the keymap says
+SPARE = [195, 196, 197, 198, 199, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194]
 
 
 def _string(s):
@@ -32,13 +44,29 @@ def socket_path():
 
 
 def keysym(c):
-    return SPECIAL.get(c) or ('space' if c == ' ' else 'U%04X' % ord(c))
+    return 'space' if c == ' ' else 'U%04X' % ord(c)
 
 
 class VirtualKeyboard:
     def __init__(self, chars):
-        self.chars = sorted(set(chars) | set(SPECIAL))
-        self.code = {c: i + 1 for i, c in enumerate(self.chars)}     # evdev codes: xkb's keycode less 8
+        # each key: its evdev code (xkb's keycode less 8) and its keysyms without and with Shift
+        self.keys = [(code, [keysym(pair[0]), keysym(pair[1])]) for code, pair in US]
+        self.keys += [(code, [name]) for code, name in SPECIAL.values()]
+        self.code = {c: (code, i) for code, pair in US for i, c in enumerate(pair[:1] if pair[0] == ' ' else pair)}
+        self.code.update({c: (code, 0) for c, (code, _) in SPECIAL.items()})
+        more = sorted(c for c in set(chars) if c not in self.code and c.isprintable())
+        pairs = []
+        for c in more:
+            if c.islower() and c.upper() in more and len(c.upper()) == 1:
+                pairs.append(c + c.upper())
+            elif not (c.isupper() and c.lower() in more):
+                pairs.append(c)
+        if len(pairs) > len(SPARE):
+            raise OSError('too many characters for the virtual keyboard: %d' % len(pairs))
+        for code, p in zip(SPARE, pairs):
+            self.keys.append((code, [keysym(x) for x in p]))
+            for i, x in enumerate(p):
+                self.code[x] = (code, i)
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.connect(socket_path())
         self.next_id = 2
@@ -60,12 +88,11 @@ class VirtualKeyboard:
         self.roundtrip()
 
     def _keymap(self):
-        n = len(self.chars)
-        codes = ''.join('<K%d> = %d;\n' % (i + 1, i + 9) for i in range(n))
-        syms = ''.join('key <K%d> {[ %s ]};\n' % (i + 1, keysym(c)) for i, c in enumerate(self.chars))
-        return ('xkb_keymap {\nxkb_keycodes "(unnamed)" {\nminimum = 8;\nmaximum = %d;\n%s};\n'
+        codes = ''.join('<K%d> = %d;\n' % (c, c + 8) for c, _ in self.keys)
+        syms = ''.join('key <K%d> {[ %s ]};\n' % (c, ', '.join(s)) for c, s in self.keys)
+        return ('xkb_keymap {\nxkb_keycodes "(unnamed)" {\nminimum = 8;\nmaximum = 255;\n%s};\n'
                 'xkb_types "(unnamed)" { include "complete" };\nxkb_compatibility "(unnamed)" { include "complete" };\n'
-                'xkb_symbols "(unnamed)" {\n%s};\n};\n') % (n + 9, codes, syms)
+                'xkb_symbols "(unnamed)" {\n%s};\n};\n') % (codes, syms)
 
     def _new(self):
         i = self.next_id
@@ -122,15 +149,26 @@ class VirtualKeyboard:
         t = int(time.monotonic() * 1000) & 0xffffffff
         self._send(self.kb, 1, struct.pack('<III', t, code, state))
 
+    def _mods(self, shift):
+        self._send(self.kb, 2, struct.pack('<IIII', SHIFT if shift else 0, 0, 0, 0))
+
     def type(self, text, backspaces=0):
+        bs = self.code['\b'][0]
         for _ in range(backspaces):
-            self._key(self.code['\b'], 1)
-            self._key(self.code['\b'], 0)
+            self._key(bs, 1)
+            self._key(bs, 0)
+        shifted = False
         for c in text:
             k = self.code.get(c)
-            if k is not None:
-                self._key(k, 1)
-                self._key(k, 0)
+            if k is None:
+                continue
+            if bool(k[1]) != shifted:
+                shifted = bool(k[1])
+                self._mods(shifted)
+            self._key(k[0], 1)
+            self._key(k[0], 0)
+        if shifted:
+            self._mods(False)
 
     def close(self):
         try:

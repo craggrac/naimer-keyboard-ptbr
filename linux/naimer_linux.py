@@ -166,7 +166,7 @@ class Keyboard:
         self.dec = Decoder()
         self.vk_dirty = False
         try:
-            self.vk = vkbd.VirtualKeyboard(set(KEY_OF) | {chr(o) for o in range(32, 127)} | set('\u2019\u2018\u201c\u201d'))
+            self.vk = vkbd.VirtualKeyboard(set(KEY_OF))
             log('typing through a Wayland virtual keyboard')
         except OSError as e:
             self.vk = None

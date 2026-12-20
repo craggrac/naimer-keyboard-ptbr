@@ -3,7 +3,8 @@
 # client, both-Shift gestures and holds), which answers each key (let it through, drop it, or change the text before the
 # cursor) and sends the changes that come later. They are typed through a Wayland virtual keyboard, accents included.
 # It also tells naimer-core the window in front (Hyprland), clicks, a password asked for in a terminal, and the text
-# around the field (screen.py). Double-tap the right Alt key to switch it on or off; SIGUSR1 switches it on, SIGUSR2 off.
+# around the field (screen.py). Double-tap the right Alt key to switch it on or off, tap it a third time to change between
+# ten keys and all 26; SIGUSR1 switches it on, SIGUSR2 off.
 # While off every key passes through unchanged. The iPhone keyboard (ios/) types through the same naimer-core over
 # Tailscale (phone.py): while the phone types, naimer-core's place is the phone and its answers go there.
 import collections
@@ -56,6 +57,10 @@ MAC = {E.KEY_A: 0, E.KEY_S: 1, E.KEY_D: 2, E.KEY_F: 3, E.KEY_H: 4, E.KEY_G: 5, E
        E.KEY_M: 46, E.KEY_DOT: 47, E.KEY_TAB: 48, E.KEY_SPACE: 49, E.KEY_GRAVE: 50, E.KEY_BACKSPACE: 51,
        E.KEY_ESC: 53, E.KEY_KPENTER: 76, E.KEY_DELETE: 117, E.KEY_HOME: 115, E.KEY_END: 119, E.KEY_PAGEUP: 116,
        E.KEY_PAGEDOWN: 121, E.KEY_LEFT: 123, E.KEY_RIGHT: 124, E.KEY_DOWN: 125, E.KEY_UP: 126}
+EV_OF = {v: k for k, v in MAC.items()}
+# keys that can move the cursor or change the text other than by typing: the text around the cursor is read again after
+# them (and after any key with Ctrl or Alt), so the decoder goes on from what the field really holds
+MOVES = {E.KEY_DELETE, E.KEY_HOME, E.KEY_END, E.KEY_PAGEUP, E.KEY_PAGEDOWN, E.KEY_LEFT, E.KEY_RIGHT, E.KEY_DOWN, E.KEY_UP}
 SHIFTS = {E.KEY_LEFTSHIFT: 56, E.KEY_RIGHTSHIFT: 60}
 # naimer-core's Modifiers bits
 M_SHIFT, M_CONTROL, M_OPTION, M_COMMAND, M_CAPS = 1, 2, 4, 8, 16
@@ -289,14 +294,19 @@ class Keyboard:
         self.vdown = set()       # keys held on the uinput keyboard
         self.swallowed = set()   # keys naimer-core took: their release goes nowhere
         self.ralt_tap = 0.0
+        self.ralt_taps = 0
         self.ralt_clean = False
+        # the PC types with other keys than the ten (26, or one hand for good): the phone's ten keys wait meanwhile
+        try:
+            self.keys26 = open(os.path.join(SUPPORT, 'keys'), encoding='utf-8').read().strip() in ('26', 'left', 'right')
+        except OSError:
+            self.keys26 = False
         self.caps = False
         self.window = ''
         self.app = None
         self.pid = None
         self.guarded = False
         self.guard_at = 0.0
-        self.composing = False
         self.screen_for = None
         self.seen_apps = {}
         self.id = 0
@@ -427,11 +437,23 @@ class Keyboard:
             if not self.ready:
                 raise SystemExit('the decoder did not load (see ~/.local/state/naimer-keyboard/core.log)')
             log('model loaded')
-            if self.phone is not None:
-                self.phone.write(dict(ready=True))
+            self.tell_phone()
             if self.want_on:
                 self.want_on = False
                 self.switch(True)
+        elif 'keys' in m:
+            # naimer-core changed between ten keys and 26 and switched on (its decoder loads again for the other keys)
+            self.keys26 = m['keys'] == 26
+            self.on = True
+            self.tell_front()
+            self.tell_phone()
+            log('keys:', m['keys'])
+            self.notify('26 teclas' if self.keys26 else '10 teclas')
+        elif m.get('off'):
+            # naimer-core switched itself off (the left Alt key tapped twice while the left hand types alone)
+            self.on = False
+            log('off')
+            self.notify('Naimer Keyboard off')
 
     def pc(self, msg):
         """a message about the PC's own place, told only while naimer-core types for the PC"""
@@ -466,6 +488,11 @@ class Keyboard:
             self.core.write(dict(t='guard', on=True))
         self.mark()
 
+    def tell_phone(self):
+        """the phone types with ten keys: while this PC types with all 26 its keys would read as their own letters"""
+        if self.phone is not None:
+            self.phone.write(dict(ready=self.ready and not self.keys26, keys=26 if self.keys26 else 10))
+
     def phone_came(self, p, sel):
         if self.phone is not None:
             self.phone_gone(sel)
@@ -493,9 +520,9 @@ class Keyboard:
             p.write(dict(pong=m.get('id')))
             return
         if t == 'hello':
-            p.write(dict(ready=self.ready))
+            self.tell_phone()
             return
-        if not self.ready:
+        if not self.ready or self.keys26:
             if t == 'key':
                 p.write(dict(id=m.get('id'), way='pass'))
             return
@@ -572,11 +599,23 @@ class Keyboard:
         if on:
             self.tell_front()
         log('on' if on else 'off')
+        self.notify('Naimer Keyboard ' + ('on' if on else 'off'))
+
+    @staticmethod
+    def notify(text):
         try:
-            subprocess.Popen(['notify-send', '-t', '1200', '-a', 'Naimer Keyboard', 'Naimer Keyboard ' + ('on' if on else 'off')],
+            subprocess.Popen(['notify-send', '-t', '1200', '-a', 'Naimer Keyboard', text],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
+
+    def change_keys(self):
+        """three taps of the right Alt key: naimer-core changes between ten keys and 26 and switches on"""
+        if not self.ready:
+            return
+        self.to_pc()
+        self.core.write(dict(t='keys'))
+        log('changing keys')
 
     # ---- events
     def key(self, ev, told=False):
@@ -587,12 +626,16 @@ class Keyboard:
             self.down.discard(code)
         if code == E.KEY_RIGHTALT:
             if v == 1:
+                # two quick taps switch on or off, a third changes between ten keys and 26 (as the Mac app's DoubleTap)
                 now = time.monotonic()
-                if now - self.ralt_tap < DOUBLE_TAP and self.ralt_clean:
-                    self.ralt_tap = 0.0
+                quick = self.ralt_clean and now - self.ralt_tap < DOUBLE_TAP
+                self.ralt_taps = self.ralt_taps + 1 if quick else 1
+                self.ralt_tap = now
+                if self.ralt_taps == 2:
                     self.switch(not self.on)
-                else:
-                    self.ralt_tap = now
+                elif self.ralt_taps == 3:
+                    self.ralt_taps = 0
+                    self.change_keys()
                 self.ralt_clean = True
             self.through(ev)
             return
@@ -604,11 +647,14 @@ class Keyboard:
         self.to_pc()
         if code in SHIFTS:
             if v != 2:
-                self.core.write(dict(t='shift', code=SHIFTS[code], down=v == 1, time=ev.timestamp()))
+                self.core.write(dict(t='shift', code=SHIFTS[code], down=v == 1, time=ev.timestamp(),
+                                     mods=self.mods() & ~(M_SHIFT | M_CAPS)))
             if v == 0 and code in self.vdown:
                 self.emit(code, 0)
             return
         if code in MODS:
+            if code == E.KEY_LEFTALT and v != 2:
+                self.core.write(dict(t='mod', code=58, down=v == 1, time=ev.timestamp()))
             self.through(ev)
             return
         if code == E.KEY_CAPSLOCK:
@@ -631,19 +677,29 @@ class Keyboard:
                 return
             self.through(ev)
             return
+        held = self.mods()
         r = self.ask_key(mac, v == 2, ev.timestamp())
         way = r.get('way')
+        # a key let through as another (the left hand's key left of 1 goes as Return): its release goes as that key too
+        sent = ev if r.get('as') not in EV_OF else evdev.InputEvent(ev.sec, ev.usec, ev.type, EV_OF[r['as']], ev.value)
+        if sent is not ev:
+            self.swallowed.add(code)
         if way == 'swallow':
             self.swallowed.add(code)
         elif way == 'edit':
             self.change(r.get('d', 0), r.get('text', ''))
             if r.get('then'):
-                self.through(ev)
+                self.through(sent)
+                if sent is not ev:
+                    self.emit(sent.code, 0)
             else:
                 self.swallowed.add(code)
         else:
-            self.through(ev)
-        if code in (E.KEY_ENTER, E.KEY_KPENTER, E.KEY_ESC, E.KEY_TAB) and v == 1:
+            self.through(sent)
+            if sent is not ev:
+                self.emit(sent.code, 0)
+        if v == 1 and (sent.code in (E.KEY_ENTER, E.KEY_KPENTER, E.KEY_ESC, E.KEY_TAB) or way == 'pass' and (
+                code in MOVES or code == E.KEY_BACKSPACE or held & (M_CONTROL | M_OPTION | M_COMMAND))):
             self.read_screen()
 
     def tell_front(self):

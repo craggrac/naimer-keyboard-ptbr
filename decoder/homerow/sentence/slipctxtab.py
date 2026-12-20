@@ -1,4 +1,6 @@
 # The decoder's slip readings with the slip model by context in place of the table's rates by column.
+import bisect
+import json
 import math
 import os
 import zlib
@@ -27,6 +29,92 @@ def ins_sets(nb):
     M = frozenset((9 - q for q in nb)) - D - N
     F = frozenset(range(10)) - D - N - M
     return (D, N, M, F)
+
+class Gaps:
+
+    def __init__(self, path=None):
+        with open(path or os.path.join(SC.HERE, 'slipgap.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        self.edges = [math.log(float(x)) for x in d['edges']]
+        self.n = len(self.edges) + 1
+        for k in ('before', 'after'):
+            g = d[k]
+            if len(g) != 4 or any((len(w) != self.n or any((len(r) != 11 for r in w)) for w in g)):
+                raise ValueError('slipgap.json: %s is not 4 x %d x 11 ratios' % (k, self.n))
+        self.before, self.after = ([[tuple(map(float, r)) for r in w] + [ONE] for w in d[k]] for k in ('before', 'after'))
+        self.centres = [float(x) for x in d['centres']]
+        self.pair, self.strength = ([[float(x) for x in r] for r in d['pair']], float(d['pair_strength']))
+        self.memo = {}
+
+    def step(self, gap, median, own=0.0):
+        if gap is None or not median or gap < 0:
+            return self.n
+        return bisect.bisect_right(self.edges, math.log(max(gap, 0.001) / median) - own)
+
+    def own_pairs(self, pairs):
+        n, s = ([[0] * 10 for _ in range(10)], [[0.0] * 10 for _ in range(10)])
+        for k, v in pairs.items():
+            if len(k) == 3 and k.isdigit() and (int(k[2]) < len(self.centres)):
+                a, b = (int(k[0]), int(k[1]))
+                n[a][b] += v
+                s[a][b] += v * self.centres[int(k[2])]
+        return [[(s[a][b] - n[a][b] * self.pair[a][b]) / (n[a][b] + self.strength) for b in range(10)] for a in range(10)]
+
+    @staticmethod
+    def where(j, n):
+        return 3 if j >= n else 0 if j == 0 else 2 if j == n - 1 else 1
+
+    def at(self, j, n, F):
+        k = (self.where(j, n), F[j], self.where(j + 1, n) if j < n else 4, F[j + 1] if j < n else self.n)
+        r = self.memo.get(k)
+        if r is None:
+            a = self.before[k[0]][k[1]]
+            b = self.after[k[2]][k[3]] if k[2] < 4 else ONE
+            r = self.memo[k] = tuple((x * y for x, y in zip(a, b)))
+        return r
+
+class WhichKey:
+
+    def __init__(self, path=None):
+        with open(path or os.path.join(SC.HERE, 'slipwhich.json'), 'rb') as f:
+            raw = f.read()
+        self.id = zlib.crc32(raw)
+        d = json.loads(raw.decode('utf-8'))
+        R = range(10)
+        self.K = [[tuple((b for b in R if b != a and (rel(a, b) == 0) == (g in (0, 2)) and (g != 3 or rel(a, b) == 2))) for a in R] for g in range(4)]
+        near, far, mir, en, ef = (d[k] for k in ('near', 'far', 'mirror', 'extra_near', 'extra_far'))
+        self.share = [[float(near[a][b] if b in self.K[0][a] else 1.0 if b == 9 - a else far[a][b]) if b != a else 0.0 for b in R] for a in R]
+        self.mirror = [float(x) for x in mir]
+        other = [[self.mirror[a] if b == 9 - a else (1.0 - self.mirror[a]) * far[a][b] for b in R] for a in R]
+        self.q = [[[float(t[a][b]) if b in self.K[g][a] else 0.0 for b in R] for a in R] for g, t in enumerate((near, other, en, ef))]
+        self.a = tuple((float(x) for x in d['strength']))
+        for g in range(4):
+            for a in R:
+                if not all((self.q[g][a][b] > 0 for b in self.K[g][a])) or abs(sum(self.q[g][a]) - 1) > 0.001:
+                    raise ValueError('slipwhich.json: the shares of group %d at column %d' % (g, a))
+                t = sum(self.q[g][a])
+                self.q[g][a] = [x / t for x in self.q[g][a]]
+        for a in R:
+            for k in (0, 2):
+                bs = [b for b in R if b != a and rel(a, b) == k]
+                t = sum((self.share[a][b] for b in bs))
+                for b in bs:
+                    self.share[a][b] /= t
+        if len(self.a) != 4 or min(self.a) <= 0:
+            raise ValueError('slipwhich.json: four strengths')
+        self._ins = {}
+
+    def ins(self, g, nb):
+        s = self._ins.get((g, nb))
+        if s is None:
+            S = _ins(set(nb))[1 if g == 2 else 3]
+            u = {}
+            for b in sorted(S):
+                x = [self.q[g][a][b] * len(self.K[g][a]) for a in nb if b in self.K[g][a]]
+                u[b] = sum(x) / len(x) if x else 1.0
+            t = sum(u.values())
+            s = self._ins[g, nb] = {b: x / t for b, x in u.items()}
+        return s
 INS = {}
 
 def _ins(nb):
@@ -70,7 +158,6 @@ class Ctx:
         P3 = (N3 + a[3] * np.repeat(P2, NP_, 0)) / (N3.sum(1, keepdims=True) + a[3])
         P4 = (N4 + a[4] * np.repeat(P3, NP_, 0)) / (N4.sum(1, keepdims=True) + a[4])
         self.P = [P1[:, 1:].astype(np.float32), P2[:, 1:].astype(np.float32), P3[:, 1:].astype(np.float32), P4[:, 1:].astype(np.float32)]
-        self.g1 = [tuple((float(x) for x in z['g1'][t, 1:])) for t in range(NT)]
 
     def relation(self, a, b):
         return rel(a, b) if self.rel is None else self.rel[a][b]
@@ -97,14 +184,15 @@ def load(path=None):
 class CtxTab(ST.Tab):
     ctxd = True
 
-    def __init__(self, T, ctx=None, scale=1.0, timing=True, sc=False, **kw):
+    def __init__(self, T, ctx=None, scale=1.0, timing=True, sc=False, gaps=None, which=None, spaces=None, stay=None, **kw):
         super().__init__(T, scale=scale, **kw)
         self.C = ctx if ctx is not None else load()
         self.timing, self.sc = (bool(timing), bool(sc))
+        self.letters = self.timing and timing != 'space'
+        self.gaps = gaps or Gaps() if self.timing else None
         self.table_id = self.id_at(self.scale)
         self._version = self.table_id
         self._rows = {}
-        self.g1 = self.C.g1
         C = self.C
         self.places = range(C.nplaces)
         self.relf = rel if C.rel is None else C.relation
@@ -124,6 +212,18 @@ class CtxTab(ST.Tab):
             else:
                 for b in C.mirror[a]:
                     self.share[a][b] = 1.0 / len(C.mirror[a])
+        self.which = which if C.rel is None else None
+        if self.which is not None:
+            self.share = [list(r) for r in self.which.share]
+            self._version = self.table_id + ' w%08x' % self.which.id
+        self.spaces = spaces if C.rel is None or C.nplaces == 30 else None
+        if spaces is not None:
+            if gaps is not None and len(spaces.gap['missed']) != gaps.n + 1:
+                raise ValueError("slipspace.json: its gaps are not slipgap.json's steps")
+            self._version += ' s%08x' % spaces.id
+        self.stay = stay if C.rel is None else None
+        if self.stay is not None:
+            self._version += ' y%08x' % stay.id
 
     def id_at(self, s):
         return '%s ctx-%s x%g far%d sc%d' % (self.T.get('version', '?'), self.C.version, s, int(self.far), int(self.sc))
@@ -195,15 +295,20 @@ class CtxTab(ST.Tab):
         B = (pre or []) + S
         L = len(pre) if pre is not None else 0
         padded = pre is not None and (L >= 3 or (L > 0 and pre[0] == self.C.start))
-        if self.timing and tau is not None:
-            g1 = self.g1
-            F = [g1[UNKNOWN if j >= len(tau) or tau[j] is None else int(tau[j])] for j in range(len(it))]
-            fend = g1[UNKNOWN]
-        else:
-            F, fend = (None, None)
-        return (kid, B, L, padded, F, fend)
+        F = None
+        if self.letters and tau is not None and (0 <= len(tau) - len(it) <= 1):
+            n = len(it)
+            b = [self.gaps.n if j >= len(tau) or tau[j] is None else int(tau[j]) for j in range(n + 1)]
+            F = [self.gaps.at(j, n, b) for j in range(n + 1)]
+        return (kid, B, L, padded, F)
 
-    def _exact(self, it, kid, B, L, padded, F, fend):
+    def _own_stay(self):
+        if self.stay is None:
+            return (None, None)
+        c = getattr(self._on(), 'stay', None)
+        return (c.share, c.space) if c is not None else (self.stay.share, self.stay.space)
+
+    def _exact(self, it, kid, B, L, padded, own=None):
         n = len(it)
         out = []
         sc = self.sc
@@ -211,49 +316,65 @@ class CtxTab(ST.Tab):
         for i, a in enumerate(kid):
             if a < 0:
                 continue
-            f = F[i] if F is not None else ONE
             dn = 1 if i + 1 < n and kid[i + 1] == a else 0
             r = self._rp(dn, a, place(i, n), PS[i])
             ca = str(a)
-            out.append((i, '0' + ca, r[SUBN] * f[SUBN]))
-            out.append((i, '1' + ca, r[SUBM] * f[SUBM] + r[SUBF] * f[SUBF]))
+            out.append((i, '0' + ca, r[SUBN]))
+            out.append((i, '1' + ca, r[SUBM] + r[SUBF] if own is None else r[SUBM] * own.fm[a] + r[SUBF] * own.ff[a]))
             if n > 1:
-                out.append((i, '2' + ca, r[DEL] * f[DEL]))
-                out.append((i, '3' + ca, r[DELD] * f[DELD]))
+                out.append((i, '2' + ca, r[DEL]))
+                out.append((i, '3' + ca, r[DELD]))
             if i + 1 < n and kid[i + 1] >= 0 and (kid[i + 1] != a):
-                out.append((i, '7' + ca, r[SWAP] * f[SWAP]))
+                out.append((i, '7' + ca, r[SWAP]))
             nb = {a}
             if i and kid[i - 1] >= 0:
                 nb.add(kid[i - 1])
-            self._ins_events(out, i, r, f, nb, sc)
+            self._ins_events(out, i, r, nb, sc, own)
         if n:
             r = self._rp(0, self.C.end, 4, PS[n])
-            self._ins_events(out, n, r, fend or ONE, {kid[n - 1]} if kid[n - 1] >= 0 else set(), sc)
+            self._ins_events(out, n, r, {kid[n - 1]} if kid[n - 1] >= 0 else set(), sc, own)
         return out
 
-    def _ins_events(self, out, i, r, f, nb, sc):
+    def _ins_events(self, out, i, r, nb, sc, own=None):
         D, N, M, F_ = self.insf(nb)
-        x = r[INSD] * f[INSD] + (r[INSSC] * f[INSSC] if sc else 0.0)
+        w = own or self.which
+        if w is not None:
+            k = tuple(sorted(nb))
+            x = r[INSD] + (r[INSSC] if sc else 0.0)
+            for b in D:
+                out.append((i, '4%d' % b, x / len(D)))
+            for g, s, kd in ((2, N, INSN), (3, F_, INSF)):
+                if s:
+                    for b, q in w.ins(g, k).items():
+                        out.append((i, '%d%d' % (g + 3, b), r[kd] * q))
+            for b in M:
+                out.append((i, '6%d' % b, r[INSM] / len(M)))
+            return
+        x = r[INSD] + (r[INSSC] if sc else 0.0)
         for b in D:
             out.append((i, '4%d' % b, x / len(D)))
         if N:
-            x = r[INSN] * f[INSN] / len(N)
+            x = r[INSN] / len(N)
             for b in N:
                 out.append((i, '5%d' % b, x))
         if M:
-            x = r[INSM] * f[INSM] / len(M)
+            x = r[INSM] / len(M)
             for b in M:
                 out.append((i, '6%d' % b, x))
         if F_:
-            x = r[INSF] * f[INSF] / len(F_)
+            x = r[INSF] / len(F_)
             for b in F_:
                 out.append((i, '6%d' % b, x))
 
     def mass(self, it, pre=None, tau=None):
         it = bytes(it)
-        kid, B, L, padded, F, fend = self._setup(it, pre, tau)
-        ev = self._exact(it, kid, B, L, padded, F, fend)
+        kid, B, L, padded, _ = self._setup(it, pre, None)
         P = self._on()
+        ev = self._exact(it, kid, B, L, padded, getattr(P, 'which', None))
+        Y, Z = self._own_stay()
+        if Y is not None:
+            N, y = (len(it), len(Y[0]) - 1)
+            ev = [(i, kc, p * Y[int(kc[0])][min(y, N - i - (0 if kc[0] in '456' else 2 if kc[0] == '7' else 1))]) for i, kc, p in ev]
         if P is None:
             m = sum((p for _, _, p in ev))
         else:
@@ -261,13 +382,61 @@ class CtxTab(ST.Tab):
             sym = it.translate(self.symtab).decode('latin-1')
             cx = [ctx_at(sym, i) for i in range(len(it) + 1)]
             m = sum((p * f(kc, cx[i]) for i, kc, p in ev))
-        return min(0.9, m * self.scale)
+        m *= self.scale
+        if self.spaces is not None and it:
+            own, S, N = (self._own_spaces(), self.spaces, len(it))
+            a, b = S.after(N)
+            if Z is None:
+                m += self._sps() * (a * own[0] + S.extra * (N - 1) * own[1] + b * own[2])
+            else:
+                m += self._sps() * (a * Z['missed'][3] * own[0] + (S.late[min(N, 3) - 1] * Z['late'][3] + (S.early if N > 1 else 0.0)) * own[2] + S.extra * own[1] * sum((Z['extra'][min(len(Z['extra']), j) - 1] for j in range(1, N))))
+        return min(0.9, m)
+
+    def _own_spaces(self):
+        P = self._on()
+        S = getattr(P, 'spaces', None)
+        return S.M if S is not None else (self._m0(),) * 3
+
+    def split_readings(self, it, slip=None, tau=None):
+        S = self.spaces
+        if S is None:
+            return super().split_readings(it, slip)
+        it = bytes(it)
+        n = len(it)
+        if n < 2 or n > 24 or self.scale <= 0 or (slip is not None and slip.get('rate', 1) <= 0):
+            return []
+        s, g = (self._sps() * self._own_spaces()[0], S.gap['missed'])
+        t = tau if self.timing and tau is not None and (0 <= len(tau) - n <= 1) else None
+        r = lambda i: 1.0 if t is None or t[i] is None else g[int(t[i])]
+        z = self._own_stay()[1]
+        y = (lambda i: 1.0) if z is None else lambda i: z['missed'][min(n - i, len(z['missed'])) - 1]
+        return [(it[:i] + bytes([self.SP]) + it[i:], math.log(s * S.missed[min(i, 3) - 1] * r(i) * y(i))) for i in range(1, n)]
+
+    def joined_readings(self, a, b, slip=None, tau=None):
+        S = self.spaces
+        if S is None:
+            return super().joined_readings(a, b, slip)
+        a, b = (bytes(a), bytes(b))
+        n = len(a)
+        if self.scale <= 0 or (slip is not None and slip.get('rate', 1) <= 0) or (not a) or (not b) or (n + len(b) > 24):
+            return []
+        t = tau if self.timing and tau is not None and (0 <= len(tau) - n <= 1) else None
+        r = lambda k, i: 1.0 if t is None or i >= len(t) or t[i] is None else S.gap[k][int(t[i])]
+        own, s, sp = (self._own_spaces(), self._sps(), bytes([self.SP]))
+        z = self._own_stay()[1]
+        y = (lambda k, j: 1.0) if z is None else lambda k, j: z[k][min(j, len(z[k])) - 1]
+        out = [(a + b, math.log(s * S.extra * own[1] * r('extra', n) * y('extra', len(b))))]
+        if b[0] >= self.KEY0 and len(b) > 1:
+            out.append((a + b[:1] + sp + b[1:], math.log(s * S.early * own[2] * r('early', n))))
+        if a[-1] >= self.KEY0 and n > 1:
+            out.append((a[:-1] + sp + a[-1:] + b, math.log(s * S.late[min(n - 1, 3) - 1] * own[2] * r('late', n - 1) * y('late', len(b) + 1))))
+        return out
 
     def person_events(self, sym, pre=None, tau=None):
-        it = bytes((self.KEY0 + 2 * int(c) if c.isdigit() else self.KNOWN + 31 for c in sym))
-        kid, B, L, padded, F, fend = self._setup(it, pre, tau)
+        it = bytes((self.KEY0 + 2 * (ord(c) - 48) if c != 'o' else self.KNOWN + 31 for c in sym))
+        kid, B, L, padded, _ = self._setup(it, pre, None)
         out = {}
-        for i, kc, p in self._exact(it, kid, B, L, padded, F, fend):
+        for i, kc, p in self._exact(it, kid, B, L, padded):
             if p > 0:
                 k = (kc, ctx_at(sym, i))
                 out[k] = out.get(k, 0.0) + p
@@ -277,7 +446,7 @@ class CtxTab(ST.Tab):
         K0 = self.KEY0
         it = bytes(it)
         n, s = (len(it), self.scale)
-        kid, B, L, padded, F, fend = self._setup(it, pre, tau)
+        kid, B, L, padded, F = self._setup(it, pre, tau)
         PS = self._places(B, L, padded, n)
         rp = self._rp
         P = self._on()
@@ -287,6 +456,10 @@ class CtxTab(ST.Tab):
             cx = [ctx_at(sym, i) for i in range(n + 1)]
         out = {}
         sc = self.sc
+        Y = self._own_stay()[0]
+        ym = len(Y[0]) - 1 if Y is not None else 0
+        own = getattr(P, 'which', None) or self.which
+        share = self.share if own is None else own.share
         places, relf, insf, END_ = (self.places, self.relf, self.insf, self.C.end)
 
         def add(code, p):
@@ -309,7 +482,9 @@ class CtxTab(ST.Tab):
                     continue
                 r = rp(1 if nxt == a else 0, a, pl, PS[i])
                 kd = SUBN + k
-                q = r[kd] * f[kd] * self.share[a][b]
+                q = r[kd] * f[kd] * share[a][b]
+                if Y is not None:
+                    q *= Y[0 if k == 0 else 1][min(ym, n - 1 - i)]
                 if P is not None:
                     kc = SUBK[k == 0][a]
                     v = memo.get(kc + cx[i])
@@ -318,6 +493,8 @@ class CtxTab(ST.Tab):
             if nxt >= 0 and nxt != b:
                 r = rp(0, nxt, pl, PS[i])
                 q = r[SWAP] * f[SWAP]
+                if Y is not None:
+                    q *= Y[7][min(ym, n - 2 - i)]
                 if P is not None:
                     q *= pf('7%d' % nxt, cx[i])
                 add(it[:i] + bytes([it[i + 1], it[i]]) + it[i + 2:], s * q)
@@ -330,6 +507,8 @@ class CtxTab(ST.Tab):
                     r = rp(dn, b, place(i, nm), PS[i])
                     nb = {b} | ({kid[i - 1]} if i and kid[i - 1] >= 0 else set())
                     q = (r[INSD] * f[INSD] + (r[INSSC] * f[INSSC] if sc else 0.0)) / len(nb)
+                    if Y is not None:
+                        q *= Y[4][min(ym, n - 1 - i)]
                     if P is not None:
                         q *= pf('4%d' % b, cx[i])
                 else:
@@ -341,7 +520,10 @@ class CtxTab(ST.Tab):
                     r = rp(dn, col, pl2, PS[i])
                     nb = {x for x in (kid[i - 1] if i else -1, nxt) if x >= 0}
                     D, N, M, F_ = insf(nb)
-                    if b in N:
+                    if own is not None and (b in N or b in F_):
+                        g, kd = (2, INSN) if b in N else (3, INSF)
+                        q, kc = (r[kd] * f[kd] * own.ins(g, tuple(sorted(nb)))[b], '%d%d' % (g + 3, b))
+                    elif b in N:
                         q, kc = (r[INSN] * f[INSN] / len(N), '5%d' % b)
                     elif b in M:
                         q, kc = (r[INSM] * f[INSM] / len(M), '6%d' % b)
@@ -349,6 +531,8 @@ class CtxTab(ST.Tab):
                         q, kc = (r[INSF] * f[INSF] / len(F_), '6%d' % b)
                     else:
                         q, kc = (0.0, None)
+                    if Y is not None and kc is not None:
+                        q *= Y[int(kc[0])][min(ym, n - 1 - i)]
                     if P is not None and kc is not None:
                         q *= pf(kc, cx[i])
                 add(it[:i] + it[i + 1:], s * q)
@@ -356,7 +540,7 @@ class CtxTab(ST.Tab):
         for j in range(n + 1):
             left = kid[j - 1] if j else -2
             right = kid[j] if j < n else -2
-            f = (F[j] if j < n else fend) if F is not None else ONE
+            f = F[j] if F is not None else ONE
             pl = place(j, nm)
             for k in places:
                 if left == k:
@@ -367,6 +551,8 @@ class CtxTab(ST.Tab):
                     kd, dn = (DEL, 0)
                 r = rp(dn, k, pl, PS[j])
                 p = r[kd] * f[kd]
+                if Y is not None:
+                    p *= Y[3 if dn else 2][min(ym, n - j)]
                 if P is not None:
                     kc = DELK[kd == DELD][k]
                     v = memo.get(kc + cx[j])

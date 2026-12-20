@@ -49,6 +49,21 @@ que o teclado lê) e `tools/bench.py` compara as variantes neles, a 150 ms por t
 | E o perfil do T3 Code, contexto "pouco" | 97,0% | 70% | 60 ms |
 | Perfil do T3 Code, contexto "muito", sem a memória | 96,4% | 68% | 147 ms |
 
+Com o original 1.0.12 por baixo (a linha inteira aberta, 26 teclas, uma mão só), nas mesmas 60 frases, medindo o tempo
+que cada tecla espera pela resposta:
+
+| | Perfil do T3 Code: palavras / linhas | Tempo médio / 5% mais lentas | App sem perfil: palavras / linhas |
+|---|---|---|---|
+| Este fork sobre o 1.0.9 | 97,0% / 70,0% | 141 / 323 ms | 96,9% / 71,7% |
+| Sobre o 1.0.12, como o original vem | 96,1% / 65,0% | 163 / 625 ms | — |
+| Sobre o 1.0.12, como fica instalado | 97,3% / 73,3% | 96 / 241 ms | 96,7% / 70,0% |
+
+O 1.0.11 desligou a memória de palavras e a lista de palavras; em português elas continuam ajudando (sem elas, num app
+sem perfil, 91,1% contra 95,6% em 12 frases), então ficam ligadas (`decoder/lang/pt/settings.env`). A releitura das
+palavras de trás enquanto você para (`HOMEROW_SENT_BACK`) fica desligada: numa GTX 1660 ela fazia uma tecla esperar até
+um segundo e não mudou nenhuma das 60 linhas. Num app sem perfil a primeira palavra de duas linhas sai trocada ("roda"
+vira "foda") onde o 1.0.9 acertava; a causa ainda está sendo procurada.
+
 Outros modelos, numa triagem de 12 dessas frases sem pausa entre as teclas: Qwen3 0.6B e Qwen2.5 1.5B acertaram menos
 que o Llama 3.2 1B; o Qwen3 1.7B acertou um pouco mais (96,5% contra 95,6%), mas levou 45% mais tempo por tecla e, na
 rodada completa, não coube na memória de vídeo de 6 GB junto com a área de trabalho. O modelo continua o Llama 3.2 1B.
@@ -70,6 +85,13 @@ listas deste fork.
 ## Usar
 
 - **Toque duas vezes no Alt da direita** para ligar ou desligar. Desligado, o teclado funciona normal.
+- **26 teclas:** toque **três vezes** no Alt da direita para digitar com cada letra na sua própria tecla, como num
+  teclado comum: ele só corrige os erros de digitação e põe os acentos ("nao" vira "não"). Mais três toques voltam às
+  dez teclas. A troca recarrega o modelo (uns 15 segundos); a escolha fica guardada.
+- **Uma mão só por um tempo:** com as dez teclas, toque três vezes rápido num Shift para digitar só com aquela mão (cada
+  tecla vale também pela do lado espelhado do teclado) até apertar uma tecla da outra metade. Com a mão esquerda, a tecla
+  à esquerda do 1 é o Enter, e dois toques no Alt da esquerda desligam o teclado. Por enquanto essa leitura não põe
+  acentos.
 - Digite cada letra com a tecla da fileira do meio que fica na coluna dela:
 
   | Tecla | a | s | d | f | g | h | j | k | l | ; |
@@ -84,6 +106,8 @@ listas deste fork.
 - Para uma letra exata, aperte a tecla dela (`e` dá sempre e) ou segure a tecla da fileira do meio um instante.
 - Enter mantém o que está na tela. Cada linha terminada com Enter fica no seu PC e ensina o teclado a escrever como
   você.
+- Depois de um atalho (Ctrl+A, colar, desfazer), das setas, de Home/End ou de um clique, ele lê de novo o texto em
+  volta do cursor (onde o app deixa ler) e continua do que está de fato no campo.
 
 ## Um contexto para cada app
 
@@ -113,6 +137,7 @@ Apps feitos com Chromium ou Electron (navegadores, T3 Code, Claude) só mostram 
 naimer-keyboard on | off
 naimer-keyboard modo casual | formal
 naimer-keyboard lingua pt | en
+naimer-keyboard teclas 10 | 26 | esquerda | direita
 naimer-keyboard config
 naimer-keyboard importar
 naimer-keyboard status | logs | restart | uninstall

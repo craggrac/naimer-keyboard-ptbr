@@ -32,6 +32,21 @@ case "${1:-help}" in
             *) echo "lingua pt | en" >&2; exit 2 ;;
         esac
         ;;
+    teclas | keys)
+        # ten keys, all 26 (each letter its own key: it only fixes typos and puts the accents) or one hand for good
+        mkdir -p "$SUP"
+        case "${2:-}" in
+            10) rm -f "$SUP/keys"; echo "Teclas: 10"; restart ;;
+            26) printf '26\n' > "$SUP/keys"; echo "Teclas: 26"; restart ;;
+            esquerda | left) printf 'left\n' > "$SUP/keys"; echo "Teclas: só a mão esquerda"; restart ;;
+            direita | right) printf 'right\n' > "$SUP/keys"; echo "Teclas: só a mão direita"; restart ;;
+            "") case "$(cat "$SUP/keys" 2>/dev/null)" in
+                    26) echo "Teclas: 26" ;; left) echo "Teclas: só a mão esquerda" ;; right) echo "Teclas: só a mão direita" ;;
+                    *) echo "Teclas: 10" ;;
+                esac ;;
+            *) echo "teclas 10 | 26 | esquerda | direita" >&2; exit 2 ;;
+        esac
+        ;;
     config | configurar)
         # the settings page in your browser (stops by itself after 30 minutes without use)
         exec "$DATA/rt/.venv/bin/python" "$DATA/rt/linux/config_ui.py"
@@ -60,6 +75,8 @@ print()'
 naimer-keyboard on | off             liga ou desliga (ou toque duas vezes no Alt da direita)
 naimer-keyboard modo [casual|formal] mostra ou troca o modo (casual: conversa; formal: texto cuidado)
 naimer-keyboard lingua [pt|en]       mostra ou troca a língua
+naimer-keyboard teclas [10|26|esquerda|direita]
+                                     10 teclas, as 26 (ou três toques no Alt da direita) ou uma mão só
 naimer-keyboard config               abre as configurações no navegador (perfis por app, seus prompts)
 naimer-keyboard importar             importa e corrige os prompts novos dos agentes (DeepSeek)
 naimer-keyboard status               estado do serviço

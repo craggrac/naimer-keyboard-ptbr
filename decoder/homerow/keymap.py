@@ -1,4 +1,4 @@
-# The ten home-row keys and the characters each one stands for, on QWERTY or Norman, or one hand's 15 keys.
+# The ten home-row keys and the characters each one stands for, on QWERTY or Norman, or one hand's 15 keys, or all 26 letters'.
 import os
 import sys
 QWERTY = {'a': 'qaz', 's': 'wsx', 'e': 'edc', 't': 'rfv', 'g': 'tgb', 'y': 'yhn', 'n': 'ujm', 'i': 'ik,', 'o': 'ol.', 'h': "p;/'"}
@@ -19,9 +19,9 @@ def _layout():
 
 def _hand():
     v = os.environ.get('HOMEROW_HAND', '').strip().lower()
-    if v not in ('', 'right', 'left', 'both'):
-        sys.stderr.write('homerow: the hand %s (HOMEROW_HAND) is not a value it takes: both hands (right, left or both)\n' % v)
-    return v if v in ('right', 'left') else ''
+    if v not in ('', 'right', 'left', 'all', 'both'):
+        sys.stderr.write('homerow: the hand %s (HOMEROW_HAND) is not a value it takes: both hands (right, left, all or both)\n' % v)
+    return v if v in ('right', 'left', 'all') else ''
 LAYOUT = _layout()
 HAND = _hand()
 COLUMNS = dict(NORMAN if LAYOUT == 'norman' else QWERTY)
@@ -43,9 +43,10 @@ for _shifted, _base in SHIFTED.items():
 CANDIDATES = {k: '' for k in HOME_KEYS}
 for _c, _key in KEY_OF.items():
     CANDIDATES[_key] += _c
+HAND_ROWS = 'all'
 if HAND:
     from homerow import hands as _hands
-    _t = _hands.tables(_hands.hand_columns(LAYOUT, HAND, 'all'))
+    _t = _hands.map_tables(LAYOUT, HAND, HAND_ROWS)
     COLUMNS, SHIFTED, HOME_KEYS, KEY_OF, CANDIDATES = (_t[k] for k in ('COLUMNS', 'SHIFTED', 'HOME_KEYS', 'KEY_OF', 'CANDIDATES'))
     os.environ.update(_hands.HAND_ENV)
 

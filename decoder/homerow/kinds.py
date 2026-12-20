@@ -7,6 +7,8 @@ for _pair in os.environ.get('HOMEROW_CONTEXT_APPS', '').split(','):
         APPS[_app] = _kind or None
 
 def source_of(context_kind=None, context_app=None):
+    if context_kind == 'plain':
+        return None
     # an app set up in naimer-keyboard config has a place of its own, except in its address bar and its searches
     if isinstance(context_app, str) and context_kind not in ('launcher', 'search', 'address'):
         from homerow import profiles

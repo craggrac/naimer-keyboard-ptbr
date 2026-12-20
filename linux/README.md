@@ -41,9 +41,15 @@ starts load in about 10 seconds.
 - It tells `naimer-core` the window in front (Hyprland's events), clicks, and when a terminal in front asks for a
   password (a tty under it reads with echo off, as `sudo` and `ssh` do): until it is answered every key passes through
   untouched.
+- Two quick taps of the right Alt key switch it on or off; a third changes between the ten keys and all 26 (each letter
+  its own key: the decoder only puts right the slips and the accents). `naimer-core` starts the decoder again for the
+  other keys and keeps the choice in the support folder's `keys` (also `naimer-keyboard teclas 10|26|esquerda|direita`).
+  Three quick taps of one Shift key type with that hand alone until a key of the other half (`HandAlone`, as in the Mac
+  app); the left hand's key left of 1 is then Return and two taps of the left Alt key switch the keyboard off.
 - The text in front of the line is the field's text around the cursor and the text shown above the field, read through
-  AT-SPI by `screen.py` (under the system Python, which has PyGObject) when the window changes, after a click and after
-  Return; where the app shows none (terminals, Chromium and Electron apps opened without
+  AT-SPI by `screen.py` (under the system Python, which has PyGObject) when the window changes, after a click, after
+  Return, and after a key that can move the cursor or change the text other than by typing (arrows, Home/End, Delete,
+  Backspace outside a line, any key with Ctrl or Alt); where the app shows none (terminals, Chromium and Electron apps opened without
   `--force-renderer-accessibility`), the lines you typed in that window. Password fields and password managers are
   never read, and nothing read is kept.
 - Each app may have a place of its own (`naimer-keyboard config`, a page served on 127.0.0.1): its mode's example
@@ -66,14 +72,16 @@ once with iloader over USB; it renews the apps on the phone every 7 days (on Wi-
 
 ## Not on Linux (yet)
 
-- One-hand typing; the Norman layout.
+- The Norman layout; recognising one hand typing alone without the three taps (the Mac app's `autoHand`).
 - What the Mac app reads from the field itself: address bars and Spotlight, the words already in the field, the line as
-  it shows after a resync.
+  it shows after a resync (`FieldLine`: here the screen is read again after the keys above instead).
+- Accents while one hand types alone.
 
 ## Checks
 
 - `tools/core_sim.py SENTENCES` types sentences into `naimer-core` key by key onto a screen of its own and checks the
-  screen (`--shifts` also tries both Shift keys); no window is needed.
+  screen (`--shifts` also tries both Shift keys, `--keys 26` types with all 26 keys, `--hand left|right` with one hand
+  after its three Shift taps); no window is needed.
 - `tools/user_bench.py` sets aside some of your own typed prompts as test lines, and `tools/bench.py` compares decoder
   variants on them (a quick run on 12 lines, a full one at a person's pace).
 

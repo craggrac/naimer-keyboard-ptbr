@@ -24,7 +24,9 @@ final class Checker: ObservableObject {
             switch st {
             case .connecting: self.result = "procurando o PC…"
             case .ready(true): self.finish("O PC respondeu e o modelo está carregado.")
-            case .ready(false): self.result = "O PC respondeu; o modelo ainda está carregando."
+            case .ready(false):
+                self.result = self.link.pcKeys26 ? "O PC respondeu, mas está com 26 teclas: 3 toques no Alt direito dele voltam a 10."
+                    : "O PC respondeu; o modelo ainda está carregando."
             case let .failed(why): self.finish("Não achei o PC (\(why)). Tailscale ligado nos dois? naimer-keyboard rodando?")
             }
         }

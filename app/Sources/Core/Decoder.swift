@@ -15,6 +15,9 @@ struct DecodeRequest: Equatable {
     var fieldBefore = 0
     var after: [Character] = []
     var against: [Against] = []
+    var hands: [Int: Hand] = [:]
+    var pauseLine = false
+    var pauseShown = false
 }
 
 struct Against: Equatable {
@@ -27,6 +30,7 @@ struct FinalWord: Equatable {
     var end: Int
     var text: String
     var pause = false
+    var line = false
 }
 
 struct RunNextWord: Equatable {
@@ -63,9 +67,19 @@ protocol DecoderClient: AnyObject {
     func above(_ send: AboveSend, app: String?, kind: String?)
     func ahead(_ request: DecodeRequest, kind: String, app: String?) -> Bool
     func aheadText(_ request: DecodeRequest, kind: String?, app: String?) -> Bool
+    var lastListRequestID: Int? { get }
+    var keepsCases: Bool { get }
+    var takesHands: Bool { get }
+    var takesAllKeys: Bool { get }
+    func sendCase(_ body: [String: Any]) -> Bool
 }
 
 extension DecoderClient {
+    var lastListRequestID: Int? { nil }
+    var keepsCases: Bool { false }
+    var takesHands: Bool { false }
+    var takesAllKeys: Bool { false }
+    func sendCase(_ body: [String: Any]) -> Bool { false }
     var handUnfit: Bool { false }
     func above(_ send: AboveSend, app: String?, kind: String?) {}
     func ahead(_ request: DecodeRequest, kind: String, app: String?) -> Bool { false }
@@ -147,6 +161,7 @@ final class ServerDecoder: DecoderClient {
 
     private(set) var config: Config
     private var runningFingerprint: String?
+    private var startedHand: Hand?
     private var learnKept: [(text: String, corrected: [(Int, String)], ended: Bool, filed: Bool)] = []
     static let learnKeep = 500
     private var learnFromFile = false
@@ -183,6 +198,8 @@ final class ServerDecoder: DecoderClient {
     private let writer = DispatchQueue(label: "homerow.decoder-requests", qos: .userInteractive)
     private var unwritten = 0
     static let writeLimit = 256 * 1024
+    static let caseLimit = 16 * 1024
+    static let caseWait: TimeInterval = 5
     private var ready = false
     private var errTail = Data()
     private var waiting: [Int: Waiter] = [:]
@@ -192,6 +209,11 @@ final class ServerDecoder: DecoderClient {
     private var capsLockOn = false
     private var runNextOn = false
     private var readyContextOn = false
+    private var casesOn = false
+    private var handsOn = false
+    private var allOn = false
+    private var lastListID: Int?
+    private var caseOut = false
     static let finalsKept: TimeInterval = 10
     private var nextID = 1
     private var learnOff = false
@@ -221,6 +243,56 @@ final class ServerDecoder: DecoderClient {
     init(config: Config) { self.config = config }
 
     var isReady: Bool { lock.lock(); defer { lock.unlock() }; return ready }
+    var lastListRequestID: Int? { lock.lock(); defer { lock.unlock() }; return lastListID }
+    var keepsCases: Bool { lock.lock(); defer { lock.unlock() }; return ready && casesOn }
+    var takesHands: Bool { lock.lock(); defer { lock.unlock() }; return ready && handsOn }
+    var takesAllKeys: Bool { lock.lock(); defer { lock.unlock() }; return ready && allOn }
+
+    func sendCase(_ body: [String: Any]) -> Bool {
+        var b = body
+        b["op"] = "case"
+        guard keepsCases, let size = try? JSONSerialization.data(withJSONObject: b).count, size <= Self.caseLimit else {
+            return false
+        }
+        let until = ProcessInfo.processInfo.systemUptime + Self.caseWait
+        while true {
+            lock.lock()
+            let idle = ready && casesOn && waiting.isEmpty && unwritten == 0 && !caseOut
+            if idle { caseOut = true }
+            lock.unlock()
+            if idle { return writeCase(b) }
+            if ProcessInfo.processInfo.systemUptime >= until { return false }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
+
+    private func writeCase(_ body: [String: Any]) -> Bool {
+        lock.lock()
+        guard ready, let h = input else { caseOut = false; lock.unlock(); return false }
+        let id = nextID
+        nextID += 1
+        let w = Waiter()
+        w.answer = { _ in }
+        w.sentAt = ProcessInfo.processInfo.systemUptime
+        waiting[id] = w
+        lock.unlock()
+        var obj = body
+        obj["id"] = id
+        guard var data = try? JSONSerialization.data(withJSONObject: obj) else {
+            lock.lock(); waiting[id] = nil; caseOut = false; lock.unlock()
+            return false
+        }
+        data.append(0x0A)
+        writer.async { [weak self] in
+            let ok = (try? h.write(contentsOf: data)) != nil
+            guard let self else { return }
+            self.lock.lock()
+            self.caseOut = false
+            if !ok { self.waiting[id] = nil }
+            self.lock.unlock()
+        }
+        return true
+    }
     var isStarting: Bool {
         lock.lock(); defer { lock.unlock() }
         return !ready && (handSaid ?? .fits) == .fits && (process?.isRunning ?? false)
@@ -262,6 +334,7 @@ final class ServerDecoder: DecoderClient {
         let fp = Self.fingerprint(config, folder: folder)
         p.currentDirectoryURL = URL(fileURLWithPath: folder)
         p.environment = Self.environment(hand: Keys.map.hand)
+        startedHand = Keys.map.hand
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
@@ -353,15 +426,17 @@ final class ServerDecoder: DecoderClient {
         let isReadyNow = ready
         let was = runningFingerprint
         let since = startedAt
+        let forHand = startedHand
         let sameConfig = config == c
         lock.unlock()
-        func again(_ why: AtOn) -> (AtOn, Double) {
-            if running { stop() }
+        func again(_ why: AtOn, wait: TimeInterval = 1) -> (AtOn, Double) {
+            if running { stop(wait: wait) }
             lock.lock(); config = c; lock.unlock()
             start(fresh: true)
             return (why, 0)
         }
         guard running else { return again(.notRunning) }
+        guard forHand == Keys.map.hand else { return again(.changed, wait: isReadyNow ? 1 : 0) }
         guard sameConfig, was == Self.fingerprint(c, folder: Self.runtimeFolder(repo: c.repo)) else { return again(.changed) }
         guard isReadyNow else {
             return ProcessInfo.processInfo.systemUptime - since > loadingLimit ? again(.loadingTooLong) : (.stillLoading, 0)
@@ -374,7 +449,7 @@ final class ServerDecoder: DecoderClient {
         return (.kept, (ProcessInfo.processInfo.systemUptime - t) * 1000)
     }
 
-    func stop() {
+    func stop(wait: TimeInterval = 1) {
         lock.lock()
         stopping = true
         let p = process, h = input
@@ -384,7 +459,7 @@ final class ServerDecoder: DecoderClient {
         let kids = p.map { Memory.children(of: $0.processIdentifier) } ?? []
         if let h { writer.async { try? h.close() } }
         guard let p else { return }
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(wait)
         while p.isRunning && Date() < deadline { usleep(20_000) }
         if p.isRunning {
             kill(p.processIdentifier, SIGKILL)
@@ -498,6 +573,9 @@ final class ServerDecoder: DecoderClient {
                 capsLockOn = obj["caps"] as? Bool == true
                 runNextOn = obj["run_next"] as? Bool == true
                 readyContextOn = obj["ready_context"] as? Bool == true
+                casesOn = obj["cases"] as? Bool == true
+                handsOn = (obj["hands"] as? NSNumber)?.intValue == 1
+                allOn = ((obj["hand"] as? [String: Any])?["hand"] as? String) == Hand.all.rawValue
                 if let p = process?.processIdentifier { serverChildren = Memory.children(of: p) }
                 let ms = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000
                 lock.unlock()
@@ -534,7 +612,9 @@ final class ServerDecoder: DecoderClient {
                 let f = finals[id]
                 lock.unlock()
                 if let f, var words = Self.finalWords(obj["words"]) {
-                    if obj["pause"] as? Bool == true { for i in words.indices { words[i].pause = true } }
+                    if obj["pause"] as? Bool == true {
+                        for i in words.indices { words[i].pause = true; words[i].line = obj["line"] as? Bool == true }
+                    }
                     DispatchQueue.main.async { f.take(words) }
                 }
                 continue
@@ -633,10 +713,11 @@ final class ServerDecoder: DecoderClient {
     private func send(_ body: [String: Any], wait: TimeInterval, late: (([String: Any]) -> Void)?,
                       final: (([FinalWord]) -> Void)? = nil, timed: Bool = true) -> [String: Any]? {
         lock.lock()
-        guard ready, let h = input else { lock.unlock(); return nil }
+        guard ready, let h = input, handsOn || body["hands"] == nil else { lock.unlock(); return nil }
         endIfHung()
         let id = nextID
         nextID += 1
+        if let op = body["op"] as? String, op == "alternatives" || op == "run_next" { lastListID = id }
         let w = Waiter()
         w.late = late
         w.wait = wait
@@ -681,7 +762,7 @@ final class ServerDecoder: DecoderClient {
 
     private func ask(_ body: [String: Any], answer: @escaping ([String: Any]) -> Void) -> Bool {
         lock.lock()
-        guard ready, let h = input else { lock.unlock(); return false }
+        guard ready, let h = input, handsOn || body["hands"] == nil else { lock.unlock(); return false }
         endIfHung()
         let id = nextID
         nextID += 1
@@ -884,13 +965,29 @@ final class ServerDecoder: DecoderClient {
         if req.exactShift { b["exact_shift"] = true }
         if req.slips && req.exactShift { b["shift_slips"] = true }
         if req.slips && req.exactShift { b["mark_slips"] = true }
+        if req.pauseLine { b["pause_line"] = true }
+        if req.pauseShown { b["pause_shown"] = true }
         if !req.capsLock.isEmpty { b["caps"] = req.capsLock }
         if !req.capsLock.isEmpty && req.slips && req.exactShift { b["caps_slips"] = true }
         b["run_offset"] = req.runOffset
         if req.fieldBefore > 0 { b["field_before"] = req.fieldBefore }
         if !req.after.isEmpty { b["after"] = String(req.after) }
         if !req.against.isEmpty { b["against"] = req.against.map { [$0.at.lowerBound, $0.at.upperBound, $0.text] as [Any] } }
+        if !req.hands.isEmpty { b["hands"] = runs(req.hands).map { [$0.start, $0.end, $0.hand.rawValue] as [Any] } }
         return b
+    }
+
+    static func runs(_ hands: [Int: Hand]) -> [(start: Int, end: Int, hand: Hand)] {
+        var out: [(start: Int, end: Int, hand: Hand)] = []
+        for i in hands.keys.sorted() {
+            guard let h = hands[i] else { continue }
+            if let l = out.last, l.end == i, l.hand == h {
+                out[out.count - 1].end = i + 1
+            } else {
+                out.append((i, i + 1, h))
+            }
+        }
+        return out
     }
 
     func decode(_ request: DecodeRequest, wait: TimeInterval, late: ((String) -> Void)?) -> String? {

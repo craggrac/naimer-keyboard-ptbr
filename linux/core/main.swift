@@ -3,17 +3,23 @@
 //
 // From the host (stdin):
 //   {"t":"key","id":N,"code":C,"mods":M,"rep":false,"time":T}  a key went down (Mac key code, Modifiers bits)
-//       -> {"id":N,"way":"pass"|"swallow"|"edit","d":D,"text":S,"then":B}: let it through, drop it, or delete D
-//          characters before the cursor and type S (and then let the key through, when B)
+//       -> {"id":N,"way":"pass"|"swallow"|"edit","d":D,"text":S,"then":B,"as":A}: let it through, drop it, or delete D
+//          characters before the cursor and type S (and then let the key through, when B); a key let through goes as
+//          key A when "as" is there (the left hand's key left of 1 is Return)
 //   {"t":"up","code":C,"time":T}             a key went up
-//   {"t":"shift","code":56|60,"down":B,"time":T}  a Shift key (56 left, 60 right)
+//   {"t":"shift","code":56|60,"down":B,"time":T,"mods":M}  a Shift key (56 left, 60 right), the other modifiers held
+//   {"t":"mod","code":58,"down":B,"time":T}  the left Alt key (Option): tapped twice, the left hand alone switches off
+//   {"t":"keys"}                             three taps of the right Alt key: ten keys or all 26, then on
+//       -> {"keys":10|26,"on":true}
 //   {"t":"on"} / {"t":"off"}                 the keyboard switched on or off
 //   {"t":"front","app":A,"window":W,"kind":K,"terminal":B}  the window in front changed
 //   {"t":"guard","on":B}                     a password is asked for in the window in front
 //   {"t":"above","text":S,"before":S,"after":S}  the text above the field and around the cursor
 //   {"t":"break","why":S}                    the line is over (a click)
 //   {"t":"ping","id":N}                      -> {"id":N}
-// To the host (stdout): {"post":[D,S]} a later change, typed as above; {"ready":B} the decoder loaded or failed.
+// To the host (stdout): {"post":[D,S]} a later change, typed as above; {"ready":B} the decoder loaded or failed;
+// {"off":true} the keyboard switched itself off.
+// The keys are kept in the support folder's file "keys": 26, left or right (one hand for good), else the ten keys.
 // T is seconds since boot (CLOCK_MONOTONIC), as the key events' own time.
 import Foundation
 
@@ -26,6 +32,15 @@ Log.url = URL(fileURLWithPath: state).appendingPathComponent("core.log")
 
 let rt = env["NAIMER_RT"] ?? home + "/.local/share/naimer-keyboard/rt"
 let python = env["NAIMER_PYTHON"] ?? rt + "/.venv/bin/python"
+let support = env["NAIMER_SUPPORT"] ?? home + "/.local/share/naimer-keyboard/support"
+let keysFile = support + "/keys"
+// "26": every letter its own key; "left" or "right": that hand alone for good; else the ten keys
+switch (try? String(contentsOfFile: keysFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) {
+case "26"?: Keys.map = KeyMap.chosen(hand: Hand.all.rawValue, layout: Keys.layoutName)
+case "left"?: Keys.map = KeyMap.chosen(hand: Hand.left.rawValue, layout: Keys.layoutName)
+case "right"?: Keys.map = KeyMap.chosen(hand: Hand.right.rawValue, layout: Keys.layoutName)
+default: break
+}
 let engine = LinuxEngine(config: .init(python: python, repo: rt, decoder: "sent"))
 
 func send(_ obj: [String: Any]) {
@@ -36,6 +51,7 @@ func send(_ obj: [String: Any]) {
 
 engine.post = { d, t in send(["post": [d, t]]) }
 engine.onReady = { ok in send(["ready": ok]) }
+engine.onSelfOff = { send(["off": true]) }
 
 func number(_ v: Any?) -> Double? {
     if let n = v as? NSNumber { return n.doubleValue }
@@ -61,11 +77,21 @@ func handle(_ m: [String: Any]) {
             out["text"] = text
             out["then"] = then
         }
+        if let a = engine.passAs { out["as"] = Int(a) }
         send(out)
     case "up":
         engine.keyUp(UInt16(number(m["code"]) ?? 0), at: time)
     case "shift":
-        engine.shift(UInt16(number(m["code"]) ?? 0), down: m["down"] as? Bool ?? false, at: time)
+        engine.shift(UInt16(number(m["code"]) ?? 0), down: m["down"] as? Bool ?? false, at: time,
+                     mods: Modifiers(rawValue: Int(number(m["mods"]) ?? 0)))
+    case "mod":
+        engine.modifier(UInt16(number(m["code"]) ?? 0), down: m["down"] as? Bool ?? false, at: time)
+    case "keys":
+        engine.setKeys(all: !engine.allKeys)
+        try? FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+        if engine.allKeys { try? "26\n".write(toFile: keysFile, atomically: true, encoding: .utf8) }
+        else { try? FileManager.default.removeItem(atPath: keysFile) }
+        send(["keys": engine.allKeys ? 26 : 10, "on": true])
     case "on":
         engine.setOn(true)
     case "off":

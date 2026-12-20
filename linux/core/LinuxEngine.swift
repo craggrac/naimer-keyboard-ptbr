@@ -8,6 +8,8 @@ struct LinuxKey {
     var modifiers: Modifiers
     var isRepeat: Bool
     var time: TimeInterval
+    // the hand typing alone when the key went down (three taps of its Shift), nil with both hands
+    var hand: Hand? = nil
 }
 
 enum KeyAnswer: Equatable {
@@ -24,6 +26,14 @@ final class LinuxEngine {
     private var holdTimer: DispatchWorkItem?
     private var timer: DispatchSourceTimer?
     private(set) var isOn = false
+    private let config: ServerDecoder.Config
+    // one hand typing alone (three quick taps of its Shift key), as in the Mac app
+    private var alone = HandAlone()
+    private var shiftsDown: Set<UInt16> = []
+    private var spaceHeld = false
+    // the key a key went down as (the left hand's key left of 1 is Return), for its release and the host
+    private var remapped: [UInt16: UInt16] = [:]
+    private(set) var passAs: UInt16?
     private var lastKeyAt: TimeInterval = 0
     private var counts: [String: Int] = [:]
     private var keys = 0
@@ -37,25 +47,37 @@ final class LinuxEngine {
     private var guarded = false
     var post: (Int, String) -> Void = { _, _ in }
     var onReady: (Bool) -> Void = { _ in }
+    // the keyboard switched itself off (the left Option key tapped twice while the left hand types alone)
+    var onSelfOff: () -> Void = {}
 
     static let holdTime: TimeInterval = 0.2
+    static let pauseHold: TimeInterval = 0.1
     static let idleEnd: TimeInterval = 20
     static let selectReachLong = 400
+    static let tildeKey: UInt16 = 50
 
     init(config: ServerDecoder.Config) {
+        self.config = config
         decoder = ServerDecoder(config: config)
         var s = TypistSettings()
-        // the Mac app's own defaults (AppDelegate), less reading the field's words: Linux has no field to read for it
-        s.maxRewriteChars = 96
-        s.rewriteWords = 4
+        // the Mac app's own defaults (AppDelegate, Engine), less reading the field's words: Linux has no field to read for
+        // it. The whole line stays open: earlier words may still change, up to 50 back
+        s.maxRewriteChars = 400
+        s.rewriteWords = 50
+        s.pauseLine = true
+        s.pauseHold = Self.pauseHold
         s.slips = true
         s.exactShift = true
         s.learn = true
         s.wordDeleteByField = false
         typist = Typist(decoder: decoder, settings: s)
-        decoder.onEvent = { name, fields in Log.event(name, fields) }
+        decoder.onEvent = { [weak self] name, fields in
+            Log.event(name, fields)
+            if "\(name)" == "decoder-died" { DispatchQueue.main.async { self?.aloneDecoder() } }
+        }
         decoder.onReady = { [weak self] in
             guard let self else { return }
+            self.aloneDecoder()
             self.typist.decoderReady()
             self.aboveSent = false
             self.onReady(true)
@@ -95,6 +117,7 @@ final class LinuxEngine {
             holds.reset()
             typist.endRun()
             isOn = true
+            aloneEvent(alone.homeRow(on: true))
             let t = DispatchSource.makeTimerSource(queue: .main)
             t.schedule(deadline: .now() + 0.25, repeating: 0.25)
             t.setEventHandler { [weak self] in self?.tick() }
@@ -102,6 +125,10 @@ final class LinuxEngine {
             timer = t
             Log.event("on")
         } else {
+            aloneEvent(alone.homeRow(on: false))
+            shiftsDown = []
+            spaceHeld = false
+            remapped = [:]
             edit.end("off")
             edit.pair.reset()
             if let (d, t) = typist.finishRun(), !guarded { post(d, t) }
@@ -115,10 +142,25 @@ final class LinuxEngine {
                 aboveSent = false
             }
             typist.endRun()
+            typist.lineToRecent()
             isOn = false
             flushCounts()
             Log.event("off")
         }
+    }
+
+    // ---- ten keys or all 26 (three quick taps of the right Alt key): the decoder starts again for the other keys
+
+    var allKeys: Bool { Keys.map.hand == .all }
+
+    func setKeys(all: Bool) {
+        let was = isOn
+        setOn(false)
+        Keys.map = KeyMap.chosen(hand: all ? Hand.all.rawValue : nil, layout: Keys.layoutName)
+        let (why, _) = decoder.ensure(config)
+        Log.event("keys-changed", [("keys", Double(Keys.map.homeKeys.count)), ("decoder", Double(why.rawValue)),
+                                   ("was_on", was ? 1 : 0)])
+        setOn(true)
     }
 
     // ---- the window in front, told by the host
@@ -174,22 +216,35 @@ final class LinuxEngine {
 
     // ---- keys
 
-    func key(_ k: LinuxKey) -> KeyAnswer {
+    func key(_ key: LinuxKey) -> KeyAnswer {
+        passAs = nil
         guard isOn else { return .pass }
         if guarded { return .pass }
+        var k = key
+        alone.anyKey()
+        if let a = spaceAsShift(k) {
+            alone.held(Keys.space, at: k.time)
+            return a
+        }
+        if let to = remapped[k.keyCode] ?? leftReturn(k) {
+            remapped[k.keyCode] = to
+            k.keyCode = to
+            passAs = to
+        }
         if !(k.keyCode == Keys.forwardDelete && typist.settings.forwardDeleteNext) { typist.dropLatePick(.key) }
-        if edit.pair.noCapital && !k.modifiers.contains(.shift) {
+        if edit.pair.noCapital && !k.modifiers.contains(.shift) && !(edit.pair.spaceShift != nil && spaceHeld) {
             count("shifts-release-missed")
             edit.end("off")
             edit.pair.reset()
         }
+        k.hand = aloneKey(k)
         let gesture = edit.noteKey()
         if let a = selectionKey(k, gesture: gesture) { return a }
         if k.isRepeat && holds.isHeld(k.keyCode) { return .swallow }
         let before = (run: typist.runsEnded, stamp: typist.stamps.last)
         let answer = keyDown(k)
         if !k.isRepeat {
-            let took = Keys.map.home[k.keyCode] != nil && k.modifiers.intersection([.command, .control, .option]).isEmpty
+            let took = HandAlone.map(k.hand).home[k.keyCode] != nil && k.modifiers.intersection([.command, .control, .option]).isEmpty
                 && typist.isComposing && typist.stamps.last != nil
                 && (typist.runsEnded != before.run || typist.stamps.last != before.stamp)
             holds.keyDown(k.keyCode, stamp: took ? typist.stamps.last : nil, at: k.time)
@@ -208,7 +263,76 @@ final class LinuxEngine {
         }
         let ch = m.intersection([.control, .option, .command]).isEmpty
             ? Keys.table[k.keyCode].map { m.contains(.shift) ? $0.1 : $0.0 } : nil
-        return KeyInput(keyCode: k.keyCode, modifiers: m, character: ch)
+        return KeyInput(keyCode: k.keyCode, modifiers: m, character: ch, hand: k.hand)
+    }
+
+    // ---- one hand alone
+
+    // in the left hand's own mode the key left of 1 is Return
+    private func leftReturn(_ k: LinuxKey) -> UInt16? {
+        guard k.keyCode == Self.tildeKey, alone.now == .left, k.modifiers.intersection([.command, .control, .option]).isEmpty
+        else { return nil }
+        count("left-tilde-return")
+        return Keys.returnKey
+    }
+
+    private func aloneKey(_ k: LinuxKey) -> Hand? {
+        if alone.ended != nil { alone.endTold() }
+        let r = alone.key(k.keyCode, shortcut: !k.modifiers.intersection([.command, .control]).isEmpty, at: k.time,
+                          takes: self.decoder.takesHands)
+        aloneEvent(r.event)
+        return r.mark
+    }
+
+    private func aloneDecoder() { aloneEvent(alone.decoder(takes: decoder.takesHands)) }
+
+    private func aloneEvent(_ e: HandAlone.Event?) {
+        guard let e else { return }
+        switch e {
+        case let .on(hand, was):
+            count("hand-alone-on-\(hand.rawValue)")
+            Log.event("hand-alone-on", [("left", hand == .left ? 1 : 0), ("other_before", was == nil ? 0 : 1)])
+        case .recognised:
+            break
+        case let .off(why):
+            count("hand-alone-off-\(why.rawValue)")
+            Log.event("hand-alone-off", [("other_half_key", why == .otherHalfKey ? 1 : 0),
+                                         ("home_row_off", why == .homeRowOff ? 1 : 0), ("decoder", why == .decoder ? 1 : 0)])
+            if alone.ended != nil { alone.endTold() }
+        case .same:
+            count("triple-tap-same-hand")
+        case .notTaken:
+            count("triple-tap-decoder-takes-no-hands")
+        case .handSet:
+            count("triple-tap-hand-set")
+        case .switchOff:
+            count("hand-alone-left-option-off")
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isOn else { return }
+                Log.event("off-left-option-hand-alone")
+                self.setOn(false)
+                self.onSelfOff()
+            }
+        }
+    }
+
+    // while one hand types alone, Space held is the other Shift key
+    private func spaceAsShift(_ k: LinuxKey) -> KeyAnswer? {
+        guard k.keyCode == Keys.space, alone.now != nil else { return nil }
+        if k.isRepeat { return edit.pair.spaceShift != nil ? .swallow : nil }
+        guard k.modifiers.intersection([.command, .control, .option, .function]).isEmpty, typist.isComposing,
+              edit.pair.spaceFor() != nil, let code = edit.pair.spaceDown() else { return nil }
+        count("space-as-shift")
+        spaceHeld = true
+        shiftEvent(code, down: true, at: k.time)
+        return .swallow
+    }
+
+    // a modifier key other than Shift (the left Option key's double tap), told by the host
+    func modifier(_ code: UInt16, down: Bool, at t: TimeInterval) {
+        guard isOn else { return }
+        aloneEvent(alone.modifier(code, flags: down && code == Keys.leftOption ? HandAlone.optionFlag : 0, at: t,
+                                  password: self.guarded, takes: self.decoder.takesHands))
     }
 
     private func keyDown(_ k: LinuxKey) -> KeyAnswer {
@@ -223,6 +347,8 @@ final class LinuxEngine {
         decoder.contextKind = PlaceKind.of(launcher: false, bar: false, field: kind, app: app, terminal: terminal)
         typist.longWait = nil
         typist.splits = true
+        typist.keyTime = k.time
+        typist.pauseHolds = decoder.contextKind != "address"
         let outcome = typist.key(input(k))
         keys += 1
         if keys % 200 == 0 { flushCounts() }
@@ -236,11 +362,24 @@ final class LinuxEngine {
 
     // ---- both Shift keys
 
-    func shift(_ code: UInt16, down: Bool, at time: TimeInterval) {
+    // mods: the other modifier keys held (Modifiers bits), for the taps that set one hand alone
+    func shift(_ code: UInt16, down: Bool, at time: TimeInterval, mods: Modifiers = []) {
+        if down { shiftsDown.insert(code) } else { shiftsDown.remove(code) }
         guard isOn, !guarded else {
             edit.pair.reset()
             return
         }
+        var flags: UInt64 = shiftsDown.isEmpty ? 0 : 0x20000
+        if shiftsDown.contains(Keys.leftShift) { flags |= Keys.leftShiftBit }
+        if shiftsDown.contains(Keys.rightShift) { flags |= Keys.rightShiftBit }
+        if mods.contains(.control) { flags |= 0x40000 }
+        if mods.contains(.option) { flags |= HandAlone.optionFlag }
+        if mods.contains(.command) { flags |= 0x100000 }
+        aloneEvent(alone.modifier(code, flags: flags, at: time, password: self.guarded, takes: self.decoder.takesHands))
+        shiftEvent(code, down: down, at: time)
+    }
+
+    private func shiftEvent(_ code: UInt16, down: Bool, at time: TimeInterval) {
         guard let g = edit.shift(code, down: down, at: time) else { return }
         if g == .hold { typist.dropLatePick(.hold) }
         edit.act(g)
@@ -257,7 +396,7 @@ final class LinuxEngine {
         edit.log = { Log.event("selection", $0) }
         edit.fit = { [weak self] keys in
             guard let self else { return .noWord }
-            return self.typist.selectFit(keys, reach: self.selectReachNow())
+            return self.typist.selectFit(keys, reach: self.selectReachNow(), hands: self.edit.asked)
         }
         edit.pick = { [weak self] keys, letters, fresh in self?.selectTap(keys, letters, fresh) ?? .none }
         edit.next = { [weak self] sequence in self?.nextByShifts(sequence: sequence) }
@@ -283,11 +422,13 @@ final class LinuxEngine {
     private func selectTap(_ sel: [Character], _ letters: [Int: Character], _ fresh: Bool) -> ShiftEdit<LinuxKey>.Pick {
         typist.selectKeys = sel
         typist.selectLetters = letters
+        typist.selectHands = edit.asked
         typist.selectFresh = fresh
         typist.selectReach = selectReachNow()
         defer {
             typist.selectKeys = nil
             typist.selectLetters = [:]
+            typist.selectHands = []
         }
         nextByShifts()
         return typist.selected != nil ? .changed : typist.selectMissed ? .none : .same
@@ -316,7 +457,14 @@ final class LinuxEngine {
 
     // ---- holding a home-row key types its own letter
 
-    func keyUp(_ code: UInt16, at t: TimeInterval) {
+    func keyUp(_ key: UInt16, at t: TimeInterval) {
+        let code = remapped.removeValue(forKey: key) ?? key
+        alone.keyUp(code)
+        if code == Keys.space, let shift = edit.pair.spaceUp() {
+            spaceHeld = false
+            shiftEvent(shift, down: false, at: t)
+            return
+        }
         if let r = holds.keyUp(code, at: t), !r.pinned, typist.watchesOwnLetter(r.stamp) { typist.unwatchOwnLetter(r.stamp) }
         if holds.dueAt == nil {
             holdTimer?.cancel()

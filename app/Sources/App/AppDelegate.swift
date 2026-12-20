@@ -12,14 +12,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["layout": "qwerty", "decoder": "sent", "holdPinMs": 200,
-                                                  "maxRewriteChars": 96, "rewriteWords": 4, "slips": true,
+                                                  "maxRewriteChars": 400, "rewriteWords": 50, "slips": true,
                                                   "chatNames": true, "wordDeleteByField": true])
         port = Control.serve { [weak self] cmd in self?.command(cmd) ?? "off" }
         Log.event("app-started", [("trusted", Permission.trusted ? 1 : 0)])
-        let t = DoubleTap { [weak self] in
+        let t = DoubleTap({ [weak self] in
             guard let self else { return }
             self.setOn(!self.isOn)
-        }
+        }, thrice: { [weak self] in self?.changeKeys() })
         t.start()
         toggle = t
         onTrustLost = { [weak self] in self?.toggle?.start() }
@@ -72,6 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showLoading(!up)
             }
             e.onTrustLost = { [weak self] in self?.trustLost() }
+            e.onHandOff = { [weak self] in
+                guard let self, self.isOn else { return }
+                Log.event("off-left-option-hand-alone")
+                self.setOn(false)
+            }
             guard e.start() else {
                 Log.event("on-failed")
                 retryAtUnlock()
@@ -97,6 +102,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showItem(false)
             Log.event("off")
         }
+    }
+
+    private func changeKeys() {
+        let all = Keys.map.hand != .all
+        Keys.keep(all: all)
+        setOn(false)
+        Keys.map = Keys.chosen()
+        Log.event("keys-changed", [("keys", Double(Keys.map.homeKeys.count))])
+        Banner.show(all ? "26 keys" : Keys.map.hand == nil ? "10 keys" : "One hand", "Naimer Keyboard", seconds: 1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.setOn(true) }
     }
 
     private func waitForTrust() {

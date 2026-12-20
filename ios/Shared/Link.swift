@@ -30,6 +30,8 @@ final class Link {
     var onState: (State) -> Void = { _ in }
     private(set) var connected = false
     private(set) var modelReady = false
+    // the PC types with all 26 keys (three taps of its right Alt key): the phone's ten keys wait until it is back to ten
+    private(set) var pcKeys26 = false
     private var conn: NWConnection?
     private var buffer = Data()
     private var ping: Timer?
@@ -55,6 +57,7 @@ final class Link {
         conn = nil
         connected = false
         modelReady = false
+        pcKeys26 = false
         buffer = Data()
     }
 
@@ -131,6 +134,7 @@ final class Link {
             guard let m = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let r = m["ready"] as? Bool {
                 modelReady = r
+                pcKeys26 = (m["keys"] as? NSNumber)?.intValue == 26
                 onState(.ready(r))
             }
             onMessage(m)

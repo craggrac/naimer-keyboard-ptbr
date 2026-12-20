@@ -299,7 +299,9 @@ final class KeyboardViewController: UIInputViewController {
         } else if let n = note {
             status.text = n
         } else if link.connected {
-            status.text = link.modelReady ? "● PC conectado" : "PC conectado, carregando o modelo…"
+            status.text = link.modelReady ? "● PC conectado"
+                : link.pcKeys26 ? "O PC está com 26 teclas: 3 toques no Alt direito dele voltam a 10"
+                : "PC conectado, carregando o modelo…"
         } else if link.host.isEmpty {
             status.text = "Abra o app Naimer e coloque o endereço do PC"
         } else {

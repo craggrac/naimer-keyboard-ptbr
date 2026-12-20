@@ -6,6 +6,10 @@ ends up on it: the whole path from key to screen (the typist, its decoder, the c
                       [--shifts]   also tries both Shift keys on each line's last word and checks the line changes
                       [--retype]   also holds both Shift keys and types an earlier word's keys again, and checks that
                                    only that word changed
+                      [--keys 26]  types every letter with its own key (the 26 keys, three taps of the right Alt key)
+                      [--hand left|right]  three taps of that hand's Shift key first, then types with that hand alone
+                                   (a key of the other half typed with its mirror on this half; the left hand's Return is
+                                   the key left of 1)
 
 Each line is typed with its home-row keys (Shift for capitals, the key itself for what is not a letter), then Return.
 """
@@ -14,6 +18,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -39,25 +44,72 @@ for row, shifted, codes in (
 MAC[' '] = (49, False)
 RETURN, LSHIFT, RSHIFT, SHIFT_BIT = 36, 56, 60, 1
 HOME_KEY = {'a': 'a', 's': 's', 'e': 'd', 't': 'f', 'g': 'g', 'y': 'h', 'n': 'j', 'i': 'k', 'o': 'l', 'h': ';'}
+GRID = ["qwertyuiop", "asdfghjkl;", "zxcvbnm,./"]
+TILDE = 50
+
+
+def one_hand(c, hand):
+    """the key one hand types c with: its own if it is on that half, else its mirror on that half"""
+    if hand == 'left' and c == "'":
+        return 'a'
+    for row in GRID:
+        if c in row:
+            j = row.index(c)
+            return c if (j < 5) == (hand == 'left') else row[9 - j]
+    return c
 
 
 def fold(s):
     return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
 
 
+# what naimer-core logs when its decoder cannot serve it: the load is given up at once
+STUCK = ('decoder-hand-unfit', 'decoder-died', 'decoder-launch-failed')
+
+
 class Core:
-    def __init__(self, path, env):
-        self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1)
+    def __init__(self, path, env, load_timeout):
+        # a session of its own: naimer-core and the decoder it starts are stopped together, whatever stops this
+        self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1,
+                                  start_new_session=True)
+        self.log = os.path.join(env['NAIMER_STATE'], 'core.log')
         self.id = 0
         self.screen = ''
         self.posts = 0
+        end = time.monotonic() + load_timeout
         ready = None
         while ready is None:
-            m = self.read(None)
+            left = end - time.monotonic()
+            if left <= 0:
+                self.fail('the decoder did not load in %d s' % load_timeout)
+            m = self.read(min(left, 1.0))
             if m is not None and 'ready' in m:
                 ready = m['ready']
+            elif m is None:
+                stuck = [ln for ln in self.log_tail(40) if any(w in ln for w in STUCK)]
+                if stuck:
+                    self.fail('the decoder cannot serve naimer-core: ' + stuck[-1].strip())
         if not ready:
-            raise SystemExit('the decoder did not load')
+            self.fail('the decoder did not load')
+
+    def log_tail(self, n):
+        try:
+            with open(self.log, encoding='utf-8', errors='replace') as f:
+                return f.readlines()[-n:]
+        except OSError:
+            return []
+
+    def fail(self, why):
+        self.stop()
+        raise SystemExit('%s\n%s' % (why, ''.join(self.log_tail(8))))
+
+    def stop(self):
+        if self.p.poll() is None:
+            try:
+                os.killpg(self.p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.p.wait()
 
     def read(self, timeout):
         if timeout is not None and not select.select([self.p.stdout], [], [], timeout)[0]:
@@ -90,7 +142,7 @@ class Core:
         while True:
             m = self.read(5)
             if m is None:
-                raise SystemExit('no answer to a key')
+                self.fail('no answer to a key in 5 s')
             if m.get('id') == self.id:
                 break
             self.take(m)
@@ -118,6 +170,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('sentences')
     ap.add_argument('--core', default=os.path.join(ROOT, 'linux', 'core', 'build', 'naimer-core'))
+    ap.add_argument('--rt', default=os.path.join(ROOT, 'decoder'),
+                    help="the decoder naimer-core starts (this repository's, not the installed one)")
+    ap.add_argument('--load-timeout', type=float, default=180)
     ap.add_argument('--pace', type=float, default=0.15)
     ap.add_argument('--app', default='kitty')
     ap.add_argument('--limit', type=int, default=0)
@@ -125,11 +180,15 @@ def main():
     ap.add_argument('--shifts', action='store_true')
     ap.add_argument('--warm', type=float, default=20, help='seconds idle after loading, as before you first type')
     ap.add_argument('--retype', action='store_true')
+    ap.add_argument('--keys', type=int, choices=(10, 26), default=10)
+    ap.add_argument('--hand', choices=('left', 'right'))
     a = ap.parse_args()
     lines = [l.strip() for l in open(a.sentences, encoding='utf-8') if l.strip() and not l.startswith('#')]
     lines = lines[:a.limit] if a.limit else lines
     sys.path.insert(0, HERE)
     from bench import gpu_lock
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit('stopped'))
     lock = gpu_lock()
     # the lines typed here are learned (typed.jsonl): on a copy of the support folder, never into the one given
     env = dict(os.environ)
@@ -138,17 +197,52 @@ def main():
     if src and os.path.isdir(src):
         shutil.copytree(src, os.path.join(tmp, 'support'))
     env['NAIMER_SUPPORT'] = os.path.join(tmp, 'support')
+    os.makedirs(env['NAIMER_SUPPORT'], exist_ok=True)
+    keys_file = os.path.join(env['NAIMER_SUPPORT'], 'keys')
+    if a.keys == 26:
+        open(keys_file, 'w').write('26\n')
+    elif os.path.exists(keys_file):
+        os.remove(keys_file)
     env.setdefault('NAIMER_STATE', os.path.join(tmp, 'state'))
-    core = Core(a.core, env)
+    env['NAIMER_RT'] = os.path.abspath(a.rt)
+    env.pop('NAIMER_PYTHON', None)
+    if os.path.isdir(os.path.join(a.rt, 'cuda')):
+        env.setdefault('CUDA_HOME', os.path.join(os.path.abspath(a.rt), 'cuda'))
+    os.makedirs(env['NAIMER_STATE'], exist_ok=True)
+    core = None
+    try:
+        core = Core(a.core, env, a.load_timeout)
+        out = simulate(a, core, lines)
+    finally:
+        if core is not None:
+            core.stop()
+        lock.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(json.dumps(out))
+
+
+def simulate(a, core, lines):
     core.send(t='on')
     core.send(t='front', app=a.app, window='sim', kind=None, terminal=False)
     core.idle(a.warm)
     words = right = right_f = ok = changed = retyped = retry_lines = 0
     for want in lines:
         core.screen = ''
+        if a.hand:
+            # three quick taps of that hand's Shift key: it types alone until a key of the other half
+            sk = LSHIFT if a.hand == 'left' else RSHIFT
+            for _ in range(3):
+                core.shift(sk, True)
+                core.idle(0.05)
+                core.shift(sk, False)
+                core.idle(0.08)
         for c in want:
             if c == ' ':
                 code, sh = MAC[' ']
+            elif a.hand and (c.isalpha() or c in ",./;'"):
+                code, sh = MAC[one_hand(fold(c).lower(), a.hand)][0], c.isupper()
+            elif a.keys == 26 and c.isalpha():
+                code, sh = MAC[fold(c).lower()][0], c.isupper()
             elif c in KEY_OF and (c.isalpha() or fold(c) != c):
                 code, sh = MAC[HOME_KEY[KEY_OF[c]]][0], c.isupper()
             elif c in MAC:
@@ -196,7 +290,7 @@ def main():
                     retyped += 1
                 elif a.show:
                     print('  retype %r: %s -> %s' % (ws[pick], before, core.screen), flush=True)
-        core.key(RETURN, char='\n')
+        core.key(TILDE if a.hand == 'left' else RETURN, char='\n')
         core.idle(0.3)
         gw, ww = got.split(), want.split()
         words += len(ww)
@@ -208,16 +302,17 @@ def main():
     core.send(t='off')
     core.idle(0.3)
     core.p.stdin.close()
-    core.p.wait(10)
-    lock.close()
-    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        core.p.wait(10)
+    except subprocess.TimeoutExpired:
+        pass
     out = dict(sentences=len(lines), words=words, word_acc=round(right / words, 4), word_acc_folded=round(right_f / words, 4),
                line_acc=round(ok / len(lines), 4), late_changes=core.posts)
     if a.shifts:
         out['shift_changed'] = changed
     if a.retype:
         out['retyped'] = '%d of %d' % (retyped, retry_lines)
-    print(json.dumps(out))
+    return out
 
 
 if __name__ == '__main__':

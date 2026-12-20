@@ -63,6 +63,27 @@ checkEqual(wrapped.prefix + "v" + wrapped.suffix, "  (v), ", "first retyped lett
 let plain = SelectionWord.parse("viação!")
 checkEqual(plain?.prefix ?? "?", "", "no leading punctuation")
 checkEqual(plain?.token ?? "?", "viação", "word before punctuation")
+checkEqual(wrapped.replacingToken(with: "c"), "  (c), ", "first literal keeps comma and space suffix")
+checkEqual(wrapped.cursorOffsetBeforeSuffix, 3, "cursor moves back over comma and space suffix")
+checkEqual(plain?.replacingToken(with: "c") ?? "?", "c!", "first literal keeps suffix")
+checkEqual(plain?.cursorOffsetBeforeSuffix ?? -1, 1, "cursor moves back over suffix")
+if let emoji = SelectionWord.parse("😀viação, ") {
+    checkEqual(emoji.prefix, "😀", "emoji stays in prefix")
+    checkEqual(emoji.suffix, ", ", "emoji selection keeps suffix")
+    checkEqual(emoji.replacingToken(with: "c"), "😀c, ", "first literal keeps emoji prefix and suffix")
+    checkEqual(emoji.cursorOffsetBeforeSuffix, 2, "cursor offset counts UTF-16 of suffix")
+    checkEqual(SelectionWord.parse("viação😀")?.suffix, "😀", "emoji suffix kept")
+    checkEqual(SelectionWord.parse("viação😀")?.cursorOffsetBeforeSuffix, 2, "emoji suffix offset is UTF-16 units")
+} else {
+    check(false, "parse selection with emoji prefix")
+}
+if let noSuffix = SelectionWord.parse("viação") {
+    checkEqual(noSuffix.suffix, "", "selection without suffix")
+    checkEqual(noSuffix.cursorOffsetBeforeSuffix, 0, "no cursor move without suffix")
+    checkEqual(noSuffix.replacingToken(with: "c"), "c", "first literal without suffix")
+} else {
+    check(false, "parse selection without suffix")
+}
 checkEqual(plain?.suffix ?? "?", "!", "keeps trailing punctuation")
 
 check(SelectionWord.parse("viação viadão") == nil, "two-word selection has no single-word candidates")

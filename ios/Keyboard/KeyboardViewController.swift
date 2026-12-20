@@ -1021,7 +1021,12 @@ final class KeyboardViewController: UIInputViewController {
         acceptPosts = false
         armedSelection = nil
         applying = true
-        proxy.insertText(armed.shown.word.prefix + literal + armed.shown.word.suffix)
+        let word = armed.shown.word
+        proxy.insertText(word.replacingToken(with: literal))
+        let back = word.cursorOffsetBeforeSuffix
+        if back > 0 {
+            proxy.adjustTextPosition(byCharacterOffset: -back)
+        }
         applying = false
         selectionPresent = false
         selectionFull = ""

@@ -23,6 +23,16 @@ struct SelectionWord: Equatable {
         return SelectionWord(full: selected, prefix: prefix, token: token, suffix: suffix, signature: signature)
     }
 
+    /// Text inserted when the first literal is typed over the selection: keeps prefix/suffix around it.
+    func replacingToken(with literal: String) -> String {
+        prefix + literal + suffix
+    }
+
+    /// UTF-16 units the cursor must move back after insertion to stay before the suffix.
+    var cursorOffsetBeforeSuffix: Int {
+        suffix.utf16.count
+    }
+
     static func isWordCharacter(_ character: Character) -> Bool {
         character.isLetter || character == "-"
     }

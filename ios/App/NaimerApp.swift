@@ -53,7 +53,7 @@ struct ContentView: View {
             Form {
                 Section("Ligar o teclado") {
                     Text("1. Ajustes › Geral › Teclado › Teclados › Adicionar Novo Teclado › Naimer.")
-                    Text("2. Toque em Naimer e ligue Permitir Acesso Total: é por ele que as teclas vão ao PC.")
+                    Text("2. Toque em Naimer e ligue Permitir Acesso Total: é por ele que as teclas vão ao PC. Sem ele, o teclado continua escrevendo literalmente e mostrando alternativas locais.")
                     Text("3. Deixe o Tailscale ligado no iPhone e o naimer-keyboard rodando no PC.")
                 }
                 Section("PC") {
@@ -69,11 +69,11 @@ struct ContentView: View {
                     if !checker.result.isEmpty { Text(checker.result).foregroundStyle(.secondary) }
                 }
                 Section("Como usar") {
-                    Text("Cada tecla vale pela coluna inteira dela, como no PC. Digite sem acento: ele coloca.")
-                    Text("⇧ esquerdo e depois ⇧ direito: troca a última palavra. Direito e depois esquerdo: a linha inteira.")
-                    Text("Segure os dois ⇧ e digite as teclas de uma palavra de antes: ela é corrigida.")
-                    Text("Segure uma tecla: sai a letra dela. Um ⇧ sozinho: a próxima letra sai maiúscula.")
-                    Text("Sem o PC o teclado não escreve: troque de teclado pelo 🌐.")
+                    Text("O teclado tem as três fileiras QWERTY do iPhone, mas cada coluna lógica é uma tecla do PC: QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL e P. Digite sem acento: o PC escolhe a palavra e os acentos.")
+                    Text("Com o PC ligado, qualquer letra de uma coluna manda o mesmo toque (Q, A e Z valem o mesmo; viação e viadão usam as mesmas teclas). Sem o PC, ou no modo literal, cada tecla escreve a própria letra.")
+                    Text("Selecione uma palavra em qualquer app, mesmo antiga no texto: aparecem alternativas reais em PT-BR para aquela seleção (por exemplo viação ↔ viadão). Tocar numa alternativa substitui só a seleção. Toque em Redigitar para apagar a seleção e digitar as letras exatas quando faltar uma opção.")
+                    Text("⇧ esquerdo e depois ⇧ direito: troca a última palavra. Direito e depois esquerdo: a linha inteira. Segure os dois ⇧ e digite as teclas de uma palavra de antes: ela é corrigida.")
+                    Text("Segure uma tecla: sai a letra dela. Um ⇧ sozinho: a próxima letra sai maiúscula. 123 abre números, símbolos e letras acentuadas; 🌐 troca de teclado.")
                 }
                 Section("Teste aqui") {
                     TextEditor(text: $sample).frame(minHeight: 140)

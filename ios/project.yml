@@ -40,6 +40,22 @@ targets:
     type: app-extension
     platform: iOS
     sources: [Keyboard, Shared]
+    preBuildScripts:
+      - name: Gerar índice PT-BR
+        script: |
+          set -euo pipefail
+          OUT="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/ptbr-index.bin"
+          mkdir -p "$(dirname "$OUT")"
+          python3 "$SRCROOT/scripts/build_word_index.py" --out "$OUT"
+        inputFiles:
+          - $(SRCROOT)/scripts/build_word_index.py
+          - $(SRCROOT)/../decoder/lang/pt/words-casual.tsv
+          - $(SRCROOT)/../decoder/lang/pt/dictionary.txt
+          - $(SRCROOT)/../decoder/lang/pt/misspelled-casual.tsv
+          - $(SRCROOT)/../decoder/lang/pt/misspelled-formal.tsv
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ptbr-index.bin
+        basedOnDependencyAnalysis: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.craggrac.naimer.keys

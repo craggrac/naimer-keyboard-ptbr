@@ -3,6 +3,10 @@
 # a push only checks that it builds. The test job checks the keyboard on its own: the portable tests (geometry, the
 # typing session, the protocol against linux/naimer_linux.py) and the real keyboard controller in an iPhone Simulator,
 # whose screenshots are uploaded as the keyboard-screenshots artifact.
+# The keyboard compiles the decoder shared with the PC (tiny/*.swift), but this public workflow never has its weights
+# (tiny/naimer.bin is not in git): its IPA keeps the PC-or-literal keyboard, and the Simulator test of the real
+# decoder is skipped. To type on the iPhone with no PC, put the weights into the downloaded IPA on your own PC with
+# ios/scripts/add_model.py (ios/LEIAME.md) and install that with SideStore.
 name: iOS
 on:
   workflow_dispatch:
@@ -12,7 +16,7 @@ on:
         required: false
         default: ""
   push:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
+    paths: ["ios/**", "tiny/**", ".github/workflows/ios.yml"]
 permissions:
   contents: write
 jobs:
@@ -20,11 +24,12 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Generate the project
+      - name: Generate the project (the decoder module is tiny/*.swift, its top level only)
         run: |
           brew install xcodegen
           cd ios && xcodegen generate
-      - name: Portable tests (columns, hit areas, session, link, protocol with linux/naimer_linux.py)
+          python3 scripts/check_project.py
+      - name: Portable tests (columns, hit areas, session, local decoder, link, protocol with linux/naimer_linux.py)
         run: bash ios/tests/run.sh
       - name: Pick an iPhone simulator
         id: sim
@@ -57,10 +62,17 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Generate the project
+      - name: No weights in the public build
+        run: |
+          weights=$(git ls-files -- 'tiny/*.bin' 'ios/*.bin')
+          if [ -n "$weights" ]; then
+            echo "::error::weights in git ($weights): they stay on the PC (ios/scripts/add_model.py)"; exit 1
+          fi
+      - name: Generate the project (the decoder module is tiny/*.swift, its top level only)
         run: |
           brew install xcodegen
           cd ios && xcodegen generate
+          python3 scripts/check_project.py
       - name: Build
         run: |
           cd ios
@@ -70,6 +82,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO NAIMER_HOST="${{ github.event.inputs.host }}" build | tail -n 40
           test -d build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex
           test -f build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex/ptbr-index.bin
+          test ! -e build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex/naimer.bin
       - name: Package
         run: |
           cd ios
@@ -91,4 +104,4 @@ jobs:
           gh release delete ios-latest -y --cleanup-tag -R "$GITHUB_REPOSITORY" || true
           gh release create ios-latest ios/Naimer.ipa -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
             --title "iPhone keyboard (latest build)" \
-            --notes "Naimer.ipa: install it with SideStore. Built from $GITHUB_SHA."
+            --notes "Naimer.ipa: install it with SideStore. Built from $GITHUB_SHA. No local model inside: to type on the iPhone with no PC, add your tiny/naimer.bin with ios/scripts/add_model.py first (ios/LEIAME.md)."

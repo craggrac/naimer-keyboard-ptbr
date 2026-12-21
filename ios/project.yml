@@ -1,6 +1,9 @@
 # The iPhone keyboard: a keyboard extension that sends each key to naimer-keyboard on your PC over Tailscale
-# (linux/phone.py) and applies its answers, and the app that carries it. Built by .github/workflows/ios.yml with
-# XcodeGen, unsigned: SideStore signs it with your own Apple Account when it installs it.
+# (linux/phone.py) and applies its answers, or reads them on the iPhone with the decoder shared with the PC
+# (../tiny/*.swift, compiled in) when the build carries its weights, and the app that carries it. Built by
+# .github/workflows/ios.yml with XcodeGen, unsigned: SideStore signs it with your own Apple Account when it installs it.
+# The weights (../tiny/naimer.bin, or NAIMER_MODEL=/path) are not in git: only a build made where they are carries
+# them; ios/scripts/add_model.py puts them into an IPA the workflow built (ios/LEIAME.md).
 name: NaimerPhone
 options:
   bundleIdPrefix: io.github.craggrac
@@ -13,6 +16,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
     NAIMER_HOST: ""
+    NAIMER_MODEL: ""
     CODE_SIGNING_ALLOWED: "NO"
 targets:
   Naimer:
@@ -40,7 +44,12 @@ targets:
   NaimerKeys:
     type: app-extension
     platform: iOS
-    sources: [Keyboard, Shared]
+    sources:
+      - Keyboard
+      - Shared
+      - &tinySources
+        path: ../tiny
+        includes: ["*.swift"]
     preBuildScripts:
       - &ptbrIndex
         name: Gerar índice PT-BR
@@ -57,6 +66,21 @@ targets:
           - $(SRCROOT)/../decoder/lang/pt/misspelled-formal.tsv
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ptbr-index.bin
+        basedOnDependencyAnalysis: false
+      - &tinyModel
+        name: Modelo local (opcional)
+        script: |
+          set -euo pipefail
+          OUT="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/naimer.bin"
+          MODEL="${NAIMER_MODEL:-$SRCROOT/../tiny/naimer.bin}"
+          mkdir -p "$(dirname "$OUT")"
+          if [ -f "$MODEL" ]; then
+            cp "$MODEL" "$OUT"
+            echo "naimer.bin: $(wc -c < "$OUT") bytes from $MODEL"
+          else
+            rm -f "$OUT"
+            echo "naimer.bin: none at $MODEL; the keyboard keeps the PC-or-literal mode"
+          fi
         basedOnDependencyAnalysis: false
     settings:
       base:
@@ -78,8 +102,9 @@ targets:
       path: Keyboard/NaimerKeys.entitlements
       properties:
         com.apple.security.application-groups: [group.io.github.craggrac.naimer]
-  # The real keyboard controller (Keyboard/*.swift compiled in) in the Simulator, hosted by the app: no keyboard to
-  # switch on in Settings. ios/tests/TestSupport.swift has its fake field, fake PC and hand-driven clock.
+  # The real keyboard controller (Keyboard/*.swift and ../tiny/*.swift compiled in) in the Simulator, hosted by the
+  # app: no keyboard to switch on in Settings. ios/tests/TestSupport.swift has its fake field, fake PC, hand-driven
+  # clock and fake decoder; with the weights the test bundle carries them too and the real decoder is measured.
   NaimerKeysTests:
     type: bundle.unit-test
     platform: iOS
@@ -89,9 +114,10 @@ targets:
       - path: Shared
       - path: KeyboardTests
       - path: tests/TestSupport.swift
+      - *tinySources
     dependencies:
       - target: Naimer
-    preBuildScripts: [*ptbrIndex]
+    preBuildScripts: [*ptbrIndex, *tinyModel]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.craggrac.naimer.keys-tests

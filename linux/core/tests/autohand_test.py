@@ -73,6 +73,7 @@ class Core:
         self.p = subprocess.Popen([CORE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1,
                                   start_new_session=True)
         self.id = 0
+        self.buf = b''
         self.t = time.monotonic()
         m = self.read(30)
         while 'ready' not in m:
@@ -84,11 +85,16 @@ class Core:
         return os.path.join(self.support, 'hand-odds')
 
     def read(self, timeout):
-        if not select.select([self.p.stdout], [], [], timeout)[0]:
-            raise AssertionError('naimer-core said nothing in %s s\n%s' % (timeout, self.log()))
-        line = self.p.stdout.readline()
-        if not line:
-            raise AssertionError('naimer-core stopped\n' + self.log())
+        # lines read off the descriptor itself: a buffered readline would keep the next ones where select cannot see
+        end = time.monotonic() + timeout
+        while b'\n' not in self.buf:
+            if not select.select([self.p.stdout], [], [], max(0, end - time.monotonic()))[0]:
+                raise AssertionError('naimer-core said nothing in %s s\n%s' % (timeout, self.log()))
+            chunk = os.read(self.p.stdout.fileno(), 1 << 16)
+            if not chunk:
+                raise AssertionError('naimer-core stopped\n' + self.log())
+            self.buf += chunk
+        line, self.buf = self.buf.split(b'\n', 1)
         return json.loads(line)
 
     def send(self, **m):

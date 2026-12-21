@@ -12,6 +12,9 @@ ends up on it: the whole path from key to screen (the typist, its decoder, the c
                                    Tab)
                       [--auto]     with --hand, no Shift taps: naimer-core recognises the hand by itself (autoHand), and
                                    each line ends with Return
+                      [--decoder tiny --tiny-server PATH --tiny-model FILE]  with the tiny model's decoder
+                                   (linux/tiny/build.sh) in place of the language model: on the CPU, no GPU lock
+                      [--expect ACC]  fails unless at least this share of the words came out right
 
 Each line is typed with its home-row keys (Shift for capitals, the key itself for what is not a letter), then Return.
 """
@@ -76,6 +79,7 @@ class Core:
                                   start_new_session=True)
         self.log = os.path.join(env['NAIMER_STATE'], 'core.log')
         self.id = 0
+        self.buf = b''
         self.screen = ''
         self.posts = 0
         end = time.monotonic() + load_timeout
@@ -114,11 +118,16 @@ class Core:
             self.p.wait()
 
     def read(self, timeout):
-        if timeout is not None and not select.select([self.p.stdout], [], [], timeout)[0]:
-            return None
-        line = self.p.stdout.readline()
-        if not line:
-            raise SystemExit('naimer-core stopped (exit %s)' % self.p.wait())
+        # lines read off the descriptor itself: a buffered readline would keep the next ones where select cannot see
+        end = None if timeout is None else time.monotonic() + timeout
+        while b'\n' not in self.buf:
+            if end is not None and not select.select([self.p.stdout], [], [], max(0, end - time.monotonic()))[0]:
+                return None
+            chunk = os.read(self.p.stdout.fileno(), 1 << 16)
+            if not chunk:
+                raise SystemExit('naimer-core stopped (exit %s)' % self.p.wait())
+            self.buf += chunk
+        line, self.buf = self.buf.split(b'\n', 1)
         return json.loads(line)
 
     def apply(self, d, text):
@@ -185,6 +194,10 @@ def main():
     ap.add_argument('--keys', type=int, choices=(10, 26), default=10)
     ap.add_argument('--hand', choices=('left', 'right'))
     ap.add_argument('--auto', action='store_true')
+    ap.add_argument('--decoder', choices=('llama', 'tiny'), default='llama')
+    ap.add_argument('--tiny-server', default=os.path.join(ROOT, 'linux', 'tiny', 'build', 'naimer-tiny'))
+    ap.add_argument('--tiny-model', default=os.path.expanduser('~/.local/share/naimer-keyboard/tiny/naimer.bin'))
+    ap.add_argument('--expect', type=float)
     a = ap.parse_args()
     lines = [l.strip() for l in open(a.sentences, encoding='utf-8') if l.strip() and not l.startswith('#')]
     lines = lines[:a.limit] if a.limit else lines
@@ -192,7 +205,7 @@ def main():
     from bench import gpu_lock
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit('stopped'))
-    lock = gpu_lock()
+    lock = gpu_lock() if a.decoder == 'llama' else None
     # the lines typed here are learned (typed.jsonl): on a copy of the support folder, never into the one given
     env = dict(os.environ)
     tmp = tempfile.mkdtemp(prefix='naimer-sim-')
@@ -209,19 +222,30 @@ def main():
     env.setdefault('NAIMER_STATE', os.path.join(tmp, 'state'))
     env['NAIMER_RT'] = os.path.abspath(a.rt)
     env.pop('NAIMER_PYTHON', None)
+    env['NAIMER_DECODER'] = a.decoder
+    if a.decoder == 'tiny':
+        env['NAIMER_TINY_SERVER'] = os.path.abspath(a.tiny_server)
+        env['NAIMER_TINY_MODEL'] = os.path.abspath(a.tiny_model)
     if os.path.isdir(os.path.join(a.rt, 'cuda')):
         env.setdefault('CUDA_HOME', os.path.join(os.path.abspath(a.rt), 'cuda'))
     os.makedirs(env['NAIMER_STATE'], exist_ok=True)
     core = None
     try:
         core = Core(a.core, env, a.load_timeout)
+        if a.decoder == 'tiny':
+            log = ''.join(core.log_tail(200))
+            if 'decoder-chosen tiny=1.0' not in log or 'decoder-tiny-gave-way' in log:
+                core.fail('the tiny decoder is not the one reading')
         out = simulate(a, core, lines)
     finally:
         if core is not None:
             core.stop()
-        lock.close()
+        if lock is not None:
+            lock.close()
         shutil.rmtree(tmp, ignore_errors=True)
     print(json.dumps(out))
+    if a.expect is not None and out['word_acc'] < a.expect:
+        raise SystemExit('words right %.4f, below %.4f' % (out['word_acc'], a.expect))
 
 
 def simulate(a, core, lines):

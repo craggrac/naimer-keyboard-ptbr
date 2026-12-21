@@ -43,7 +43,33 @@ case "left"?: Keys.map = KeyMap.chosen(hand: Hand.left.rawValue, layout: Keys.la
 case "right"?: Keys.map = KeyMap.chosen(hand: Hand.right.rawValue, layout: Keys.layoutName)
 default: break
 }
-let engine = LinuxEngine(config: .init(python: python, repo: rt, decoder: "sent"))
+// the tiny model in place of the language model (naimer-keyboard motor pequeno: "tiny" in the support folder's file
+// "decoder", or NAIMER_DECODER=tiny), when its decoder and its model are there and it can read what is typed: Portuguese
+// on QWERTY. Its model: NAIMER_TINY_MODEL, else tiny/naimer.bin beside the support folder.
+func setting(_ name: String) -> String? {
+    guard let v = try? String(contentsOfFile: support + "/" + name, encoding: .utf8) else { return nil }
+    let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return t.isEmpty ? nil : t
+}
+func given(_ name: String) -> String? { env[name].flatMap { $0.isEmpty ? nil : $0.lowercased() } }
+var tiny: ServerDecoder.Config?
+if (given("NAIMER_DECODER") ?? setting("decoder")) == "tiny" {
+    let server = env["NAIMER_TINY_SERVER"] ?? rt + "/linux/naimer-tiny"
+    let model = env["NAIMER_TINY_MODEL"]
+        ?? URL(fileURLWithPath: support).deletingLastPathComponent().appendingPathComponent("tiny/naimer.bin").path
+    let fm = FileManager.default
+    let has = (server: fm.isExecutableFile(atPath: server), model: fm.isReadableFile(atPath: model),
+               pt: (given("HOMEROW_LANG") ?? setting("lang") ?? "pt") == "pt",
+               qwerty: Keys.layoutName == "qwerty" && (given("HOMEROW_LAYOUT") ?? setting("layout") ?? "qwerty") != "norman")
+    if has.server && has.model && has.pt && has.qwerty {
+        setenv("NAIMER_TINY_MODEL", model, 1)
+        tiny = .init(python: server, repo: rt, decoder: "tiny")
+    } else {
+        Log.event("decoder-tiny-missing", [("server", has.server ? 1 : 0), ("model", has.model ? 1 : 0), ("pt", has.pt ? 1 : 0),
+                                           ("qwerty", has.qwerty ? 1 : 0)])
+    }
+}
+let engine = LinuxEngine(config: .init(python: python, repo: rt, decoder: "sent"), tiny: tiny)
 
 func send(_ obj: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: d, encoding: .utf8) else { return }

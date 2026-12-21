@@ -47,6 +47,56 @@ case "${1:-help}" in
             *) echo "teclas 10 | 26 | esquerda | direita" >&2; exit 2 ;;
         esac
         ;;
+    motor | decoder)
+        # who reads the keys: the language model (Llama, on the GPU; the default) or the tiny model (on the CPU, for
+        # Portuguese with the ten keys and both hands: all 26 keys, one hand or English stay with the language model)
+        TINY_BIN="$DATA/rt/linux/naimer-tiny"
+        TINY_DIR="$DATA/tiny"
+        tiny_check() {    # [MODEL]: loads the model and reads one sentence; prints how long it took
+            [[ -x $TINY_BIN ]] || { echo "O motor pequeno não está instalado (falta $TINY_BIN: rode linux/install.sh num clone com tiny/)." >&2; return 1; }
+            local out
+            if ! out=$(NAIMER_SUPPORT="$SUP" "$TINY_BIN" --check ${1:+--model "$1"} 2>/dev/null); then
+                why=$(printf '%s\n' "$out" | sed -n 's/.*"error" *: *"\([A-Za-z]*\)".*/\1/p' | tail -1)
+                echo "O modelo pequeno não carregou${why:+ ($why)}." >&2
+                return 1
+            fi
+            printf '%s\n' "$out" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read().splitlines()[-1]); print("Modelo pequeno: carregou em %d ms, leu uma frase em %.1f ms." % (r["load_ms"], r["ms"]))'
+        }
+        case "${2:-}" in
+            llama | grande)
+                rm -f "$SUP/decoder"
+                echo "Motor: llama (modelo de linguagem)"
+                restart
+                ;;
+            pequeno | tiny)
+                [[ -f $TINY_DIR/naimer.bin ]] || { echo "Falta o modelo: naimer-keyboard motor modelo ARQUIVO" >&2; exit 1; }
+                tiny_check || exit 1
+                mkdir -p "$SUP"
+                printf 'tiny\n' > "$SUP/decoder"
+                echo "Motor: pequeno (volte com: naimer-keyboard motor llama)"
+                restart
+                ;;
+            modelo | model)
+                src=${3:-}
+                [[ -f $src ]] || { echo "motor modelo ARQUIVO (o naimer.bin do modelo pequeno)" >&2; exit 2; }
+                mkdir -p "$TINY_DIR"
+                chmod 700 "$TINY_DIR"
+                tmp="$TINY_DIR/.naimer.bin.new"
+                install -m 600 "$src" "$tmp"
+                if [[ -x $TINY_BIN ]] && ! tiny_check "$tmp"; then rm -f "$tmp"; exit 1; fi
+                mv -f "$tmp" "$TINY_DIR/naimer.bin"
+                echo "Modelo pequeno em $TINY_DIR/naimer.bin"
+                if [[ $(cat "$SUP/decoder" 2>/dev/null) == tiny ]]; then restart; fi
+                ;;
+            testar | check) tiny_check "$TINY_DIR/naimer.bin" ;;
+            "")
+                if [[ $(cat "$SUP/decoder" 2>/dev/null) == tiny ]]; then echo "Motor: pequeno"; else echo "Motor: llama"; fi
+                [[ -x $TINY_BIN ]] && echo "  motor pequeno: instalado" || echo "  motor pequeno: não instalado"
+                [[ -f $TINY_DIR/naimer.bin ]] && echo "  modelo pequeno: $TINY_DIR/naimer.bin" || echo "  modelo pequeno: nenhum"
+                ;;
+            *) echo "motor [llama | pequeno | modelo ARQUIVO | testar]" >&2; exit 2 ;;
+        esac
+        ;;
     config | configurar)
         # the settings page in your browser (stops by itself after 30 minutes without use)
         exec "$DATA/rt/.venv/bin/python" "$DATA/rt/linux/config_ui.py"
@@ -66,7 +116,7 @@ print()'
         systemctl --user disable --now "$S" 2>/dev/null || true
         rm -f "$HOME/.config/systemd/user/$S"
         systemctl --user daemon-reload
-        rm -rf "$DATA/rt" "$DATA/venv" "$DATA/models"
+        rm -rf "$DATA/rt" "$DATA/venv" "$DATA/models" "$DATA/tiny"
         echo "Removido. O que ele aprendeu com a sua digitação ficou em $SUP: apague com rm -rf $(printf %q "$DATA")"
         rm -f "$HOME/.local/bin/naimer-keyboard"
         ;;
@@ -77,6 +127,9 @@ naimer-keyboard modo [casual|formal] mostra ou troca o modo (casual: conversa; f
 naimer-keyboard lingua [pt|en]       mostra ou troca a língua
 naimer-keyboard teclas [10|26|esquerda|direita]
                                      10 teclas, as 26 (ou três toques no Alt da direita) ou uma mão só
+naimer-keyboard motor [llama|pequeno|modelo ARQUIVO|testar]
+                                     quem lê as teclas: o modelo de linguagem (padrão) ou o pequeno, na CPU
+                                     (só português com as 10 teclas; 26 teclas e uma mão ficam com o llama)
 naimer-keyboard config               abre as configurações no navegador (perfis por app, seus prompts)
 naimer-keyboard importar             importa e corrige os prompts novos dos agentes (DeepSeek)
 naimer-keyboard status               estado do serviço

@@ -60,6 +60,47 @@ starts load in about 10 seconds.
   text, your prompts to coding agents (read by `prompts.py`, sorted and fixed by DeepSeek through `correct.py`) and
   the lines you typed in it. The decoder builds them when it loads (`homerow/profiles.py`).
 
+## The tiny model (optional)
+
+Instead of the language model (Llama 3.2 1B on the GPU), the keys can be read by the tiny model: a few megabytes, read
+on the CPU, the same Swift module the iPhone uses (`tiny/` at the top of the repository). The language model stays the
+default until the tiny one is measured as good enough.
+
+- `naimer-tiny` (`linux/tiny/`) is a decoder process that speaks the language model's JSON lines, so `naimer-core`
+  starts it in place of `homerow.server` and nothing else changes: it turns each request's keys into the model's compact
+  form, keeps every character within what its key reads, keeps what you fixed or picked by hand, and gives the model
+  the text before the line (the line so far, the field's text before the cursor and the text shown above it, as
+  `screen.py` read them for that app). Both Shift keys and retyping a word get other readings from your own lines and
+  the commonest words of `lang/pt/words-casual.tsv`.
+- It reads Portuguese with the ten keys and both hands only. With all 26 keys, one hand for good, English or Norman,
+  `naimer-core` starts the language model as before; three taps of one Shift key (one hand for a while) do nothing
+  while the tiny model reads. If it cannot load, or keeps failing, the language model takes over until the service
+  starts again.
+- Your own lines, kept in memory only, come from where you allowed them for the app in front (`naimer-keyboard config`):
+  the prompts you typed yourself from the sources picked for that app (never spoken ones or of another kind, nor those
+  you skipped), and the lines you typed in it when its place keeps them. A finished line is added to `typed.jsonl`
+  only for such an app (the language model also keeps lines of other apps there). Nothing it reads is logged.
+- The model file is not in the repository: `naimer-keyboard motor modelo FILE` puts it in
+  `~/.local/share/naimer-keyboard/tiny/naimer.bin` (outside the runtime, so a reinstall keeps it). The installer
+  builds `naimer-tiny` when the clone has `tiny/`.
+
+```
+naimer-keyboard motor modelo ~/path/to/naimer.bin   # installs the model after loading it once
+naimer-keyboard motor pequeno                       # the tiny model reads (the service restarts)
+naimer-keyboard motor llama                         # back to the language model
+naimer-keyboard motor                               # which one reads, and what is installed
+```
+
+To try it without installing (nothing installed is read or changed):
+
+```
+TINY_SRC=../engine/tiny linux/tiny/build.sh /tmp/naimer-tiny        # TINY_SRC: the module, if not in tiny/
+/tmp/naimer-tiny --check --model MODEL                              # loads it, reads one sentence, says how long
+TINY_SRC=../engine/tiny NAIMER_TINY_MODEL=MODEL linux/tiny/test/run.sh   # the tests below, with the real model
+tools/eval_decoder.py LINES --tiny /tmp/naimer-tiny --tiny-model MODEL --app APP   # words read right, ms a key
+tools/core_sim.py LINES --decoder tiny --tiny-server /tmp/naimer-tiny --tiny-model MODEL   # through naimer-core
+```
+
 ## On the iPhone
 
 The iPhone keyboard (`ios/`) sends each key to this PC over Tailscale and applies what naimer-core answers, so the
@@ -91,7 +132,10 @@ once with iloader over USB; it renews the apps on the phone every 7 days (on Wi-
   hand's keys, all 26 keys or the iPhone's keys, and the left hand's Tab and the key left of 1.
 - `tools/user_bench.py` sets aside some of your own typed prompts as test lines, and `tools/bench.py` compares decoder
   variants on them (a quick run on 12 lines, a full one at a person's pace).
+- `linux/tiny/test/run.sh` tests the tiny model's decoder in temporary folders: its own tests, its JSON lines, the
+  `motor` command, which decoder `naimer-core` starts, and lines typed through it. Without the model's module it uses a
+  stand-in `TinyDecoder` (`linux/tiny/test/double`) that only reads a few words.
 
 ## Commands
 
-`naimer-keyboard on | off | modo casual|formal | lingua pt|en | config | importar | status | logs | start | stop | restart | uninstall`
+`naimer-keyboard on | off | modo casual|formal | lingua pt|en | teclas 10|26|esquerda|direita | motor llama|pequeno|modelo FILE|testar | config | importar | status | logs | start | stop | restart | uninstall`

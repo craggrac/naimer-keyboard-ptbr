@@ -1,9 +1,11 @@
 // The iPhone keyboard: the PC's ten logical columns (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P) as ten tall keys
 // over the height of the three QWERTY rows, each one control with its letters stacked in their rows' places. Online a
 // touch anywhere in a column is that column's PC key, with no preference among its letters; the PC picks the word and
-// its accents. Offline, without Full Access, or while a selected word is retyped, the letters become separate keys in
-// the same places and type themselves exactly. Selecting a word in any app shows real PT-BR words with the same keys
-// (viação ↔ viadão) and Redigitar. The logic is KeyboardSession; the views are KeyViews; this wires them to iOS.
+// its accents. Without the PC (or without Full Access), a build that carries tiny/naimer.bin keeps the whole columns
+// and reads them on the iPhone itself (LocalDecoding.swift). With neither, or while a selected word is retyped, the
+// letters become separate keys in the same places and type themselves exactly. Selecting a word in any app shows real
+// PT-BR words with the same keys (viação ↔ viadão) and Redigitar. The logic is KeyboardSession; the views are
+// KeyViews; this wires them to iOS.
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
@@ -16,7 +18,16 @@ final class KeyboardViewController: UIInputViewController {
         var globe: Bool?
         var pcHost: String?
         var wordIndex: WordIndex?
+        /// Who reads the columns (the app's choice when nil).
+        var mode: KeyboardMode?
+        /// The iPhone's decoder (the weights in this extension when nil) and the corrections it is given.
+        var localEngine: LocalEngine?
+        var profile: LocalProfile?
     }
+
+    /// The decoder of this process, one whatever the number of keyboards iOS makes; nil without the weights. Making it
+    /// only finds the file: the weights load with the first key it decodes.
+    static let bundledEngine = LocalEngine.bundled(in: Bundle(for: KeyboardViewController.self))
 
     private let environment: Environment
     private(set) var session: KeyboardSession!
@@ -55,7 +66,9 @@ final class KeyboardViewController: UIInputViewController {
         let index = environment.wordIndex ?? WordIndex.bundled(in: Bundle(for: KeyboardViewController.self))
         let session = KeyboardSession(host: environment.host ?? ProxyHost(controller: self),
                                       link: environment.link ?? Link(),
-                                      scheduler: environment.scheduler) { token in
+                                      scheduler: environment.scheduler,
+                                      local: environment.localEngine ?? Self.bundledEngine,
+                                      profile: environment.profile ?? .shared) { token in
             index?.alternatives(for: token, limit: 8) ?? []
         }
         self.session = session
@@ -193,6 +206,7 @@ final class KeyboardViewController: UIInputViewController {
         let globe = environment.globe ?? needsInputModeSwitchKey
         if root.bottom?.row.keys.contains(.globe) != globe { installBottomRow(globe: globe) }
         session.fullAccess = environment.fullAccess ?? hasFullAccess
+        session.mode = environment.mode ?? .saved
         session.link.host = environment.pcHost ?? Shared.host
         session.appear()
         render()
@@ -210,6 +224,12 @@ final class KeyboardViewController: UIInputViewController {
         session.disappear()
         toastWork?.cancel()
         root.toast.isHidden = true
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        // an extension iOS ends at its memory limit: the weights go, and load again with the next key decoded
+        session?.local?.unload()
     }
 
     override func viewWillLayoutSubviews() {

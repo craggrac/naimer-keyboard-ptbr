@@ -317,12 +317,15 @@ final class Rig {
     let session: KeyboardSession
     var toasts: [String] = []
 
-    init(text: String = "", online: Bool = true, fullAccess: Bool = true) {
+    init(text: String = "", online: Bool = true, fullAccess: Bool = true, local: LocalEngine? = nil,
+         mode: KeyboardMode = .auto, profile: LocalProfile = LocalProfile()) {
         link = Link(scheduler: scheduler, makeTransport: pc.makeTransport)
         link.host = "pc"
-        session = KeyboardSession(host: host, link: link, scheduler: scheduler, alternatives: alternatives)
+        session = KeyboardSession(host: host, link: link, scheduler: scheduler, local: local, profile: profile,
+                                  alternatives: alternatives)
         host.set(text)
         session.fullAccess = fullAccess
+        session.mode = mode
         session.onToast = { [unowned self] text, _ in self.toasts.append(text) }
         session.appear()
         if online { pc.connect() }
@@ -340,6 +343,17 @@ final class Rig {
 
     func type(_ letters: [(String, Int)]) {
         for (letter, column) in letters { tap(.letter(letter, column: column)) }
+    }
+
+    /// Touches the keys of lower-case QWERTY letters and spaces.
+    func typeLetters(_ text: String) {
+        for character in text {
+            if character == " " {
+                tap(.space)
+            } else {
+                tap(.letter(String(character), column: NaimerColumns.column(for: character)!))
+            }
+        }
     }
 
     func select(_ part: String) {
@@ -610,6 +624,521 @@ do {
           "ids start at random: an answer meant for another keyboard is not taken for this one's key")
 }
 
+// ---- the iPhone's decoder: a fake one on a worker run by hand
+
+checkEqual(String(LocalRun.columnKeys), "asetgynioh", "the decoder's keys, one per column (cols.py KEYS)")
+checkEqual(String("Venda sem? 3, é: çá".map { LocalRun.key(for: $0) ?? $0 }), "Teyea senH 3i eH ea",
+           "compact keys as cols.py writes them: capitals and : ? shifted, digits literal")
+
+func localEngine(_ words: [String] = [], failing: Bool = false) -> (ManualWorker, FakeDecoder, LocalEngine) {
+    let worker = ManualWorker()
+    let decoder = FakeDecoder(words: words)
+    let engine = LocalEngine(worker: worker) {
+        if failing { throw CocoaError(.fileReadCorruptFile) }
+        return decoder
+    }
+    return (worker, decoder, engine)
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    checkEqual(rig.pc.connections.count, 0, "local: no Full Access, the PC is not dialled")
+    check(rig.session.isLocal, "no PC, the weights bundled: the iPhone reads the columns")
+    check(!rig.session.typesLiterally, "local: ten whole columns")
+    check(rig.toasts.contains { $0.contains("Acesso Total") && $0.contains("iPhone") }, "and the person is told so")
+    checkEqual(engine.state, .idle, "the keyboard showing loads nothing")
+    checkEqual(worker.waiting, 0, "not even on the worker")
+    rig.typeLetters("f")
+    checkEqual(engine.state, .loading, "the first key to decode loads the weights")
+    rig.typeLetters("dhcq")
+    checkEqual(rig.host.text, "fdhcq", "each key shows the letter touched at once")
+    checkEqual(worker.waiting, 2, "the load, then one decode: keys typed meanwhile wait for its answer")
+    check(!rig.session.localSettled, "not decoded yet")
+    worker.runAll()
+    checkEqual(engine.state, .ready, "loaded")
+    checkEqual(decoder.calls.map(\.keys), ["t", "teyea"], "keys typed during a decode are coalesced into the next one")
+    checkEqual(rig.host.text, "venda", "the decoder's reading replaces the run")
+    check(rig.session.localSettled, "settled")
+    rig.typeLetters(" wdm")
+    checkEqual(rig.host.text, "venda wdm", "typed at once")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["t", "teyea", "teyea ", "teyea sen"], "one decode per answer, the last with every key")
+    checkEqual(rig.host.text, "venda sem", "the whole line read again")
+    checkEqual(rig.host.inserts.last, "sem", "only what changed is rewritten")
+    check(decoder.calls.allSatisfy { $0.context.isEmpty && $0.personal.isEmpty }, "an empty field: no context, nothing personal")
+    rig.tap(.delete)
+    checkEqual(rig.host.text, "venda se", "delete takes the last character at once")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "teyea se", "and the shorter run is read again")
+    for _ in 0..<5 { rig.tap(.delete) }
+    checkEqual(rig.host.text, "ven", "each delete takes a character at once")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "tey", "the run is read again once, as it is now")
+    checkEqual(rig.sent.count, 0, "nothing ever goes to a PC")
+}
+
+do {
+    var loads = 0
+    let worker = ManualWorker()
+    let decoder = FakeDecoder(words: ["venda", "sem"])
+    let engine = LocalEngine(worker: worker) {
+        loads += 1
+        return decoder
+    }
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq")
+    worker.runAll()
+    checkEqual(rig.host.text, "venda", "decoded")
+    rig.typeLetters(" ")
+    engine.unload()
+    checkEqual(engine.state, .idle, "a memory warning lets the weights go")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "teyea ", "a decode asked before it still runs")
+    checkEqual(loads, 1, "with the weights it had")
+    rig.typeLetters("w")
+    checkEqual(engine.state, .loading, "the next key loads them again")
+    rig.typeLetters("dm")
+    worker.runAll()
+    checkEqual(loads, 2, "once")
+    checkEqual(engine.state, .ready, "ready again")
+    checkEqual(rig.host.text, "venda sem", "and the run is decoded as before")
+    engine.unload()
+    worker.runAll()
+    engine.unload()
+    checkEqual(worker.waiting, 0, "nothing to let go twice")
+    rig.typeLetters(" ")
+    rig.typeLetters("q")
+    engine.unload()
+    worker.runAll()
+    checkEqual(loads, 4, "unloaded while loading: that load's answer is dropped, the next decode loads again")
+    checkEqual(engine.state, .ready, "and ends ready")
+    checkEqual(rig.host.text, "venda sem q", "no key lost")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(text: "olá, tudo bem? ", online: false, fullAccess: false, local: engine)
+    rig.typeLetters("wdm")
+    rig.tap(.enter)
+    checkEqual(rig.host.text, "olá, tudo bem? wdm", "return waits for its run to be decoded")
+    rig.typeLetters("fd")
+    checkEqual(rig.host.text, "olá, tudo bem? wdm", "keys after a waiting return wait behind it, in order")
+    check(!rig.session.localSettled, "waiting")
+    worker.runAll()
+    checkEqual(rig.host.text, "olá, tudo bem? sem\nre", "the run decoded, then return, then the keys after it")
+    checkEqual(decoder.calls.first?.context, "olá, tudo bem? ", "the text before the run is the context")
+    checkEqual(decoder.calls.last?.context, "olá, tudo bem? sem\n", "a return ends the run: what is before is context")
+    check(rig.session.localSettled, "settled")
+
+    let long = String(repeating: "a", count: 300)
+    rig.host.set(long)
+    rig.scheduler.advance(0.2)
+    rig.session.hostChanged()
+    rig.typeLetters("q")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.context.count, KeyboardSession.contextLimit, "the context is the last 128 characters")
+}
+
+do {
+    let (worker, _, engine) = localEngine()
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("lk")
+    rig.tap(.enter)
+    rig.typeLetters("p")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "lk\np", "a decoder too slow: return and the keys after it go as they stand")
+    rig.typeLetters("l")
+    worker.runAll()
+    checkEqual(rig.host.text, "lk\npo", "a late answer never reaches into the next run; that one is decoded")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["venda"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.typeLetters("fdhcq ")
+    rig.tap(.symbol("!", code: 18, shift: true))
+    rig.tap(.symbol("7", code: 26, shift: false))
+    rig.tap(.letter("é", column: 2))
+    rig.tap(.symbol(",", code: 43, shift: false))
+    rig.tap(.symbol("?", code: 44, shift: true))
+    checkEqual(rig.host.text, "Fdhcq !7é,?", "shown as typed")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "Teyea !7eiH", "a capital is its column in upper case; é , ? their columns")
+    checkEqual(rig.host.text, "Venda !7é,?", "the capital kept whatever the decoder says; the 123 plane's characters too")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["sem"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    for _ in 0..<30 {
+        rig.typeLetters("wdm ")
+        worker.runAll()
+    }
+    checkEqual(rig.host.text, String(repeating: "sem ", count: 30), "a long line, decoded")
+    let longest = decoder.calls.map(\.keys.count).max() ?? 0
+    check(longest <= LocalRun.window, "a decode reads at most the window's keys (read \(longest))")
+    check(decoder.calls.last?.context.hasSuffix("sem sem ") == true, "older words are context")
+
+    rig.typeLetters(String(repeating: "q", count: 140))
+    checkEqual(worker.waiting, 1, "one decode at a time")
+    worker.runAll()
+    check(decoder.calls.last.map { $0.keys.count <= LocalRun.window } == true,
+          "a run the decoder fell behind on is cut at twice the window (read \(decoder.calls.last?.keys.count ?? -1))")
+    checkEqual(rig.host.text.count, 120 + 140, "no key lost")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["sem"])
+    decoder.broken = true
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("wdm")
+    worker.runAll()
+    checkEqual(rig.host.text, "wdm", "an answer of the wrong length changes nothing")
+    check(rig.session.localSettled && worker.waiting == 0, "and is not asked again and again")
+    checkEqual(decoder.calls.count, 2, "two decodes")
+}
+
+do {
+    let (worker, _, engine) = localEngine(failing: true)
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    check(!rig.session.typesLiterally, "loading: whole columns")
+    rig.typeLetters("ab")
+    rig.tap(.enter)
+    worker.runAll()
+    checkEqual(engine.state, .failed, "weights that do not load")
+    check(rig.session.typesLiterally, "the keyboard falls back to letters that type themselves")
+    check(rig.toasts.contains { $0.contains("não carregou") }, "and says so")
+    checkEqual(rig.host.text, "ab\n", "the keys typed meanwhile stay as touched, return after them")
+    rig.typeLetters("c")
+    checkEqual(rig.host.text, "ab\nc", "then literal")
+}
+
+do {
+    let (_, _, engine) = localEngine()
+    let rig = Rig(online: false, fullAccess: false, local: engine, mode: .pc)
+    checkEqual(engine.state, .idle, "Anterior: the weights are not even loaded")
+    check(rig.session.typesLiterally, "the keyboard as before: letters type themselves")
+    check(rig.toasts.contains("Sem Acesso Total: modo literal, sem PC"), "and says so as before")
+    rig.typeLetters("zk")
+    checkEqual(rig.host.text, "zk", "literal")
+
+    let (_, _, onlyPhone) = localEngine()
+    let phone = Rig(online: false, local: onlyPhone, mode: .local)
+    checkEqual(phone.pc.connections.count, 0, "Só no iPhone: the PC is never dialled, even with Full Access")
+    check(phone.session.isLocal && !phone.session.typesLiterally, "the iPhone reads the columns")
+    check(phone.toasts.contains { $0.hasPrefix("Só no iPhone") }, "and says so")
+
+    let missing = Rig(online: false, mode: .local)
+    checkEqual(missing.pc.connections.count, 1, "Só no iPhone without the weights: the keyboard as before, dialling the PC")
+    check(missing.session.typesLiterally && !missing.session.isLocal, "literal until the PC answers")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["vi"])
+    let rig = Rig(local: engine)
+    worker.runAll()
+    check(!rig.session.isLocal && !rig.session.typesLiterally, "automático: the PC answers, it reads the columns")
+    checkEqual(engine.state, .idle, "and the iPhone's weights stay on disk")
+    rig.typeLetters("fk")
+    checkEqual(rig.host.text, "", "nothing before the PC answers")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    check(rig.session.isLocal, "the PC stalled: the iPhone reads the columns")
+    check(rig.toasts.contains { $0.contains("o iPhone decide") }, "and says so")
+    checkEqual(rig.host.text, "fk", "the keys the PC left unanswered go to the iPhone's decoder, in order")
+    worker.runAll()
+    checkEqual(rig.host.text, "vi", "and are decoded")
+    checkEqual(decoder.calls.last?.keys, "ti", "both keys")
+    rig.pc.answer(rig.pc.keys[0], way: "edit", text: "XX")
+    check(!rig.session.isLocal, "the PC heard again: it reads the columns again")
+    checkEqual(rig.host.text, "vi", "its late answer is not applied")
+    checkEqual(rig.sent("above").last?["before"] as? String, "vi", "it starts from the iPhone's text")
+
+    rig.typeLetters("q")
+    rig.pc.current?.drop()
+    checkEqual(rig.host.text, "viq", "a key in flight when the PC drops goes to the iPhone")
+    worker.runAll()
+    check(rig.toasts.last == "Sem PC: o iPhone decide as palavras", "the PC gone: the iPhone decides")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["venda"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq")
+    rig.scheduler.advance(0.2)
+    rig.host.set("outro texto")
+    rig.session.hostChanged()
+    worker.runAll()
+    checkEqual(rig.host.text, "outro texto", "the field changed under the keyboard: a late answer is not applied")
+    rig.typeLetters(" fdhcq")
+    rig.host.set("mudou sem aviso")
+    worker.runAll()
+    checkEqual(rig.host.text, "mudou sem aviso", "nor when the host has not said so yet")
+    rig.typeLetters("q")
+    rig.session.disappear()
+    let calls = decoder.calls.count
+    worker.runAll()
+    checkEqual(rig.host.text, "mudou sem avisoq", "hidden: an answer is not applied")
+    checkEqual(decoder.calls.count, calls + 1, "and nothing more is decoded")
+}
+
+do {
+    let (worker, decoder, engine) = localEngine(["sem"])
+    let profile = LocalProfile()
+    let rig = Rig(text: "a viação ", online: false, fullAccess: false, local: engine, profile: profile)
+    worker.runAll()
+    rig.typeLetters("wdm")
+    rig.select("viação")
+    guard case .alternatives = rig.session.strip else { fatalError("alternatives in local mode") }
+    rig.session.pick("viadão")
+    worker.runAll()
+    checkEqual(rig.host.text, "a viadão wdm", "a correction while a decode runs: its answer is dropped, nothing rewritten")
+    checkEqual(profile.phrases, ["viadão"], "the word picked is kept for the decoder, in memory")
+    rig.host.placeCursor(rig.host.text.count)
+    rig.scheduler.advance(0.2)
+    rig.session.hostChanged()
+    rig.typeLetters(" fkqdqo")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.personal, ["viadão"], "the decoder gets the words corrected by hand")
+    checkEqual(decoder.calls.last?.context, "a viadão wdm", "and the field before the run, the correction included")
+    checkEqual(rig.host.text, "a viadão wdm viadão", "a corrected word comes back for the same keys")
+
+    rig.select("wdm")
+    rig.session.retype()
+    rig.typeLetters("sem")
+    rig.session.endRetyping()
+    checkEqual(rig.host.text, "a viadão sem viadão", "retyped exactly")
+    checkEqual(profile.phrases, ["viadão", "sem"], "a retyped word is kept too")
+    check(rig.session.isLocal, "and the iPhone reads the columns again")
+    for word in (0..<80).map({ "w\($0)" }) { profile.learn(word) }
+    checkEqual(profile.phrases.count, LocalProfile.limit, "the profile keeps only the latest corrections")
+}
+
+// ---- the real decoder (tiny/*.swift) with weights, when this PC has them (tiny/naimer.bin or NAIMER_TINY_MODEL, never
+// in git): a person typing with no PC, a correction by hand, the PC and the decoder timing out, latency and memory
+
+/// Resident memory of this process in MB, Linux only (zeros elsewhere): anonymous (what an iPhone counts against the
+/// extension's limit) and file-backed (the mapped weights, clean pages the system can drop and read again).
+func residentMB() -> (anon: Double, file: Double) {
+    guard let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8) else { return (0, 0) }
+    func field(_ name: String) -> Double {
+        guard let line = status.split(separator: "\n").first(where: { $0.hasPrefix(name + ":") }),
+              let kb = Double(line.split(separator: " ").dropFirst().first ?? "") else { return 0 }
+        return kb / 1024
+    }
+    return (field("RssAnon"), field("RssFile"))
+}
+
+/// Runs the main queue (where QueueWorker answers) until `done`, at most `seconds`.
+func spin(_ seconds: TimeInterval = 20, until done: () -> Bool) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while !done() {
+        guard Date() < end else { return false }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+    }
+    return true
+}
+
+/// A person's thumb, the same every run: splitmix64 from a seed.
+struct Hand {
+    var seed: UInt64
+
+    mutating func next() -> Double {
+        seed &+= 0x9E37_79B9_7F4A_7C15
+        var z = seed
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return Double((z ^ (z >> 31)) >> 11) / Double(UInt64(1) << 53)
+    }
+}
+
+extension Rig {
+    /// Types `text` as a person does on the 390-point keyboard, accents left to the decoder: the left Shift before a
+    /// capital, then a touch anywhere in the letter's column (rarely its middle, at any height of the face: the letter
+    /// under the thumb is what the field shows at first), space on the space bar, , and ? on the 123 plane. `after`
+    /// runs after each touch (the decoder catching up, or not). Returns what the touches showed.
+    @discardableResult
+    func touch(_ text: String, hand: inout Hand, after: () -> Void = {}) -> String {
+        let width: CGFloat = 390
+        let grid = KeyboardLayout(width: width, height: KeyboardLayout.preferredHeight(width: width), stripShown: false).keysGrid
+        var shown = ""
+        for character in text {
+            switch character {
+            case " ":
+                tap(.space)
+                shown.append(" ")
+            case ",":
+                tap(.symbol(",", code: 43, shift: false))
+                shown.append(",")
+            case "?":
+                tap(.symbol("?", code: 44, shift: true))
+                shown.append("?")
+            default:
+                let plain = Character(String(character).folding(options: .diacriticInsensitive, locale: nil).lowercased())
+                guard let column = NaimerColumns.column(for: plain) else {
+                    check(false, "touch: no column for \(character)")
+                    continue
+                }
+                let slot = grid.slot(column)
+                let x = slot.minX + slot.width * (0.1 + 0.8 * hand.next())
+                let y = grid.faceTop + (grid.faceBottom - grid.faceTop) * hand.next()
+                checkEqual(grid.index(atX: x), column, "touch: \(character) lands in its column")
+                let letters = NaimerColumns.columnLetters[column]
+                let letter = letters[min(grid.row(atY: y), letters.count - 1)]
+                if character.isUppercase {
+                    session.shiftDown(PCKey.leftShift)
+                    session.shiftUp(PCKey.leftShift)
+                }
+                tap(.letter(letter, column: column))
+                shown += character.isUppercase ? letter.uppercased() : letter
+            }
+            after()
+        }
+        return shown
+    }
+}
+
+let modelPath = ProcessInfo.processInfo.environment["NAIMER_TINY_MODEL"] ?? ""
+if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
+    let modelURL = URL(fileURLWithPath: modelPath)
+    var loads = 0
+    func realEngine(_ worker: DecodeWorker) -> LocalEngine {
+        LocalEngine(worker: worker) {
+            loads += 1
+            return try TinyDecoder(modelURL: modelURL)
+        }
+    }
+
+    // latency and memory, first (before any other decoder of this process): public sentences typed key by key, each
+    // key reading the run again (the keyboard's worst case)
+    let sentences = ["Oi, tudo bem com você?", "Amanhã a gente se vê na escola.", "Preciso comprar pão e leite.",
+                     "Você viu o jogo ontem à noite?", "Vou chegar um pouco atrasado hoje."]
+    let memoryBefore = residentMB()
+    let start = Date()
+    do {
+        let decoder = try TinyDecoder(modelURL: modelURL)
+        let loadMs = Date().timeIntervalSince(start) * 1000
+        var times: [Double] = []
+        var exact = 0
+        for sentence in sentences {
+            let keys = sentence.map { LocalRun.key(for: $0) ?? $0 }
+            var output = ""
+            for n in 1...keys.count {
+                let t0 = Date()
+                output = decoder.decode(String(keys[..<n]), context: "", personal: [])
+                times.append(Date().timeIntervalSince(t0) * 1000)
+                checkEqual(output.count, n, "tiny: one character per key")
+            }
+            if output == sentence { exact += 1 }
+        }
+        let memory = residentMB()
+        times.sort()
+        let mean = times.reduce(0, +) / Double(times.count)
+        let p95 = times[min(times.count - 1, Int(Double(times.count) * 0.95))]
+        print("tiny \(modelURL.lastPathComponent): " + String(
+            format: "load %.0f ms, %d keys, %.1f ms/key mean, %.1f p95, %.1f max; +%.1f MB anonymous (%d MB of it "
+                + "weights dequantized), +%.1f MB mapped of a %d MB file; %d/%d sentences exact",
+            loadMs, times.count, mean, p95, times.last ?? 0, memory.anon - memoryBefore.anon, decoder.residentBytes >> 20,
+            memory.file - memoryBefore.file, decoder.fileBytes >> 20, exact, sentences.count))
+        if memory.anon > 0 {
+            check(memory.anon - memoryBefore.anon < 60, "tiny: the decoder fits a keyboard extension's memory")
+        }
+    } catch {
+        check(false, "tiny: the weights at \(modelPath) do not load: \(error)")
+    }
+
+    // a person with no PC and no network (Só no iPhone, no Full Access), on the decoder's own background queue: lines
+    // of public PT-BR (written for this test) touched anywhere in their columns, each sent with return
+    do {
+        let engine = realEngine(QueueWorker())
+        let rig = Rig(online: false, fullAccess: false, local: engine, mode: .local)
+        checkEqual(engine.state, .idle, "tiny: the keyboard showing does not load the weights")
+        let lines = ["você não está", "obrigado pela ajuda", "Até amanhã", "olá, você está bem?"]
+        var hand = Hand(seed: 0x5EED)
+        var pace = Hand(seed: 0x9ACE)
+        var touched: [String] = []
+        for line in lines {
+            touched.append(rig.touch(line, hand: &hand) {
+                // the decoder sometimes keeps up with the thumb, sometimes not
+                RunLoop.main.run(until: Date().addingTimeInterval(0.004 * pace.next()))
+            })
+            rig.tap(.enter)
+            check(spin { rig.session.localSettled }, "tiny: \(line) decoded and sent")
+        }
+        checkEqual(loads, 1, "tiny: the weights loaded once, with the first key")
+        checkEqual(engine.state, .ready, "tiny: loaded")
+        check(touched != lines, "tiny: the touches alone do not spell the lines (\(touched))")
+        checkEqual(rig.host.text, lines.joined(separator: "\n") + "\n", "tiny: each line read back in PT-BR, accents included")
+        checkEqual(rig.sent.count, 0, "tiny: nothing went to a PC")
+    }
+
+    // a correction by hand: an alternative picked for a word the decoder read otherwise comes back for the same keys
+    do {
+        let worker = ManualWorker()
+        let profile = LocalProfile()
+        let rig = Rig(online: false, fullAccess: false, local: realEngine(worker), profile: profile)
+        var hand = Hand(seed: 0xC0FFEE)
+        rig.touch("a viacao", hand: &hand)
+        worker.runAll()
+        let first = rig.host.text
+        check(first.hasPrefix("a ") && first.count == 8, "tiny: one character per key (\(first))")
+        let read = String(first.dropFirst(2))
+        check(read != "viadão", "tiny: by itself the decoder does not read viadão")
+        rig.select(read)
+        guard case let .alternatives(_, candidates) = rig.session.strip else { fatalError("tiny: no alternatives for \(read)") }
+        check(candidates.contains("viadão"), "tiny: viadão among the alternatives to \(read) (\(candidates))")
+        rig.session.pick("viadão")
+        checkEqual(rig.host.text, "a viadão", "tiny: the alternative replaces the word")
+        checkEqual(profile.phrases, ["viadão"], "tiny: and is kept for the decoder")
+        rig.host.placeCursor(rig.host.text.count)
+        rig.scheduler.advance(0.2)
+        rig.session.hostChanged()
+        rig.tap(.enter)
+        rig.touch("a viacao", hand: &hand)
+        worker.runAll()
+        checkEqual(rig.host.text, "a viadão\na viadão", "tiny: the same keys now read as the word picked")
+    }
+
+    // Automático, the PC stalls: after the wait, the keys it never answered are read on the iPhone
+    do {
+        let worker = ManualWorker()
+        let engine = realEngine(worker)
+        let rig = Rig(local: engine)
+        var hand = Hand(seed: 0xBEEF)
+        rig.touch("nao sei", hand: &hand)
+        checkEqual(rig.host.text, "", "tiny: the PC up, nothing typed before it answers")
+        checkEqual(engine.state, .idle, "tiny: and the weights stay on disk")
+        rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+        check(rig.session.isLocal, "tiny: the PC stalled: the iPhone reads the columns")
+        checkEqual(engine.state, .loading, "tiny: the weights load now")
+        worker.runAll()
+        checkEqual(rig.host.text, "não sei", "tiny: the keys the PC left read in PT-BR on the iPhone")
+        rig.pc.answer(rig.pc.keys[0], way: "edit", text: "XX")
+        checkEqual(rig.host.text, "não sei", "tiny: the PC's late answer changes nothing")
+    }
+
+    // a decoder too slow for return: after the wait, return goes with the letters as touched, and the line after it is
+    // read on its own
+    do {
+        let worker = ManualWorker()
+        let rig = Rig(online: false, fullAccess: false, local: realEngine(worker))
+        var hand = Hand(seed: 0xD00D)
+        let touched = rig.touch("voce", hand: &hand)
+        rig.tap(.enter)
+        rig.touch("ja", hand: &hand)
+        checkEqual(rig.host.text, touched, "tiny: return and the keys after it wait for the decoder")
+        rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+        check(rig.host.text.hasPrefix(touched + "\n"), "tiny: the wait over, return goes after the letters as touched")
+        worker.runAll()
+        checkEqual(rig.host.text, touched + "\njá", "tiny: the late answer stays out of the line sent; the next one is read")
+        check(rig.session.localSettled, "tiny: settled")
+    }
+} else {
+    print("tiny: no weights at \(modelPath.isEmpty ? "(unset)" : modelPath): the real decoder is not typed with")
+}
+
 // ---- the protocol against the real PC side: linux/naimer_linux.py and linux/phone.py (ios/tests/pc_harness.py)
 
 /// The harness process: the phone's bytes go to its stdin, the PC's lines come back on its stdout.
@@ -778,4 +1307,5 @@ if failures > 0 {
     print("\(failures) test(s) failed")
     exit(1)
 }
-print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, protocol with naimer_linux.py")
+print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, "
+      + "protocol with naimer_linux.py")

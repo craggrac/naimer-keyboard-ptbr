@@ -1,7 +1,75 @@
 // Fakes shared by the Linux tests (ios/tests/main.swift) and the Simulator tests of the real keyboard controller
-// (ios/KeyboardTests): a hand-driven clock, a text field that behaves as UITextDocumentProxy does, and the PC's side
-// of the connection.
+// (ios/KeyboardTests): a hand-driven clock, a text field that behaves as UITextDocumentProxy does, the PC's side
+// of the connection, and a decoder for the iPhone's local mode with the worker it runs on, both run by hand.
 import Foundation
+
+/// The decoder's background queue, run by hand: jobs wait, in order, until the test runs them.
+final class ManualWorker: DecodeWorker {
+    private var jobs: [() -> Void] = []
+    var waiting: Int { jobs.count }
+
+    func perform<T>(_ work: @escaping () -> T, done: @escaping (T) -> Void) {
+        jobs.append { done(work()) }
+    }
+
+    /// Runs the first job waiting (work, then its done); false if none was.
+    @discardableResult
+    func runNext() -> Bool {
+        guard !jobs.isEmpty else { return false }
+        jobs.removeFirst()()
+        return true
+    }
+
+    /// Runs jobs until none is left, those the jobs ask for included.
+    func runAll() {
+        while runNext() {}
+    }
+}
+
+/// A decoder that knows a few words: each word of the keys (cut at spaces) reads as the word with the same columns,
+/// a word of `personal` first, else one of `words`, in lower case (the session gives it the case of the keys). A
+/// word it does not know reads as each column's top letter, a literal as "#" (the session puts the literal back).
+final class FakeDecoder: SentenceDecoder {
+    struct Call: Equatable {
+        let keys: String
+        let context: String
+        let personal: [String]
+    }
+
+    private(set) var calls: [Call] = []
+    private var words: [String: String] = [:]
+    /// Answers with one character too few.
+    var broken = false
+
+    init(words: [String] = []) {
+        for word in words { if let keys = Self.keys(of: word) { self.words[keys] = word } }
+    }
+
+    /// The compact keys of a lower-case word, nil if a character is on no column.
+    static func keys(of word: String) -> String? {
+        var out = ""
+        for character in word.lowercased() {
+            guard let column = NaimerColumns.column(for: character) else { return nil }
+            out.append(LocalRun.columnKeys[column])
+        }
+        return out
+    }
+
+    func decode(_ keys: String, context: String, personal: [String]) -> String {
+        calls.append(Call(keys: keys, context: context, personal: personal))
+        var mine: [String: String] = [:]
+        for word in personal { if let code = Self.keys(of: word) { mine[code] = word.lowercased() } }
+        let out = keys.split(separator: " ", omittingEmptySubsequences: false).map { chunk -> String in
+            let code = chunk.lowercased()
+            if let word = mine[code] ?? words[code] { return word }
+            return String(chunk.map { key -> Character in
+                guard let column = LocalRun.columnKeys.firstIndex(of: Character(key.lowercased())) else { return "#" }
+                return Character(NaimerColumns.columnLetters[column][0])
+            })
+        }.joined(separator: " ")
+        return broken ? String(out.dropLast()) : out
+    }
+}
 
 /// Time moves only when a test says so; what is due runs in order.
 final class ManualScheduler: Scheduler {

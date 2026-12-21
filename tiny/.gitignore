@@ -1,0 +1,5 @@
+# the exported model (built by py/export.py from the trained checkpoints; never in git)
+naimer.bin
+*.bin
+build/
+__pycache__/

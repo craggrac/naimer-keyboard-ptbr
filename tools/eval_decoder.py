@@ -2,10 +2,13 @@
 """Types sentences into the decoder key by key, as the keyboard does, and counts the words it reads right.
 
     tools/eval_decoder.py SENTENCES [--set NAME=VALUE ...] [--context N] [--limit N] [--show]
+                          [--tiny NAIMER_TINY --tiny-model FILE]
 
 SENTENCES has one line a sentence. Each is turned into the home-row keys that type it (Shift where a letter is a
 capital), sent one key at a time, and the reading after the last key is compared with the sentence word by word:
 exactly, and with accents set aside. --context N gives the decoder the N sentences before as the text in front.
+--tiny reads with the tiny model's decoder (linux/tiny/build.sh) on the CPU instead of the language model; --app then
+gives it that app's own lines (apps.json in NAIMER_SUPPORT), and nothing is written there.
 """
 import argparse
 import json
@@ -25,15 +28,21 @@ def fold(s):
 
 
 class Server:
-    def __init__(self, env):
+    def __init__(self, env, tiny=None, tiny_model=None):
         e = dict(os.environ, PYTHONUNBUFFERED='1', HOMEROW_RECORD='0', **env)
         if os.path.isdir(os.path.join(DECODER, 'cuda')):
             e.setdefault('CUDA_HOME', os.path.join(DECODER, 'cuda'))
         self.err = open(os.environ.get('EVAL_STDERR', '/dev/null'), 'w')
         py = os.path.join(DECODER, '.venv', 'bin', 'python')
         keep = ['--keep-stderr'] if os.environ.get('EVAL_STDERR') else []
-        self.p = subprocess.Popen([py if os.path.exists(py) else sys.executable, '-m', 'homerow.server', '--decoder', 'sent'] + keep,
-                                  cwd=DECODER, env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True)
+        if tiny:
+            if tiny_model:
+                e['NAIMER_TINY_MODEL'] = os.path.abspath(tiny_model)
+            cmd = [os.path.abspath(tiny)] + keep
+        else:
+            cmd = [py if os.path.exists(py) else sys.executable, '-m', 'homerow.server', '--decoder', 'sent'] + keep
+        self.p = subprocess.Popen(cmd, cwd=DECODER, env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err,
+                                  text=True)
         hello = json.loads(self.p.stdout.readline() or '{}')
         if not hello.get('ready'):
             raise SystemExit('decoder did not load: %s' % hello)
@@ -82,6 +91,8 @@ def main():
     ap.add_argument('--warm', type=float, default=0, help='seconds the decoder idles after loading, as it does before you '
                     'first type (it reads the app texts then)')
     ap.add_argument('--gap', type=float, default=0, help='seconds of idle before each line, as between your lines')
+    ap.add_argument('--tiny', help="the tiny model's decoder (linux/tiny/build.sh) in place of the language model")
+    ap.add_argument('--tiny-model', help='its model (default: NAIMER_TINY_MODEL, else tiny/naimer.bin beside NAIMER_SUPPORT)')
     a = ap.parse_args()
     env = dict(x.split('=', 1) for x in a.set)
     for k, v in env.items():
@@ -92,7 +103,7 @@ def main():
     lines = [l.strip() for l in open(a.sentences, encoding='utf-8') if l.strip() and not l.startswith('#')]
     if a.limit:
         lines = lines[:a.limit]
-    srv = Server(env)
+    srv = Server(env, a.tiny, a.tiny_model)
     if a.warm:
         time.sleep(a.warm)
     words = right = right_f = lines_ok = 0

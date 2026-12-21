@@ -131,6 +131,13 @@ if ! command -v swiftc >/dev/null && ! ls "$HOME"/.local/share/swift/*/usr/bin/s
 fi
 say "Building the typing core"
 linux/core/build.sh "$new/linux/naimer-core" >/dev/null || die "naimer-core did not build (linux/core/build.sh)"
+# the tiny model's decoder (naimer-keyboard motor pequeno), when this clone has its module (tiny/): the language model
+# stays the default, and its model file is put in $DATA/tiny by naimer-keyboard motor modelo, outside this clone
+if compgen -G "tiny/*.swift" >/dev/null; then
+    say "Building the tiny model's decoder"
+    linux/tiny/build.sh "$new/linux/naimer-tiny" >/dev/null 2>&1 \
+        || say "warning: naimer-tiny did not build (linux/tiny/build.sh): the language model reads, as by default"
+fi
 if (( gpu )); then
     sp=$("$venv/bin/python" -c 'import nvidia, os; print(os.path.dirname(nvidia.__path__[0]))')/nvidia
     mkdir -p "$new/cuda/include"

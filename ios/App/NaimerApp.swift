@@ -1,5 +1,5 @@
-// The app that carries the keyboard: how to switch it on, the PC's address, a check that the PC answers, and a place
-// to try it.
+// The app that carries the keyboard: how to switch it on, who reads the columns (PC, iPhone, or the keyboard as it
+// was), the PC's address, a check that the PC answers, and a place to try it.
 import SwiftUI
 
 @main
@@ -44,18 +44,40 @@ final class Checker: ObservableObject {
     }
 }
 
+/// Whether this build carries the decoder's weights (tiny/naimer.bin, packed into the keyboard extension).
+private var hasLocalModel: Bool {
+    guard let plugins = Bundle.main.builtInPlugInsURL else { return false }
+    return FileManager.default.fileExists(atPath: plugins.appendingPathComponent("NaimerKeys.appex/naimer.bin").path)
+}
+
 struct ContentView: View {
     @State private var host = Shared.host
+    @State private var mode = KeyboardMode.saved
     @State private var sample = ""
     @StateObject private var checker = Checker()
+    private let localModel = hasLocalModel
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Ligar o teclado") {
                     Text("1. Ajustes › Geral › Teclado › Teclados › Adicionar Novo Teclado › Naimer.")
-                    Text("2. Toque em Naimer e ligue Permitir Acesso Total: é por ele que as teclas vão ao PC. Sem ele, o teclado continua escrevendo literalmente e mostrando alternativas locais.")
-                    Text("3. Deixe o Tailscale ligado no iPhone e o naimer-keyboard rodando no PC.")
+                    Text("2. Para usar o PC, toque em Naimer e ligue Permitir Acesso Total: é por ele que as teclas vão ao PC. O modo Só no iPhone não precisa dele.")
+                    Text("3. Para usar o PC, deixe o Tailscale ligado no iPhone e o naimer-keyboard rodando no PC.")
+                }
+                Section("Quem escolhe as palavras") {
+                    Picker("Modo", selection: $mode) {
+                        ForEach(KeyboardMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .onChange(of: mode) { Shared.defaults.set($0.rawValue, forKey: KeyboardMode.key) }
+                    Text(localModel ? "Este build traz o modelo local (naimer.bin): o iPhone decide as palavras sozinho, sem rede."
+                                    : "Este build não traz o modelo local: sem o PC, cada tecla escreve a letra tocada, como antes.")
+                        .foregroundStyle(.secondary)
+                    Text("Automático: o PC decide quando responde; sem ele (sem Acesso Total, sem Tailscale, PC desligado), o iPhone decide. Só no iPhone: nunca chama o PC; funciona sem Acesso Total e sem rede. Anterior: o teclado de antes, o PC ou a letra tocada.")
+                    Text("No iPhone, cada toque mostra a letra tocada e, em seguida, o modelo reescreve a frase em andamento. Palavras mais antigas, as que você corrige e o que está antes do cursor não mudam mais. O ⏎ espera a última palavra ser decidida.")
+                    Text("Alternativas que você toca e palavras que você redigita ficam numa lista na memória do teclado, só enquanto ele está aberto, para o modelo preferi-las. Nada do que você digita é guardado ou enviado.")
+                    Text("Sem Acesso Total, o iOS pode não deixar o teclado ler esta escolha: ele usa Automático.")
+                        .foregroundStyle(.secondary)
                 }
                 Section("PC") {
                     TextField("endereço do PC no Tailscale", text: $host)
@@ -70,8 +92,8 @@ struct ContentView: View {
                     if !checker.result.isEmpty { Text(checker.result).foregroundStyle(.secondary) }
                 }
                 Section("Como usar") {
-                    Text("O teclado tem dez teclas altas, uma por coluna lógica do PC: QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL e P, com as letras nos lugares das três fileiras QWERTY. Digite sem acento: o PC escolhe a palavra e os acentos.")
-                    Text("Com o PC ligado, tocar em qualquer altura de uma coluna (entre as letras ou na parte vazia de IK, OL e P) acende a coluna inteira e manda o mesmo toque: Q, A e Z valem o mesmo, e viação e viadão usam as mesmas teclas. Sem o PC, ou ao redigitar, as letras viram teclas separadas nos mesmos lugares e cada uma escreve a própria letra.")
+                    Text("O teclado tem dez teclas altas, uma por coluna lógica do PC: QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL e P, com as letras nos lugares das três fileiras QWERTY. Digite sem acento: o PC (ou o modelo do iPhone) escolhe a palavra e os acentos.")
+                    Text("Tocar em qualquer altura de uma coluna (entre as letras ou na parte vazia de IK, OL e P) acende a coluna inteira e vale o mesmo toque: Q, A e Z valem o mesmo, e viação e viadão usam as mesmas teclas. Sem o PC e sem o modelo local, ou ao redigitar, as letras viram teclas separadas nos mesmos lugares e cada uma escreve a própria letra.")
                     Text("Selecione uma palavra em qualquer app, mesmo antiga no texto: aparecem alternativas reais em PT-BR para aquela seleção (por exemplo viação ↔ viadão). Tocar numa alternativa substitui só a seleção. Toque em Redigitar para digitar as letras exatas quando faltar uma opção: a primeira letra substitui a seleção, e espaço, ⏎ ou Concluir terminam.")
                     Text("Na fileira de baixo: ⇧ esquerdo, 123, espaço, ⇧ direito, apagar e ⏎. ⇧ esquerdo e depois ⇧ direito: troca a última palavra. Direito e depois esquerdo: a linha inteira. Segure os dois ⇧ e digite as teclas de uma palavra de antes: ela é corrigida.")
                     Text("Segure uma tecla: sai a letra dela. Um ⇧ sozinho: a próxima letra sai maiúscula. 123 abre números, símbolos e letras acentuadas; 🌐 troca de teclado.")

@@ -6,6 +6,11 @@
 // selection. A key the PC does not answer in time is typed here, and the PC counts as stalled until it is heard again,
 // so the next keys do not wait as well. The PC's later changes ("post") are taken only after it answered a key of the
 // current run, and its edits never reach before the run: a word corrected by hand stays as it is.
+// Without the PC (no Full Access, no Tailscale, or the mode "Só no iPhone"), a build that carries the decoder's weights
+// reads the columns on the phone (LocalDecoding.swift): each key shows the letter touched at once and the decoder,
+// off the main thread, rewrites the run since the field was last read. Its answers apply only to the keys they were
+// asked for and only if the field is as the keyboard left it; return waits for the run to be decoded. A build without
+// the weights, or the mode "Anterior", keeps the PC-or-literal keyboard.
 import Foundation
 
 enum PCKey {
@@ -82,6 +87,7 @@ final class KeyboardSession {
     private struct Pending {
         let own: Edit       // what the key types when the PC lets it through
         let literal: Edit   // what it types here if the PC never answers
+        let local: [LocalInput] // what it is for the iPhone's decoder, if that takes over
         let timeout: Scheduled
         let epoch: Int
         let document: UUID?
@@ -141,10 +147,26 @@ final class KeyboardSession {
     private var failureToasted = false
     private var visible = false
 
-    init(host: TextHost, link: Link, scheduler: Scheduler, alternatives: @escaping (String) -> [String]) {
+    /// The iPhone's decoder (nil: the build has no weights) and the words corrected by hand it is given.
+    let local: LocalEngine?
+    private let profile: LocalProfile
+    var mode: KeyboardMode = .auto
+    private var localRun = LocalRun(epoch: -1, serial: 0)
+    private var runSerial = 0
+    private var decodeBusy = false
+    /// Keys behind a return that waits for its run to be decoded, in order.
+    private var localBacklog: [LocalInput] = []
+    private var localWait: Scheduled?
+    /// The letters typed while a word is retyped (it is learned when retyping ends).
+    private var retyped: [Character] = []
+
+    init(host: TextHost, link: Link, scheduler: Scheduler, local: LocalEngine? = nil,
+         profile: LocalProfile = LocalProfile(), alternatives: @escaping (String) -> [String]) {
         self.host = host
         self.link = link
         self.scheduler = scheduler
+        self.local = local
+        self.profile = profile
         self.alternatives = alternatives
         nextID = Int.random(in: 1...(1 << 40))
         link.onState = { [weak self] state in self?.linkChanged(state) }
@@ -156,6 +178,16 @@ final class KeyboardSession {
     var pendingCount: Int { pending.count }
     var isRetyping: Bool { if case .off = literal { return false } else { return true } }
     private var online: Bool { link.isReady && !isRetyping }
+    /// The iPhone's decoder is wanted: the build has it and the mode is not "Anterior".
+    private var usesLocal: Bool { local != nil && mode != .pc }
+    /// The columns are read on the iPhone now: no PC to type for them, not retyping, the decoder not broken.
+    var isLocal: Bool { usesLocal && local?.state != .failed && !online && !isRetyping }
+    /// Every key typed for the iPhone's decoder is decoded and typed (return included).
+    var localSettled: Bool {
+        localBacklog.isEmpty && !decodeBusy && (localRun.epoch != epoch || localRun.settled)
+    }
+    /// The words corrected by hand, as the decoder gets them.
+    var personal: [String] { profile.phrases }
     private var shiftActive: Bool { !shiftsHeld.isEmpty || oneShot }
     private var hostSelection: String { host.selected ?? "" }
 
@@ -165,7 +197,7 @@ final class KeyboardSession {
             strip = newStrip
             onStrip(newStrip)
         }
-        let literally = !online
+        let literally = !online && !isLocal
         if literally != typesLiterally {
             typesLiterally = literally
             onLiteral(literally)
@@ -200,15 +232,23 @@ final class KeyboardSession {
         runLength = 0
         phase = .offline
         failureToasted = false
-        if fullAccess {
+        retyped.removeAll()
+        // the weights load with the first key the iPhone decodes, not here: the PC may answer them all
+        if usesLocal, let local {
+            local.onState = { [weak self] state in self?.localChanged(state) }
+        }
+        if fullAccess, mode != .local || !usesLocal {
             link.start()
             // shown again on a connection still up (no disappear between): it says nothing new, so start from here
             if link.isReady, phase != .ready {
                 phase = .ready
                 startRun()
             }
+        } else if !fullAccess {
+            onToast(isLocal ? "Sem Acesso Total: o iPhone decide as palavras, sem PC"
+                            : "Sem Acesso Total: modo literal, sem PC", 3)
         } else {
-            onToast("Sem Acesso Total: modo literal, sem PC", 3)
+            onToast(isLocal ? "Só no iPhone: o iPhone decide as palavras" : "Modelo local indisponível: modo literal", 1.4)
         }
         refreshSelection()
         publish()
@@ -268,7 +308,9 @@ final class KeyboardSession {
         case .stalled:
             phase = .stalled
             if was == .ready { flushPendingLocally(resync: false) }
-            if was != .stalled { onToast("O PC não respondeu: digitando aqui", 2) }
+            if was != .stalled {
+                onToast(isLocal ? "O PC não respondeu: o iPhone decide as palavras" : "O PC não respondeu: digitando aqui", 2)
+            }
         case let .failed(why):
             phase = .offline
             flushPendingLocally(resync: false)
@@ -277,7 +319,9 @@ final class KeyboardSession {
             if visible, !failureToasted {
                 failureToasted = true
                 announced = false
-                if link.host.isEmpty {
+                if isLocal {
+                    onToast("Sem PC: o iPhone decide as palavras", 1.4)
+                } else if link.host.isEmpty {
                     onToast("Abra o app Naimer e informe o PC; digitando literal", 3)
                 } else {
                     onToast("Sem PC: modo literal (\(why))", 2.5)
@@ -293,6 +337,8 @@ final class KeyboardSession {
             announced = true
             onToast("PC conectado", 1.4)
         }
+        // a return still waiting for the iPhone's decoder is typed before the PC takes over
+        drainLocalBacklog(force: true)
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -357,8 +403,9 @@ final class KeyboardSession {
 
     private func timedOut(_ id: Int) {
         guard pending[id] != nil else { return }
-        flushPendingLocally(resync: true)
+        // stalled first, so the keys still waiting go to the iPhone's decoder when there is one
         link.probe()
+        if !pending.isEmpty { flushPendingLocally(resync: true) }
         publish()
     }
 
@@ -395,6 +442,9 @@ final class KeyboardSession {
         for item in pending.values { item.timeout.cancel() }
         pending.removeAll()
         afterPending.removeAll()
+        localBacklog.removeAll()
+        localWait?.cancel()
+        localWait = nil
     }
 
     private func runAfterPending() {
@@ -409,16 +459,30 @@ final class KeyboardSession {
         for item in items { item.timeout.cancel() }
         pending.removeAll()
         let hadPending = !items.isEmpty
+        var toDecoder: [LocalInput] = []
         if hadPending, !isRetyping, verifyContext() {
             for item in items where item.epoch == epoch && item.document == host.document {
-                performLocal(item.literal)
+                if isLocal {
+                    toDecoder += item.local
+                } else {
+                    performLocal(item.literal)
+                }
             }
         }
-        runAfterPending()
-        if resync || hadPending {
+        if toDecoder.isEmpty {
+            runAfterPending()
+            if resync || hadPending {
+                epoch += 1
+                acceptPosts = false
+                self.resync()
+            }
+        } else {
+            // the PC's run ends where its last answer left the field; the keys it never answered start the iPhone's
             epoch += 1
             acceptPosts = false
             self.resync()
+            toDecoder.forEach { localInput($0) }
+            runAfterPending()
         }
     }
 
@@ -553,6 +617,7 @@ final class KeyboardSession {
         applying = true
         host.insert(word.prefix + SelectionWord.styled(candidate, like: word.token) + word.suffix)
         applying = false
+        profile.learn(candidate)
         noteLocalEdit()
         resync()
         publish()
@@ -590,6 +655,8 @@ final class KeyboardSession {
     }
 
     private func endLiteral() {
+        if case .typing = literal, let word = SelectionWord.parse(String(retyped)) { profile.learn(word.token) }
+        retyped.removeAll()
         literal = .off
         literalPCBroken = false
         cancelPending()
@@ -617,6 +684,7 @@ final class KeyboardSession {
         acceptPosts = false
         selection = nil
         literal = .typing
+        retyped = Array(text)
         applying = true
         host.insert(armed.word.replacingToken(with: text))
         let back = armed.word.cursorOffsetBeforeSuffix
@@ -715,13 +783,25 @@ final class KeyboardSession {
             return
         }
         _ = clearSelectionForTyping()
+        let inputs = letterInputs(letter, typed: typed, column: column, shifted: shifted)
         guard online else {
-            typeLiterally(.text(typed))
+            typeOffline(.text(typed), inputs)
             return
         }
         let home = NaimerColumns.homeChars[column]
         let own = shifted ? (home == ";" ? ":" : home.uppercased()) : home
-        sendKey(code: NaimerColumns.pcCodes[column], mods: shifted ? 1 : 0, own: .text(own), literal: .text(typed))
+        sendKey(code: NaimerColumns.pcCodes[column], mods: shifted ? 1 : 0, own: .text(own), literal: .text(typed),
+                local: inputs)
+    }
+
+    /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter touched, or, for an
+    /// accented letter of the 123 plane, the letter itself, kept as typed.
+    private func letterInputs(_ letter: String, typed: String, column: Int, shifted: Bool) -> [LocalInput] {
+        guard NaimerColumns.columnLetters[column].contains(letter), let shown = typed.first else {
+            return LocalInput.pinned(typed)
+        }
+        let key = LocalRun.columnKeys[column]
+        return [.key(shifted ? Character(key.uppercased()) : key, shown: shown, pinned: false)]
     }
 
     private func symbolDown(_ text: String, code: UInt16?, shift: Bool) {
@@ -732,14 +812,15 @@ final class KeyboardSession {
         }
         _ = clearSelectionForTyping()
         guard online else {
-            typeLiterally(.text(text))
+            typeOffline(.text(text), LocalInput.pinned(text))
             return
         }
         guard let code else {
             // the PC has no key for it (it is on one of its ten): typed here once the keys before it are, ending the line
             whenSettled { [weak self] in
-                guard let self, self.online else {
-                    self?.typeLiterally(.text(text))
+                guard let self else { return }
+                guard self.online else {
+                    self.typeOffline(.text(text), LocalInput.pinned(text))
                     return
                 }
                 self.epoch += 1
@@ -750,7 +831,8 @@ final class KeyboardSession {
             }
             return
         }
-        sendKey(code: code, mods: (shift || shifted) ? 1 : 0, own: .text(text), literal: .text(text))
+        sendKey(code: code, mods: (shift || shifted) ? 1 : 0, own: .text(text), literal: .text(text),
+                local: LocalInput.pinned(text))
     }
 
     private func whitespaceDown(_ text: String, code: UInt16) {
@@ -760,12 +842,13 @@ final class KeyboardSession {
             return
         }
         _ = clearSelectionForTyping()
+        let input: LocalInput = text == "\n" ? .enter : .key(" ", shown: " ", pinned: false)
         if online {
-            sendKey(code: code, mods: shifted ? 1 : 0, own: .text(text), literal: .text(text))
+            sendKey(code: code, mods: shifted ? 1 : 0, own: .text(text), literal: .text(text), local: [input])
             return
         }
         let retyping = isRetyping
-        typeLiterally(.text(text))
+        typeOffline(.text(text), [input])
         if retyping { endLiteral() }
     }
 
@@ -790,14 +873,31 @@ final class KeyboardSession {
 
     private func deleteOnce(shifted: Bool, rep: Bool) {
         if online {
-            sendKey(code: PCKey.delete, mods: shifted ? 1 : 0, own: .delete, literal: .delete, rep: rep)
+            sendKey(code: PCKey.delete, mods: shifted ? 1 : 0, own: .delete, literal: .delete, local: [.delete], rep: rep)
         } else {
-            typeLiterally(.delete)
+            typeOffline(.delete, [.delete])
+        }
+    }
+
+    /// No PC to type for the key: the iPhone's decoder reads it, or it types itself.
+    private func typeOffline(_ edit: Edit, _ local: [LocalInput]) {
+        if isLocal {
+            local.forEach { localInput($0) }
+        } else {
+            typeLiterally(edit)
         }
     }
 
     private func typeLiterally(_ edit: Edit) {
-        if isRetyping { breakForLiteral() }
+        if isRetyping {
+            breakForLiteral()
+            if case .typing = literal {
+                switch edit {
+                case let .text(text): retyped += text
+                case .delete: if !retyped.isEmpty { retyped.removeLast() }
+                }
+            }
+        }
         performLocal(edit)
     }
 
@@ -809,12 +909,12 @@ final class KeyboardSession {
         }
     }
 
-    private func sendKey(code: UInt16, mods: Int, own: Edit, literal: Edit, rep: Bool = false) {
+    private func sendKey(code: UInt16, mods: Int, own: Edit, literal: Edit, local: [LocalInput], rep: Bool = false) {
         nextID += 1
         let id = nextID
         let timeout = scheduler.after(Self.answerWait) { [weak self] in self?.timedOut(id) }
-        pending[id] = Pending(own: own, literal: literal, timeout: timeout, epoch: epoch, document: host.document,
-                              generation: link.generation)
+        pending[id] = Pending(own: own, literal: literal, local: local, timeout: timeout, epoch: epoch,
+                              document: host.document, generation: link.generation)
         if !rep { pcDown[code, default: 0] += 1 }
         link.send(["t": "key", "id": id, "code": Int(code), "mods": mods, "rep": rep, "time": scheduler.now])
     }
@@ -827,5 +927,132 @@ final class KeyboardSession {
             pcDown[code] = count - 1
         }
         link.send(["t": "up", "code": Int(code), "time": scheduler.now])
+    }
+
+    // ---- the iPhone's decoder
+
+    /// Characters of the field before the run that the decoder reads as context (the proxy gives a few hundred).
+    static let contextLimit = 128
+
+    /// One key for the iPhone's decoder, in order: behind a return still waiting, it waits too.
+    private func localInput(_ input: LocalInput, force: Bool = false) {
+        if !localBacklog.isEmpty, !force {
+            localBacklog.append(input)
+            return
+        }
+        if localRun.epoch != epoch {
+            startLocalRun()
+        } else if !localRun.keys.isEmpty, !verifyContext() {
+            // the field moved and the host has not said so yet: the run so far stays as it is
+            externalChange()
+            startLocalRun()
+        }
+        switch input {
+        case let .key(key, shown, pinned):
+            performLocal(.text(String(shown)))
+            localRun.append(key, shown: shown, pinned: pinned)
+            requestDecode()
+        case .delete:
+            performLocal(.delete)
+            if !localRun.keys.isEmpty {
+                localRun.removeLast()
+                requestDecode()
+            }
+        case .enter:
+            if force || localRun.settled {
+                performLocal(.text("\n"))
+                startLocalRun()
+            } else {
+                // a chat app may send the line at once: its last word is decoded first
+                localBacklog.append(.enter)
+                localWait?.cancel()
+                localWait = scheduler.after(Self.answerWait) { [weak self] in
+                    self?.drainLocalBacklog(force: true)
+                    self?.publish()
+                }
+            }
+        }
+    }
+
+    /// A new run from the cursor: what is before it is context, fixed.
+    private func startLocalRun() {
+        runSerial += 1
+        localRun = LocalRun(epoch: epoch, serial: runSerial)
+    }
+
+    /// Types the keys behind a waiting return once its run is decoded (or, forced, as it is now).
+    private func drainLocalBacklog(force: Bool) {
+        guard !localBacklog.isEmpty, force || localRun.epoch != epoch || localRun.settled else { return }
+        localWait?.cancel()
+        localWait = nil
+        let items = localBacklog
+        localBacklog.removeAll()
+        for (index, item) in items.enumerated() { localInput(item, force: index == 0) }
+    }
+
+    /// Asks the decoder to read the run, unless it is reading one already: its answer asks again for the keys typed
+    /// meanwhile, so keys are coalesced and none is left out.
+    private func requestDecode() {
+        guard let local, visible, !decodeBusy, localRun.epoch == epoch, !localRun.settled else { return }
+        localRun.trim()
+        decodeBusy = true
+        let keys = localRun.keys
+        let run = localRun.serial
+        local.decode(String(keys), context: localContext(), personal: profile.phrases) { [weak self] output in
+            self?.decoded(output, keys: keys, run: run)
+        }
+    }
+
+    private func decoded(_ output: String?, keys: [Character], run: Int) {
+        decodeBusy = false
+        if localRun.serial == run, localRun.epoch == epoch, visible {
+            if let output {
+                switch localRun.answer(output, for: keys) {
+                case .stale:
+                    break
+                case .unusable:
+                    localRun.giveUp(through: keys.count)
+                case let .shown(characters):
+                    if verifyContext() {
+                        replaceShown(characters)
+                        localRun.show(characters, decoded: keys.count)
+                        localRun.trim()
+                    } else {
+                        externalChange()
+                    }
+                }
+            } else {
+                // no weights after all: the letters stay as touched
+                localRun.giveUp(through: localRun.keys.count)
+            }
+        }
+        requestDecode()
+        drainLocalBacklog(force: false)
+        publish()
+    }
+
+    /// Rewrites the run in the field: only from the first character that changes.
+    private func replaceShown(_ characters: [Character]) {
+        let old = localRun.shown
+        var same = 0
+        while same < old.count, same < characters.count, old[same] == characters[same] { same += 1 }
+        guard same < old.count || same < characters.count else { return }
+        applying = true
+        for _ in same..<old.count { host.deleteBackward() }
+        if same < characters.count { host.insert(String(characters[same...])) }
+        applying = false
+        noteLocalEdit()
+    }
+
+    /// The text before the run, at most `contextLimit` characters of it.
+    private func localContext() -> String {
+        let before = Array(host.before ?? "")
+        let head = before.dropLast(min(localRun.shown.count, before.count))
+        return String(head.suffix(Self.contextLimit))
+    }
+
+    private func localChanged(_ state: LocalEngine.State) {
+        if state == .failed, usesLocal, visible { onToast("O modelo local não carregou: modo literal", 2.5) }
+        publish()
     }
 }

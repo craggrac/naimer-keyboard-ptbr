@@ -3,6 +3,9 @@
 // (ios/tests/TestSupport.swift), so every check is about what the controller itself does: hit testing at the top,
 // middle, bottom and junctions of every column, one key per press, answers, selection, Redigitar, layout at 428 points
 // and narrower, light and dark. testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
+// The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
+// carries tiny/naimer.bin (never in the public workflow), the real one on its background queue, measured: latency per
+// key and memory, written to $NAIMER_SHOTS/local-metrics.json.
 import UIKit
 import XCTest
 
@@ -15,7 +18,8 @@ final class ControllerRig {
     let window: UIWindow
 
     init(width: CGFloat, style: UIUserInterfaceStyle = .light, text: String = "", online: Bool = true,
-         globe: Bool = false) {
+         globe: Bool = false, mode: KeyboardMode = .pc, localEngine: LocalEngine? = nil,
+         profile: LocalProfile = LocalProfile()) {
         host.set(text)
         var environment = KeyboardViewController.Environment()
         environment.host = host
@@ -25,6 +29,9 @@ final class ControllerRig {
         environment.globe = globe
         environment.pcHost = "pc.test"
         environment.wordIndex = WordIndex.bundled(in: Bundle(for: KeyboardControllerTests.self))
+        environment.mode = mode
+        environment.localEngine = localEngine
+        environment.profile = profile
         controller = KeyboardViewController(environment: environment)
         let frame = CGRect(x: 0, y: 0, width: width, height: KeyboardLayout.preferredHeight(width: width))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
@@ -36,9 +43,9 @@ final class ControllerRig {
         window.overrideUserInterfaceStyle = style
         window.rootViewController = controller
         window.isHidden = false
-        // the window appearing calls viewWillAppear, which dials the (fake) PC
+        // the window appearing calls viewWillAppear, which dials the (fake) PC (never, Só no iPhone with the weights)
         let end = Date().addingTimeInterval(2)
-        while pc.current == nil, Date() < end {
+        while pc.current == nil, mode != .local || localEngine == nil, Date() < end {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }
         if online { pc.connect() }
@@ -104,6 +111,55 @@ final class ControllerRig {
         return renderer.image { _ in
             _ = controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
         }
+    }
+}
+
+/// Spins the main run loop (where the decoder's answers arrive) until `condition` or `timeout`.
+@discardableResult
+func spin(timeout: TimeInterval, until condition: () -> Bool) -> Bool {
+    let end = Date().addingTimeInterval(timeout)
+    while !condition() {
+        if Date() > end { return false }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.002))
+    }
+    return true
+}
+
+/// The process's memory as iOS counts it against an extension (phys_footprint), in MB.
+func footprintMB() -> Double {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+}
+
+/// The real decoder, timed: how long each decode takes on the worker.
+final class TimedDecoder: SentenceDecoder {
+    private let inner: SentenceDecoder
+    private let lock = NSLock()
+    private var times: [Double] = []
+
+    init(_ inner: SentenceDecoder) {
+        self.inner = inner
+    }
+
+    var milliseconds: [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        return times
+    }
+
+    func decode(_ keys: String, context: String, personal: [String]) -> String {
+        let start = CFAbsoluteTimeGetCurrent()
+        let output = inner.decode(keys, context: context, personal: personal)
+        lock.lock()
+        times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+        lock.unlock()
+        return output
     }
 }
 
@@ -419,12 +475,137 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertFalse(rig.root.columns.isHidden)
     }
 
+    // ---- the iPhone's decoder
+
+    func testLocalModeKeepsWholeColumnsAndAppliesTheDecodersAnswers() throws {
+        let worker = ManualWorker()
+        let decoder = FakeDecoder(words: ["venda", "sem"])
+        let engine = LocalEngine(worker: worker) { decoder }
+        let rig = ControllerRig(width: 428, online: false, mode: .local, localEngine: engine)
+        XCTAssertEqual(rig.pc.connections.count, 0, "Só no iPhone: the PC is never dialled")
+        XCTAssertTrue(rig.session.isLocal)
+        XCTAssertFalse(rig.session.typesLiterally)
+        for key in rig.root.columns.keys { XCTAssertEqual(key.caps.count, 1, "local: \(key.letters.joined()) is whole") }
+        // f, d, h, c, q: anywhere in RFV, EDC, YHN, EDC, QAZ
+        for (column, row) in [(3, 1), (2, 1), (5, 1), (2, 2), (0, 0)] { rig.tap(column: column, row: row) }
+        XCTAssertEqual(rig.host.text, "fdhcq", "the letters touched, at once")
+        XCTAssertEqual(worker.waiting, 2, "the load and one decode; the other keys wait for its answer")
+        worker.runAll()
+        XCTAssertEqual(decoder.calls.map(\.keys), ["t", "teyea"])
+        XCTAssertEqual(rig.host.text, "venda", "the decoder's answer replaces the run")
+        rig.tap(rig.bottomKey(.space))
+        for (column, row) in [(1, 0), (2, 1), (6, 2)] { rig.tap(column: column, row: row) }
+        rig.tap(rig.bottomKey(.enter))
+        XCTAssertEqual(rig.host.text, "venda wdm", "return waits for the run's answer")
+        try saveShot(rig.snapshot(), "428-light-local")
+        worker.runAll()
+        XCTAssertEqual(rig.host.text, "venda sem\n", "the run decoded, then return")
+        XCTAssertTrue(rig.session.localSettled)
+
+        XCTAssertTrue(rig.host.select("venda"))
+        rig.selectionChanged()
+        XCTAssertTrue(rig.root.stripShown, "alternatives in local mode too")
+        XCTAssertFalse(rig.root.strip.retypeChip.isHidden)
+    }
+
+    func testRealDecoderTypesAPhraseAndIsMeasured() throws {
+        guard let url = Bundle(for: KeyboardControllerTests.self).url(forResource: "naimer", withExtension: "bin") else {
+            throw XCTSkip("no tiny/naimer.bin in this build: the public workflow carries no weights")
+        }
+        let before = footprintMB()
+        var timed: TimedDecoder?
+        let engine = LocalEngine(worker: QueueWorker()) {
+            let decoder = TimedDecoder(try TinyDecoder(modelURL: url))
+            timed = decoder
+            return decoder
+        }
+        let rig = ControllerRig(width: 390, online: false, mode: .local, localEngine: engine)
+        XCTAssertEqual(engine.state, .idle, "the keyboard showing does not load the weights")
+        XCTAssertNil(timed, "nothing loaded before a key")
+
+        // a public sentence, typed as a person would: Shift for the capital, a column anywhere for each letter. The
+        // first key loads the weights too: its time is the load's.
+        let sentence = "Amanhã a gente se vê na escola"
+        var keyMs: [Double] = []
+        var loadMs = 0.0
+        var loaded = before
+        var touched = ""
+        var first = true
+        for character in sentence {
+            let start = Date()
+            if character == " " {
+                rig.tap(rig.bottomKey(.space))
+                touched += " "
+            } else {
+                if character.isUppercase { rig.tap(rig.bottomKey(.shiftLeft)) }
+                let column = try XCTUnwrap(NaimerColumns.column(for: Character(character.lowercased())))
+                rig.tap(column: column, row: 0)
+                let letter = NaimerColumns.columnLetters[column][0]
+                touched += character.isUppercase ? letter.uppercased() : letter
+            }
+            XCTAssertTrue(spin(timeout: first ? 30 : 5) { rig.session.localSettled }, "decoded after \(character)")
+            if first {
+                first = false
+                XCTAssertEqual(engine.state, .ready, "TinyDecoder(modelURL:) reads tiny/naimer.bin")
+                loadMs = Date().timeIntervalSince(start) * 1000
+                loaded = footprintMB()
+            } else {
+                keyMs.append(Date().timeIntervalSince(start) * 1000)
+            }
+        }
+        let after = footprintMB()
+        let typed = Array(rig.host.text)
+        XCTAssertEqual(typed.count, sentence.count, "one character per key")
+        XCTAssertNotEqual(rig.host.text, touched, "read by the decoder, not the touches echoed")
+        for (got, want) in zip(typed, sentence) {
+            // the same compact key: the column typed, with the case Shift gave it (a space stays a space)
+            XCTAssertEqual(LocalRun.key(for: got) ?? got, LocalRun.key(for: want) ?? want, "\(got) reads the key typed for \(want)")
+        }
+
+        let sorted = keyMs.sorted()
+        let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+        let decodes = timed?.milliseconds ?? []
+        let metrics: [String: Any] = [
+            "loadMs": loadMs, "keys": keyMs.count, "keyMeanMs": keyMs.reduce(0, +) / Double(keyMs.count),
+            "keyP95Ms": p95, "keyMaxMs": sorted.last ?? 0, "decodes": decodes.count,
+            "decodeMeanMs": decodes.isEmpty ? 0 : decodes.reduce(0, +) / Double(decodes.count),
+            "footprintBeforeMB": before, "footprintLoadedMB": loaded, "footprintAfterMB": after,
+            "modelMB": Double((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0) / 1_048_576,
+            "exact": rig.host.text == sentence,
+        ]
+        let json = try JSONSerialization.data(withJSONObject: metrics, options: [.prettyPrinted, .sortedKeys])
+        try json.write(to: shotsDirectory().appendingPathComponent("local-metrics.json"))
+        let attachment = XCTAttachment(data: json, uniformTypeIdentifier: "public.json")
+        attachment.name = "local-metrics"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("local decoder: \(String(decoding: json, as: UTF8.self))")
+        try saveShot(rig.snapshot(), "390-light-local-real")
+        // the Simulator runs on the Mac's CPU; these bounds catch a decoder that would not fit an iPhone at all
+        XCTAssertLessThan(p95, 250, "p95 per key")
+        XCTAssertLessThan(after - before, 60, "memory the decoder adds (an extension has ~60–70 MB in all)")
+    }
+
     // ---- screenshots
 
-    func testScreenshots() throws {
+    private func shotsDirectory() throws -> URL {
         let directory = ProcessInfo.processInfo.environment["NAIMER_SHOTS"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("naimer-shots")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func saveShot(_ image: UIImage, _ name: String) throws {
+        let data = try XCTUnwrap(image.pngData(), name)
+        try data.write(to: shotsDirectory().appendingPathComponent("keyboard-\(name).png"))
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "keyboard-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testScreenshots() throws {
+        let directory = try shotsDirectory()
         let cases: [(name: String, width: CGFloat, style: UIUserInterfaceStyle, setup: (ControllerRig) -> Void)] = [
             ("428-light-online", 428, .light, { _ in }),
             ("428-dark-online", 428, .dark, { _ in }),

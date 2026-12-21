@@ -1286,6 +1286,99 @@ do {
     check(!rig.toasts.contains { $0.contains("não carregou") }, "and nothing is said about it")
 }
 
+// keys that reach the decoder together (the PC's unanswered keys, the keys behind a return once its run is read) are
+// asked for once, as one run: never a decode of the first key alone that the next answer throws away; typing key by
+// key decodes as before, and no key is lost or moved
+do {
+    // typing: one decode in flight, the keys typed meanwhile in the next; key by key, one decode per key
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq wdm")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["t", "teyea sen"], "a burst while loading: the first key, then the rest")
+    for character in " fdhcq" {
+        rig.typeLetters(String(character))
+        worker.runAll()
+    }
+    checkEqual(decoder.calls.count, 8, "key by key: one decode each")
+    checkEqual(rig.host.text, "venda sem venda", "decoded")
+}
+
+do {
+    // the PC silent: its unanswered keys are one run for the iPhone, the weights loaded first
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(local: engine)
+    rig.typeLetters("fdhcq wdm")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "fdhcq wdm", "the PC's unanswered keys, as touched")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["teyea sen"], "PC timeout: one decode for every key it left")
+    checkEqual(rig.host.text, "venda sem", "decoded")
+    check(rig.session.localSettled, "settled")
+}
+
+do {
+    // the PC silent over a return: the run before it, then return, then the run after it, each read once
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(local: engine)
+    rig.typeLetters("fdhcq")
+    rig.tap(.enter)
+    rig.typeLetters("wdm")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "fdhcq", "return waits for the run before it")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["teyea", "sen"], "PC timeout over a return: each run read once")
+    checkEqual(rig.host.text, "venda\nsem", "in order")
+    check(rig.session.localSettled, "settled")
+}
+
+do {
+    // keys behind a waiting return: read once that run is, as one run
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("wdm")
+    rig.tap(.enter)
+    rig.typeLetters("fdhcq wdm")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["s", "sen", "teyea sen"], "backlog after return: one decode for the keys behind it")
+    checkEqual(rig.host.text, "sem\nvenda sem", "in order")
+}
+
+do {
+    // ABC while two returns wait: the runs read once each, then return, then the normal keyboard's keys
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq")
+    rig.tap(.enter)
+    rig.typeLetters("wdm")
+    rig.tap(.enter)
+    rig.session.enterExact()
+    rig.typeExact("ok")
+    checkEqual(rig.session.exactWaiting, 2, "the normal keyboard's keys wait")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["t", "teyea", "sen"], "ABC pending: the run behind the first return read once")
+    checkEqual(rig.host.text, "venda\nsem\nok", "in order")
+    checkEqual(rig.session.exactWaiting, 0, "none left waiting")
+}
+
+do {
+    // the PC heard again while a return waits on the iPhone: return and the keys behind it go as touched, the PC
+    // reads the field from there, and nothing the decoder says later reaches it
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(local: engine)
+    rig.typeLetters("fdhcq")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    rig.tap(.enter)
+    rig.typeLetters("wdm")
+    rig.pc.answer(rig.pc.keys[0], way: "pass")
+    check(!rig.session.isLocal, "reconnected: the PC reads the columns")
+    checkEqual(rig.host.text, "fdhcq\nwdm", "the keys behind return typed as touched, in order")
+    checkEqual(rig.sent("above").last?["before"] as? String, "fdhcq\nwdm", "the PC starts from there")
+    worker.runAll()
+    checkEqual(decoder.calls.map(\.keys), ["teyea"], "reconnection: only the decode asked before it")
+    checkEqual(rig.host.text, "fdhcq\nwdm", "its answer is dropped")
+}
+
 // ---- the real decoder (tiny/*.swift) with weights, when this PC has them (tiny/naimer.bin or NAIMER_TINY_MODEL, never
 // in git): a person typing with no PC, a correction by hand, the PC and the decoder timing out, latency and memory
 
@@ -1514,6 +1607,53 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         checkEqual(rig.host.text, "não sei", "tiny: the keys the PC left read in PT-BR on the iPhone")
         rig.pc.answer(rig.pc.keys[0], way: "edit", text: "XX")
         checkEqual(rig.host.text, "não sei", "tiny: the PC's late answer changes nothing")
+    }
+
+    // keys reaching the decoder together, with the real weights: the decodes asked and their time on the worker
+    final class TimedDecoder: SentenceDecoder {
+        let inner: SentenceDecoder
+        private(set) var calls: [(keys: Int, ms: Double)] = []
+        init(_ inner: SentenceDecoder) { self.inner = inner }
+        func decode(_ keys: String, context: String, personal: [String]) -> String {
+            let t0 = Date()
+            let out = inner.decode(keys, context: context, personal: personal)
+            calls.append((keys.count, Date().timeIntervalSince(t0) * 1000))
+            return out
+        }
+    }
+    do {
+        let shared = TimedDecoder(try TinyDecoder(modelURL: modelURL))
+        func burst(_ name: String, online: Bool, wanted: Int, _ steps: (Rig, inout Hand) -> Void) {
+            let worker = ManualWorker()
+            let rig = Rig(online: online, fullAccess: online, local: LocalEngine(worker: worker) { shared }, mode: .auto)
+            var hand = Hand(seed: 0xB0857)
+            let before = shared.calls.count
+            steps(rig, &hand)
+            worker.runAll()
+            check(rig.session.localSettled, "tiny \(name): settled")
+            let calls = shared.calls[before...]
+            print("tiny \(name): " + String(format: "%d decodes (keys %@), %.1f ms on the worker", calls.count,
+                                            calls.map { String($0.keys) }.joined(separator: "+"),
+                                            calls.map(\.ms).reduce(0, +)))
+            checkEqual(calls.count, wanted, "tiny \(name): decodes")
+        }
+        burst("PC timeout", online: true, wanted: 1) { rig, hand in
+            rig.touch("voce viu o jogo ontem", hand: &hand)
+            rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+        }
+        burst("PC timeout over return", online: true, wanted: 2) { rig, hand in
+            rig.touch("obrigado", hand: &hand)
+            rig.tap(.enter)
+            rig.touch("ate amanha", hand: &hand)
+            rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+        }
+        burst("backlog after return", online: false, wanted: 3) { rig, hand in
+            rig.touch("oi", hand: &hand)
+            rig.tap(.enter)
+            rig.touch("tudo bem com voce", hand: &hand)
+        }
+    } catch {
+        check(false, "tiny: the weights at \(modelPath) do not load: \(error)")
     }
 
     // a decoder too slow for return: after the wait, return goes with the letters as touched, and the line after it is

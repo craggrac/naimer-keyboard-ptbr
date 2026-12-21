@@ -354,8 +354,8 @@ final class KeyboardSession {
             announced = true
             tell("PC conectado", 1.4)
         }
-        // a return still waiting for the iPhone's decoder is typed before the PC takes over
-        drainLocalBacklog(force: true)
+        // a return still waiting for the iPhone's decoder is typed before the PC takes over (nothing more to decode)
+        drainLocalBacklog(force: true, request: false)
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -499,7 +499,9 @@ final class KeyboardSession {
             epoch += 1
             acceptPosts = false
             self.resync()
-            toDecoder.forEach { localInput($0) }
+            // one decode for them all, not one for the first key alone
+            toDecoder.forEach { localInput($0, request: false) }
+            requestDecode()
             runAfterPending()
         }
     }
@@ -669,7 +671,7 @@ final class KeyboardSession {
         guard exact == .waiting else { return }
         if force {
             if !pending.isEmpty { flushPendingLocally(resync: false) }
-            drainLocalBacklog(force: true)
+            drainLocalBacklog(force: true, request: false)
         } else {
             guard pending.isEmpty, localBacklog.isEmpty, localRun.epoch != epoch || localRun.settled else { return }
         }
@@ -982,8 +984,9 @@ final class KeyboardSession {
     /// Characters of the field before the run that the decoder reads as context (the proxy gives a few hundred).
     static let contextLimit = 128
 
-    /// One key for the iPhone's decoder, in order: behind a return still waiting, it waits too.
-    private func localInput(_ input: LocalInput, force: Bool = false) {
+    /// One key for the iPhone's decoder, in order: behind a return still waiting, it waits too. Without `request`, the
+    /// caller asks for the decode once its keys are all in.
+    private func localInput(_ input: LocalInput, force: Bool = false, request: Bool = true) {
         if !localBacklog.isEmpty, !force {
             localBacklog.append(input)
             return
@@ -999,12 +1002,12 @@ final class KeyboardSession {
         case let .key(key, shown, pinned):
             performLocal(.text(String(shown)))
             localRun.append(key, shown: shown, pinned: pinned)
-            requestDecode()
+            if request { requestDecode() }
         case .delete:
             performLocal(.delete)
             if !localRun.keys.isEmpty {
                 localRun.removeLast()
-                requestDecode()
+                if request { requestDecode() }
             }
         case .enter:
             if force || localRun.settled {
@@ -1028,14 +1031,16 @@ final class KeyboardSession {
         localRun = LocalRun(epoch: epoch, serial: runSerial)
     }
 
-    /// Types the keys behind a waiting return once its run is decoded (or, forced, as it is now).
-    private func drainLocalBacklog(force: Bool) {
+    /// Types the keys behind a waiting return once its run is decoded (or, forced, as it is now), then asks for one
+    /// decode of them (`request`: not when the run ends right after, as the PC or the normal keyboard takes over).
+    private func drainLocalBacklog(force: Bool, request: Bool = true) {
         guard !localBacklog.isEmpty, force || localRun.epoch != epoch || localRun.settled else { return }
         localWait?.cancel()
         localWait = nil
         let items = localBacklog
         localBacklog.removeAll()
-        for (index, item) in items.enumerated() { localInput(item, force: index == 0) }
+        for (index, item) in items.enumerated() { localInput(item, force: index == 0, request: false) }
+        if request { requestDecode() }
     }
 
     /// Asks the decoder to read the run, unless it is reading one already: its answer asks again for the keys typed

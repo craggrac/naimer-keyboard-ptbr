@@ -1,8 +1,8 @@
 # Naimer Keyboard em português (Linux)
 
 Fork do [Naimer Keyboard](https://github.com/jackn11/naimer-keyboard) que escreve **português do Brasil** e roda no
-**Linux**. Você digita só com as dez teclas da fileira do meio, e um modelo de linguagem rodando no seu PC descobre as
-palavras, **com os acentos**: você nunca digita acento, ele põe sozinho.
+**Linux**. Você digita só com as dez teclas da fileira do meio, e um modelo pequeno rodando no processador do seu PC
+descobre as palavras, **com os acentos**: você nunca digita acento, ele põe sozinho.
 
 ```
 gl hl lhkgjs dhdgl dj dda jkhjgls
@@ -13,20 +13,26 @@ tô no ônibus chego em dez minutos
 ## O que mudou em relação ao original
 
 - **Português.** Cada tecla também vale pelas letras acentuadas da sua coluna (`a` vale por q a z á à â ã, `d` por e
-  d c é ê ç, e assim por diante). O modelo (Llama 3.2 1B, que já fala português) escolhe a palavra; listas de palavras
-  do português do Brasil (legendas e tweets) e o dicionário do LibreOffice dizem o que é palavra e o que é erro.
+  d c é ê ç, e assim por diante). O modelo pequeno (`tiny/`, 30 MB, o mesmo do iPhone) escolhe a palavra com as suas
+  próprias frases e um trigrama de legendas e tweets em português do Brasil.
+- **Sem o Llama.** O modelo de linguagem do original (Llama 3.2 1B, placa de vídeo) não é mais baixado nem carregado.
+  Quem já o tem instalado pode escolhê-lo com `naimer-keyboard motor llama`; é a única forma de escrever em inglês.
 - **Modo casual e modo formal.** O casual escreve como numa conversa (vc, pq, tá, né, kkkk); o formal escreve texto
   cuidado e trata abreviação de chat como erro. O padrão é o casual.
 - **Linux.** A lógica de digitação é a do próprio app de Mac (`app/Sources/Core`, compilada para Linux como
   `naimer-core`): o que cada tecla faz, quando a leitura aparece e muda, os dois Shifts, segurar uma tecla. Em volta
   dela, um serviço lê o teclado (evdev), escreve por um teclado virtual do Wayland (por isso sai acento em qualquer
-  layout) e roda o modelo na placa NVIDIA (CUDA) ou no processador.
+  layout) e roda o modelo pequeno no processador, sem placa de vídeo.
 - **Mais leve e rápido.** Traz as otimizações do fork do [sdraeger](https://github.com/sdraeger/naimer-keyboard)
   (atenção rápida, projeções juntas, menos memória de vídeo, sem espera ocupada no servidor).
 
 ## Precisão
 
-Medida com `tools/eval_decoder.py`, digitando tecla por tecla numa GTX 1660:
+O modelo pequeno, nos seus prompts digitados ([tiny/README.md](tiny/README.md)): 96,3% das palavras e 65% das linhas
+inteiras certas nas 60 linhas de teste com as suas frases, 91,5% / 40% sem elas; 12 ms por tecla em média num i5-10400F.
+O Llama acertou 97,3% / 73,3% nas mesmas linhas.
+
+O resto desta seção é do Llama (legado), medido com `tools/eval_decoder.py`, digitando tecla por tecla numa GTX 1660:
 
 | Conjunto | Modo | Palavras certas |
 |---|---|---|
@@ -70,28 +76,33 @@ rodada completa, não coube na memória de vídeo de 6 GB junto com a área de t
 
 ## Instalar
 
-Precisa de Linux com Wayland (testado no Hyprland), seu usuário no grupo `input`, `uv`, `curl`, `ssh-keygen`, systemd
-e uns 3 GB de disco. Placa NVIDIA é recomendada; sem ela roda no processador, mais devagar.
+Precisa de Linux com Wayland (testado no Hyprland), seu usuário no grupo `input`, `uv`, `curl`, systemd e o arquivo do
+modelo pequeno, `naimer.bin` (fora do git: `tiny/py/export.py` gera). Não precisa de placa de vídeo.
 
 ```
 git clone https://github.com/craggrac/naimer-keyboard-ptbr.git
 cd naimer-keyboard-ptbr
-linux/install.sh
+linux/install.sh --modelo CAMINHO/naimer.bin
 ```
 
-O instalador baixa o modelo e o resto do original (conferindo a assinatura do autor) e põe por cima o código e as
-listas deste fork.
+O instalador compila o núcleo de digitação e o leitor do modelo pequeno (baixa o Swift, uns 900 MB, se não houver) e
+não baixa o Llama. Sem modelo, as teclas saem como digitadas até `naimer-keyboard motor modelo ARQUIVO`. Uma instalação
+antiga com o Llama continua com ele guardado; como atualizar e voltar está em [linux/README.md](linux/README.md).
+`linux/install.sh --llama` ainda instala o Llama, como antes.
+
+Se o modelo não carregar, ou o leitor cair e não voltar, o teclado fica desligado e as teclas saem como digitadas:
+nenhuma tecla se perde, e nada é carregado no lugar dele.
 
 ## Usar
 
 - **Toque duas vezes no Alt da direita** para ligar ou desligar. Desligado, o teclado funciona normal.
 - **26 teclas:** toque **três vezes** no Alt da direita para digitar com cada letra na sua própria tecla, como num
-  teclado comum: ele só corrige os erros de digitação e põe os acentos ("nao" vira "não"). Mais três toques voltam às
-  dez teclas. A troca recarrega o modelo (uns 15 segundos); a escolha fica guardada.
+  teclado comum: ele só põe os acentos da mesma letra ("nao" vira "não"); erros de digitação ficam como você digitou.
+  Mais três toques voltam às dez teclas. A troca leva um segundo; a escolha fica guardada.
 - **Uma mão só por um tempo:** com as dez teclas, toque três vezes rápido num Shift para digitar só com aquela mão (cada
   tecla vale também pela do lado espelhado do teclado) até apertar uma tecla da outra metade. Com a mão esquerda, o Tab
-  é o Enter, a tecla à esquerda do 1 é o Tab, e dois toques no Alt da esquerda desligam o teclado. Por enquanto essa
-  leitura não põe acentos.
+  é o Enter, a tecla à esquerda do 1 é o Tab, e dois toques no Alt da esquerda desligam o teclado. Essa leitura não põe
+  acentos, e acerta menos que as dez teclas: o modelo pequeno lê cada tecla de uma mão só pelas listas de palavras.
 - **Uma mão sozinha, sem os toques:** como no app do Mac (1.0.16), o teclado também percebe sozinho quando as teclas
   vêm só de uma metade e passa a ler aquela mão, como acima. Só com as dez teclas, e nunca nas teclas do iPhone. Para
   desligar, ponha `"autoHand": false` no `apps.json` da pasta `support`; vale a partir da próxima vez que ligar o
@@ -141,8 +152,9 @@ Apps feitos com Chromium ou Electron (navegadores, T3 Code, Claude) só mostram 
 ```
 naimer-keyboard on | off
 naimer-keyboard modo casual | formal
-naimer-keyboard lingua pt | en
+naimer-keyboard lingua pt | en          (en só com o Llama instalado e escolhido)
 naimer-keyboard teclas 10 | 26 | esquerda | direita
+naimer-keyboard motor [pequeno | llama | modelo ARQUIVO | testar]
 naimer-keyboard config
 naimer-keyboard importar
 naimer-keyboard status | logs | restart | uninstall
@@ -154,7 +166,8 @@ naimer-keyboard status | logs | restart | uninstall
   CC BY-SA 4.0) e os tweets do [ToLD-Br](https://github.com/JAugusto97/ToLD-Br) (CC BY-SA 4.0); refeitas com
   `tools/ptbr/build_data.py` e `tools/ptbr/tweets.py`.
 - Dicionário: VERO, o corretor do LibreOffice (LGPL 3 / MPL 2).
-- Modelo: Llama 3.2 1B (Llama 3.2 Community License), o mesmo do original.
+- Modelo pequeno: rede própria (`research/tiny`), com o trigrama de legendas do OpenSubtitles (CC BY-SA) e tweets.
+- Llama 3.2 1B (Llama 3.2 Community License), o do original, só para quem ainda o tem instalado.
 
 O código continua sob a [PolyForm Noncommercial 1.0.0](LICENSE): uso, mudança e distribuição só para fins não
 comerciais. Required Notice: Copyright Jack Naimer.

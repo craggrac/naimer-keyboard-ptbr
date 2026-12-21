@@ -273,6 +273,7 @@ class Keyboard:
         os.makedirs(SUPPORT, mode=0o700, exist_ok=True)
         self.core = Lines([CORE], env=env, cwd=RT)
         self.ready = False
+        self.literal = False     # no decoder reads: every key goes through as typed
         self.vk_dirty = False
         try:
             self.vk = vkbd.VirtualKeyboard(set(KEY_OF))
@@ -434,10 +435,18 @@ class Keyboard:
                 self.change(d, t)
         elif 'ready' in m:
             self.ready = bool(m['ready'])
-            if not self.ready:
-                raise SystemExit('the decoder did not load (see ~/.local/state/naimer-keyboard/core.log)')
-            log('model loaded')
+            self.literal = not self.ready
             self.tell_phone()
+            if not self.ready:
+                # no decoder can read (none installed for this language or layout, or it did not load, or kept failing):
+                # the keyboard stays off and every key goes through as typed until the service starts again
+                self.want_on = False
+                if self.on:
+                    self.switch(False)
+                log('no decoder reads the keys (see ~/.local/state/naimer-keyboard/core.log): every key goes through as typed')
+                self.notify('Naimer Keyboard: sem modelo, as teclas saem como digitadas')
+                return
+            log('model loaded')
             if self.want_on:
                 self.want_on = False
                 self.switch(True)
@@ -589,6 +598,9 @@ class Keyboard:
     # ---- switching
     def switch(self, on):
         if on == self.on:
+            return
+        if on and self.literal:
+            self.notify('Naimer Keyboard: sem modelo, as teclas saem como digitadas')
             return
         if on and not self.ready:
             self.want_on = True

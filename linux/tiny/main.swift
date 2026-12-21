@@ -1,6 +1,9 @@
-// naimer-tiny: the decoder process naimer-core starts in place of homerow.server when the tiny model is chosen
-// (naimer-keyboard motor pequeno), for Portuguese with the ten keys and both hands. It speaks the same JSON lines
-// (decoder/homerow/server.py) and reads with TinyDecoder (tiny/*.swift, the model shared with the iPhone), on the CPU.
+// naimer-tiny: the decoder process naimer-core starts in place of homerow.server (the language model, kept only for those
+// who choose it: naimer-keyboard motor llama), for Portuguese on QWERTY. It speaks the same JSON lines
+// (decoder/homerow/server.py) and reads with TinyDecoder (tiny/*.swift, the model shared with the iPhone), on the CPU:
+// the ten keys as the model reads them; all 26 keys (HOMEROW_HAND=all: each its letter, or its accented forms) and one
+// hand (HOMEROW_HAND=left|right, or one hand typing alone for a while within the ten: the requests' "hands") with what
+// each key may read in naimer-core's own maps (linux/core/KeyMaps.swift, linux/tiny/Allowed.swift).
 //
 //   naimer-tiny [--model FILE] [--words FILE] [--check] [--keep-stderr]
 //
@@ -42,8 +45,9 @@ func nkMain() -> Never {
         let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return t.isEmpty ? nil : t
     }
-    // the model reads Portuguese from the ten columns of QWERTY with both hands; anything else stays with homerow.server
-    if let h = env["HOMEROW_HAND"], !h.trimmingCharacters(in: .whitespaces).isEmpty { notReady("HandNotTaken") }
+    // the model reads Portuguese from the columns of QWERTY: English and Norman it does not (naimer-core then types every
+    // key as it is, unless the language model is chosen)
+    let hand = Hand(setting: env["HOMEROW_HAND"])
     if (env["HOMEROW_LANG"].flatMap { $0.isEmpty ? nil : $0.lowercased() } ?? setting("lang") ?? "pt") != "pt" {
         notReady("LanguageNotTaken")
     }
@@ -77,8 +81,10 @@ func nkMain() -> Never {
         lexicon?.load(URL(fileURLWithPath: wordsPath))
     }
     let personal = NKPersonal(support: support, records: env["HOMEROW_RECORD"] != "0")
-    let bridge = NKBridge(decode: { decoder.decode($0, context: $1, personal: $2) }, personal: personal, lexicon: lexicon)
-    var hello = NKBridge.hello
+    let bridge = NKBridge(decode: { decoder.decode($0, context: $1, personal: $2) },
+                          decodeAllowed: { decoder.decode(allowed: $0, context: $1, personal: $2) },
+                          personal: personal, lexicon: lexicon, hand: hand)
+    var hello = bridge.helloLine
     hello["load_ms"] = loadMs()
     NKServe.say(hello, to: proto)
     if !keepStderr {

@@ -26,17 +26,12 @@ final class LinuxEngine {
     private var holdTimer: DispatchWorkItem?
     private var timer: DispatchSourceTimer?
     private(set) var isOn = false
-    // the decoder: Python's homerow.server (the language model), or naimer-tiny when the tiny model is chosen; the tiny
-    // one reads only the ten keys with both hands, and gives way to Python's for good if it cannot load
-    private let llama: ServerDecoder.Config
-    private let tiny: ServerDecoder.Config?
-    private var tinyFailed = false
-    private var config: ServerDecoder.Config {
-        if let tiny, !tinyFailed, Keys.map.hand == nil { return tiny }
-        return llama
-    }
+    // the decoder (main.swift chooses it): naimer-tiny, or Python's homerow.server (the language model) where chosen; nil
+    // when none can read, and then, as when it fails to load or keeps failing, every key goes through as typed (the
+    // typist passes the keys while its decoder is down). Nothing takes its place.
+    private let config: ServerDecoder.Config?
     // one hand typing alone (three quick taps of its Shift key, or recognised by itself), as in the Mac app; neither
-    // with a decoder that takes no hands (the tiny one)
+    // with a decoder that takes no hands
     private var alone = HandAlone()
     private var recognised: Hand?
     private var handCountsKept: HandOdds.Counts?
@@ -79,10 +74,9 @@ final class LinuxEngine {
     static let idleEnd: TimeInterval = 20
     static let selectReachLong = 400
 
-    init(config: ServerDecoder.Config, tiny: ServerDecoder.Config? = nil) {
-        llama = config
-        self.tiny = tiny
-        decoder = ServerDecoder(config: tiny != nil && Keys.map.hand == nil ? tiny! : config)
+    init(config: ServerDecoder.Config?) {
+        self.config = config
+        decoder = ServerDecoder(config: config ?? .init(python: "", repo: "", decoder: "none"))
         var s = TypistSettings()
         // the Mac app's own defaults (AppDelegate, Engine), less reading the field's words: Linux has no field to read for
         // it. The whole line stays open: earlier words may still change, up to 50 back
@@ -106,7 +100,7 @@ final class LinuxEngine {
             self.aboveSent = false
             self.onReady(true)
         }
-        decoder.onNotReady = { [weak self] in self?.decoderNotReady() }
+        decoder.onNotReady = { [weak self] in self?.onReady(false) }
         typist.onCount = { [weak self] name in self?.count("\(name)") }
         typist.onCorrection = { [weak self] d, t in
             guard let self, self.isOn, !self.guarded else { return false }
@@ -126,19 +120,11 @@ final class LinuxEngine {
     }
 
     func load() {
-        Log.event("decoder-chosen", [("tiny", decoder.config == tiny ? 1 : 0), ("tiny_asked", tiny != nil ? 1 : 0)])
-        decoder.start()
-    }
-
-    // the tiny model did not load (or kept failing): Python's decoder from now on, until naimer-core starts again
-    private func decoderNotReady() {
-        guard let tiny, decoder.config == tiny, !tinyFailed else {
+        guard config != nil else {
             onReady(false)
             return
         }
-        tinyFailed = true
-        let (why, _) = decoder.ensure(config)
-        Log.event("decoder-tiny-gave-way", [("decoder", Double(why.rawValue))])
+        decoder.start()
     }
 
     func shutdown() {
@@ -200,9 +186,9 @@ final class LinuxEngine {
     func setKeys(all: Bool) {
         let was = isOn
         setOn(false)
-        Keys.map = KeyMap.chosen(hand: all ? Hand.all.rawValue : nil, layout: Keys.layoutName)
-        let (why, _) = decoder.ensure(config)
-        Log.event("keys-changed", [("keys", Double(Keys.map.homeKeys.count)), ("decoder", Double(why.rawValue)),
+        Keys.map = KeyMap.linux(hand: all ? Hand.all.rawValue : nil)
+        let why = config.map { decoder.ensure($0).0.rawValue } ?? -1
+        Log.event("keys-changed", [("keys", Double(Keys.map.homeKeys.count)), ("decoder", Double(why)),
                                    ("was_on", was ? 1 : 0)])
         setOn(true)
     }

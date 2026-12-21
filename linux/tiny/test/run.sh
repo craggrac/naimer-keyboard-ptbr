@@ -20,8 +20,9 @@ OUT=$(mktemp -d "${TMPDIR:-/tmp}/naimer-tiny-tests.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 
 echo "== 1. bridge"
-"$SWIFTC" -O -swift-version 5 "$TINY"/Keys.swift "$TINY"/Bridge.swift "$TINY"/Personal.swift "$TINY"/Lexicon.swift \
-    "$TINY"/Serve.swift "$HERE"/main.swift -o "$OUT/bridge-tests"
+"$SWIFTC" -O -swift-version 5 "$ROOT"/app/Sources/Core/Keys.swift "$ROOT"/linux/core/KeyMaps.swift "$TINY"/Columns.swift \
+    "$TINY"/Bridge.swift "$TINY"/Personal.swift "$TINY"/Lexicon.swift "$TINY"/Serve.swift "$HERE"/main.swift \
+    -o "$OUT/bridge-tests"
 "$OUT/bridge-tests"
 
 echo "== 2. naimer-tiny over its JSON lines"

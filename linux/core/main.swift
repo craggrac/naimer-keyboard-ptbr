@@ -17,9 +17,13 @@
 //   {"t":"above","text":S,"before":S,"after":S}  the text above the field and around the cursor
 //   {"t":"break","why":S}                    the line is over (a click)
 //   {"t":"ping","id":N}                      -> {"id":N}
-// To the host (stdout): {"post":[D,S]} a later change, typed as above; {"ready":B} the decoder loaded or failed;
-// {"off":true} the keyboard switched itself off.
+// To the host (stdout): {"post":[D,S]} a later change, typed as above; {"ready":B} the decoder loaded, or there is none
+// that can read (then every key goes through as it is typed); {"off":true} the keyboard switched itself off.
 // The keys are kept in the support folder's file "keys": 26, left or right (one hand for good), else the ten keys.
+// Who reads them: naimer-tiny (the tiny model, on the CPU) wherever it is installed; the language model (Llama, Python's
+// homerow.server) only when chosen ("llama" in the support folder's file "decoder", or NAIMER_DECODER=llama) and
+// installed, or on an install without the tiny model that did not choose it. Nothing else is ever started, downloaded or
+// loaded in its place: a decoder that cannot read, or fails to load, leaves the keys as they are typed.
 // One hand is recognised by itself (the Mac app's autoHand) unless the support folder's apps.json has "autoHand": false,
 // read at each switch-on; its four counts (numbers only) are kept in the support folder's file "hand-odds".
 // T is seconds since boot (CLOCK_MONOTONIC), as the key events' own time.
@@ -38,38 +42,48 @@ let support = env["NAIMER_SUPPORT"] ?? home + "/.local/share/naimer-keyboard/sup
 let keysFile = support + "/keys"
 // "26": every letter its own key; "left" or "right": that hand alone for good; else the ten keys
 switch (try? String(contentsOfFile: keysFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) {
-case "26"?: Keys.map = KeyMap.chosen(hand: Hand.all.rawValue, layout: Keys.layoutName)
-case "left"?: Keys.map = KeyMap.chosen(hand: Hand.left.rawValue, layout: Keys.layoutName)
-case "right"?: Keys.map = KeyMap.chosen(hand: Hand.right.rawValue, layout: Keys.layoutName)
+case "26"?: Keys.map = KeyMap.linux(hand: Hand.all.rawValue)
+case "left"?: Keys.map = KeyMap.linux(hand: Hand.left.rawValue)
+case "right"?: Keys.map = KeyMap.linux(hand: Hand.right.rawValue)
 default: break
 }
-// the tiny model in place of the language model (naimer-keyboard motor pequeno: "tiny" in the support folder's file
-// "decoder", or NAIMER_DECODER=tiny), when its decoder and its model are there and it can read what is typed: Portuguese
-// on QWERTY. Its model: NAIMER_TINY_MODEL, else tiny/naimer.bin beside the support folder.
 func setting(_ name: String) -> String? {
     guard let v = try? String(contentsOfFile: support + "/" + name, encoding: .utf8) else { return nil }
     let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return t.isEmpty ? nil : t
 }
 func given(_ name: String) -> String? { env[name].flatMap { $0.isEmpty ? nil : $0.lowercased() } }
-var tiny: ServerDecoder.Config?
-if (given("NAIMER_DECODER") ?? setting("decoder")) == "tiny" {
-    let server = env["NAIMER_TINY_SERVER"] ?? rt + "/linux/naimer-tiny"
-    let model = env["NAIMER_TINY_MODEL"]
-        ?? URL(fileURLWithPath: support).deletingLastPathComponent().appendingPathComponent("tiny/naimer.bin").path
-    let fm = FileManager.default
-    let has = (server: fm.isExecutableFile(atPath: server), model: fm.isReadableFile(atPath: model),
+let fm = FileManager.default
+let chosen = given("NAIMER_DECODER") ?? setting("decoder")
+// the tiny model: naimer-tiny and its model (NAIMER_TINY_MODEL, else tiny/naimer.bin beside the support folder), for
+// Portuguese on QWERTY, with any keys
+let tinyServer = env["NAIMER_TINY_SERVER"] ?? rt + "/linux/naimer-tiny"
+let tinyModel = env["NAIMER_TINY_MODEL"]
+    ?? URL(fileURLWithPath: support).deletingLastPathComponent().appendingPathComponent("tiny/naimer.bin").path
+let tinyHas = (server: fm.isExecutableFile(atPath: tinyServer), model: fm.isReadableFile(atPath: tinyModel),
                pt: (given("HOMEROW_LANG") ?? setting("lang") ?? "pt") == "pt",
                qwerty: Keys.layoutName == "qwerty" && (given("HOMEROW_LAYOUT") ?? setting("layout") ?? "qwerty") != "norman")
-    if has.server && has.model && has.pt && has.qwerty {
-        setenv("NAIMER_TINY_MODEL", model, 1)
-        tiny = .init(python: server, repo: rt, decoder: "tiny")
-    } else {
-        Log.event("decoder-tiny-missing", [("server", has.server ? 1 : 0), ("model", has.model ? 1 : 0), ("pt", has.pt ? 1 : 0),
-                                           ("qwerty", has.qwerty ? 1 : 0)])
-    }
+let tinyInstalled = tinyHas.server && tinyHas.model
+// the language model, as the full install (linux/install.sh --llama) left it: Python, homerow.server and the model
+var isFolder: ObjCBool = false
+let llamaInstalled = fm.isExecutableFile(atPath: python) && fm.fileExists(atPath: rt + "/homerow/server.py")
+    && fm.fileExists(atPath: rt + "/models/sent", isDirectory: &isFolder) && isFolder.boolValue
+let reads: ServerDecoder.Config?
+if chosen == "llama" && llamaInstalled {
+    reads = .init(python: python, repo: rt, decoder: "sent")
+} else if tinyInstalled && tinyHas.pt && tinyHas.qwerty {
+    setenv("NAIMER_TINY_MODEL", tinyModel, 1)
+    reads = .init(python: tinyServer, repo: rt, decoder: "tiny")
+} else if chosen == nil && !tinyInstalled && llamaInstalled {
+    reads = .init(python: python, repo: rt, decoder: "sent")
+} else {
+    reads = nil
 }
-let engine = LinuxEngine(config: .init(python: python, repo: rt, decoder: "sent"), tiny: tiny)
+Log.event("decoder-chosen", [("tiny", reads?.decoder == "tiny" ? 1 : 0), ("llama", reads?.decoder == "sent" ? 1 : 0),
+                             ("llama_asked", chosen == "llama" ? 1 : 0), ("tiny_server", tinyHas.server ? 1 : 0),
+                             ("tiny_model", tinyHas.model ? 1 : 0), ("llama_installed", llamaInstalled ? 1 : 0),
+                             ("pt", tinyHas.pt ? 1 : 0), ("qwerty", tinyHas.qwerty ? 1 : 0)])
+let engine = LinuxEngine(config: reads)
 
 func send(_ obj: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: d, encoding: .utf8) else { return }

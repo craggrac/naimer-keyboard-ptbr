@@ -108,6 +108,88 @@ do {
     eq(out, "/", "caps lock does not shift punctuation")
 }
 
+// ---- other keys than the ten: naimer-core's maps, read by what each position may read
+
+do {
+    let all = NKMap.forHand("all")
+    expect(!all.ten && NKMap.forHand(nil).ten && NKMap.forHand("both").ten, "26 keys are not the ten; no hand is")
+    // with all 26 keys the name of qwerty's n is p, of a is a, of o is l, of c is c, of e is d
+    eq(all.plain["p"] ?? [], ["n"], "26 keys: n reads only n")
+    eq(all.plain["a"] ?? [], Array("aáàâã"), "26 keys: a reads its accented forms (Portuguese)")
+    eq(all.plain["d"] ?? [], Array("eéê"), "26 keys: e")
+    eq(all.plain["c"] ?? [], Array("cç"), "26 keys: c reads ç")
+    eq(all.shifted["a"] ?? [], Array("AÁÀÂÃ"), "26 keys with Shift: the capitals")
+    let left = NKMap.forHand("left")
+    eq(left.plain["a"].map { Set($0) } ?? [], Set("a;':\""), "left hand: a, its mirror ; and the apostrophe")
+    eq(left.plain["d"] ?? [], Array("ei"), "left hand: e or its mirror i")
+    expect(left.plain["y"] == nil, "left hand: no key of the right half")
+    eq(NKMap.right.plain["y"] ?? [], Array("hg"), "right hand: h or its mirror g")
+
+    // a line with all 26 keys goes to the reading by allowed characters, never to the ten keys' reading
+    let s = Said()
+    var asked: [[Character]] = []
+    let reader = NKReader(decode: s.decode, decodeAllowed: { a, _, _ in
+        asked = a
+        return "não"
+    })
+    var r = NKRequest(typed: "pal", map: all)
+    var out = reader.read(NKLine(r), context: "", personal: [], personalVersion: 0)
+    eq(out, "não", "26 keys: the reading by allowed characters")
+    eq(asked, [["n"], Array("aáàâã"), Array("oóôõ")], "26 keys: each position its letter and accents")
+    eq(s.calls.count, 0, "26 keys: the ten keys' reading is not asked")
+    // a reading outside what a key reads falls back to the key's own letter
+    let wrong = NKReader(decode: s.decode, decodeAllowed: { _, _, _ in "mxz" })
+    eq(wrong.read(NKLine(r), context: "", personal: [], personalVersion: 0), "nao", "26 keys: no other letter")
+    // Shift: naimer-core's set for the key
+    r = NKRequest(typed: "pal", fixed: [0: "N"], map: all)
+    out = NKReader(decode: s.decode, decodeAllowed: { _, _, _ in "não" }).read(NKLine(r), context: "", personal: [],
+                                                                               personalVersion: 0)
+    eq(out, "Não", "26 keys: Shift kept")
+    // one letter without accents: nothing to choose, no reading asked
+    var n = 0
+    out = NKReader(decode: s.decode, decodeAllowed: { a, _, _ in n += 1; return String(a.map { $0[0] }) })
+        .read(NKLine(NKRequest(typed: "iii", map: all)), context: "", personal: [], personalVersion: 0)
+    eq(out, "kkk", "26 keys: letters without accents as typed")
+    eq(n, 0, "26 keys: nothing to choose, nothing asked")
+
+    // one hand alone for a while within the ten keys: its positions read with that hand's map, the rest as ten keys
+    let h = try? NKRequest(["typed": "casa gen", "hands": [[0, 4, "left"]], "exact_shift": true])
+    expect(h != nil, "hands parsed")
+    if let h {
+        let l = NKLine(h)
+        expect(l.allowedOnly, "a line with one hand in it is read by allowed characters")
+        eq(l.allowed[0], Array("c,<"), "left hand c: c or its mirror ,")
+        eq(l.allowed[5], NKKeys.plainReads["g"]!, "after the run: the ten keys' column")
+    }
+    let bad: [Any] = [[[0, 9, "left"]], [[0, 2, "left"], [1, 3, "right"]], [[0, 2, "all"]], [[2, 1, "left"]], "left"]
+    for b in bad {
+        expect((try? NKRequest(["typed": "casa", "hands": b])) == nil, "bad hands refused: \(b)")
+    }
+    expect((try? NKRequest(["typed": "pal", "hands": [[0, 1, "left"]]], map: all)) == nil, "no hands with 26 keys")
+
+    // other readings with all 26 keys: the same letters, other accents (qwerty's l is named o)
+    write("words-other.tsv", "lá\t900\t1\nlã\t25\t9\nai\t800\t2\naí\t300\t3\n")
+    let lex = NKLexicon()
+    lex.loadNow(tmp.appendingPathComponent("words-other.tsv"))
+    let b = NKBridge(decode: s.decode, decodeAllowed: { a, _, _ in String(a.map { $0[0] }) },
+                     personal: NKPersonal(support: nil, records: false), lexicon: lex, hand: .all)
+    let alts = b.handle(["op": "alternatives", "id": 1, "typed": "oa", "exact_shift": true, "start": 0, "end": 2,
+                         "n": 6])["alternatives"] as? [String] ?? []
+    eq(alts, ["la", "lá", "lã"], "26 keys: alternatives keep the letters typed")
+    let hello = b.helloLine
+    eq((hello["hand"] as? [String: String])?["hand"] ?? "", "all", "hello: the keys it reads")
+    expect(hello["hands"] == nil, "hello: no hands with 26 keys")
+    let tenHello = NKBridge(decode: s.decode, personal: NKPersonal(support: nil, records: false), lexicon: nil).helloLine
+    expect(tenHello["hand"] == nil && tenHello["hands"] as? Int == 1, "hello with the ten keys: hands taken")
+    // one hand for good: words of either key, in turn (qwerty's i typed with its mirror e, named d)
+    let lb = NKBridge(decode: s.decode, decodeAllowed: { a, _, _ in String(a.map { $0[0] }) },
+                      personal: NKPersonal(support: nil, records: false), lexicon: lex, hand: .left)
+    let la = lb.handle(["op": "alternatives", "id": 2, "typed": "ad", "exact_shift": true, "start": 0, "end": 2,
+                        "n": 6])["alternatives"] as? [String] ?? []
+    eq(la.first ?? "", "ae", "left hand: the reading first")
+    expect(la.contains("ai") && la.contains("aí") == false, "left hand: the mirror's word, no accent it has not: \(la)")
+}
+
 // ---- context
 
 do {

@@ -3,9 +3,10 @@
 autoHand, 1.0.16) and the left hand's keys (1.0.17: Tab goes as Return, the key left of 1 as Tab).
 
 It runs the built naimer-core (linux/core/build/naimer-core, or NAIMER_CORE) as naimer_linux.py does, with the real
-homerow.server of decoder/ behind it and a stand-in decoder module in place of the model: it answers each line with its
-keys' own letters and says, as STUB_HANDS asks, whether it takes one hand's keys (the bundled decoder does; a decoder
-without them, as the tiny ones, does not). Everything goes into a temporary folder; nothing of yours is read.
+homerow.server of decoder/ behind it (chosen as the legacy language model) and a stand-in decoder module in place of the
+model: it answers each line with its keys' own letters and says, as STUB_HANDS asks, whether it takes one hand's keys.
+With NAIMER_TINY and NAIMER_TINY_MODEL (linux/tiny/build.sh and its model), the same with the tiny model's decoder, which
+takes them too. Everything goes into a temporary folder; nothing of yours is read.
 
     linux/core/build.sh && linux/core/tests/autohand_test.py [-v]
 """
@@ -52,7 +53,7 @@ def left_keys(line):
 class Core:
     """naimer-core with a support folder of its own"""
 
-    def __init__(self, rt, tmp, hands=True, apps=None, keys=None, odds=None):
+    def __init__(self, rt, tmp, hands=True, apps=None, keys=None, odds=None, tiny=None):
         self.dir = tempfile.mkdtemp(dir=tmp)
         self.support = os.path.join(self.dir, 'support')
         self.state = os.path.join(self.dir, 'state')
@@ -69,7 +70,9 @@ class Core:
         self.stub_log = os.path.join(self.dir, 'hands.jsonl')
         env = {k: v for k, v in os.environ.items() if not k.startswith(('NAIMER_', 'HOMEROW_'))}
         env.update(NAIMER_RT=rt, NAIMER_PYTHON=sys.executable, NAIMER_SUPPORT=self.support, NAIMER_STATE=self.state,
-                   STUB_HANDS='1' if hands else '0', STUB_LOG=self.stub_log, HOMEROW_LANG='pt')
+                   STUB_HANDS='1' if hands else '0', STUB_LOG=self.stub_log, HOMEROW_LANG='pt', NAIMER_DECODER='llama')
+        if tiny:
+            env.update(NAIMER_DECODER='tiny', NAIMER_TINY_SERVER=tiny[0], NAIMER_TINY_MODEL=tiny[1])
         self.p = subprocess.Popen([CORE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1,
                                   start_new_session=True)
         self.id = 0
@@ -197,6 +200,8 @@ class AutoHand(unittest.TestCase):
         shutil.copy(os.path.join(src, 'lang', 'pt', 'settings.env'), os.path.join(rt, 'lang', 'pt'))
         with open(os.path.join(rt, 'homerow', 'decoders', 'sent.py'), 'w') as f:
             f.write(STUB)
+        # the language model as installed (linux/install.sh --llama): naimer-core starts it only where it is
+        os.makedirs(os.path.join(rt, 'models', 'sent'))
         cls.rt = rt
 
     @classmethod
@@ -334,6 +339,53 @@ class AutoHand(unittest.TestCase):
             after = json.load(f)
         self.assertEqual(len(after), 4)
         self.assertGreaterEqual(after[0], 2020)
+
+
+class AutoHandTiny(unittest.TestCase):
+    """the same with the tiny model's decoder (it takes one hand's keys): NAIMER_TINY and NAIMER_TINY_MODEL"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tiny = (os.environ.get('NAIMER_TINY', ''), os.environ.get('NAIMER_TINY_MODEL', ''))
+        if not (os.access(CORE, os.X_OK) and os.access(cls.tiny[0], os.X_OK) and os.path.isfile(cls.tiny[1])):
+            raise unittest.SkipTest('needs naimer-core, NAIMER_TINY (linux/tiny/build.sh) and NAIMER_TINY_MODEL')
+        cls.tmp = tempfile.mkdtemp(prefix='naimer-autohand-tiny-')
+        cls.rt = os.path.join(cls.tmp, 'rt')
+        os.makedirs(cls.rt)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def core(self, **kw):
+        c = Core(self.rt, self.tmp, tiny=self.tiny, **kw)
+        self.addCleanup(c.stop)
+        return c
+
+    def test_left_hand_recognised_by_itself(self):
+        c = self.core()
+        c.on()
+        c.type(left_keys(LINE))
+        self.assertTrue(c.logged('hand-recognised'), c.log())
+        self.assertEqual(c.key(TAB).get('as'), RETURN)
+        self.assertEqual(c.key(TILDE).get('as'), TAB)
+        c.key(core_sim.MAC['j'][0])
+        self.assertIsNone(c.key(TAB).get('as'))
+
+    def test_three_taps_set_the_left_hand(self):
+        c = self.core(apps={'autoHand': False})
+        c.on()
+        c.shift_taps()
+        self.assertEqual(c.key(TAB).get('as'), RETURN)
+        self.assertEqual(c.key(TILDE).get('as'), TAB)
+
+    def test_not_with_all_26_keys(self):
+        c = self.core(keys='26')
+        c.on()
+        c.type(left_keys(LINE))
+        self.assertIsNone(c.key(TAB).get('as'))
+        c.off()
+        self.assertFalse(c.logged('hand-recognised', wait=0.3), c.log())
 
 
 class SimLeftReturn(unittest.TestCase):

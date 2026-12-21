@@ -37,13 +37,13 @@ final class TinyDecoder {
 
     /// one reading of a piece from the lexicon side: n-gram tokens, text, the reading index of each character
     /// (255 for literals)
-    private struct LexCand {
+    struct LexCand {
         let toks: [Int32]
         let text: String
         let ridx: [UInt8]
     }
 
-    private struct Cand {
+    struct Cand {
         let toks: [Int32]
         let text: String
         let extra: Double
@@ -67,24 +67,25 @@ final class TinyDecoder {
         }
     }
 
-    private let keyLetters: [Character]
-    private let reads: [[Character]]
-    private let readIndex: [[Character: UInt8]]
+    // internal, not private: the Linux decoder process reads with what each key may read (linux/tiny/Allowed.swift)
+    let keyLetters: [Character]
+    let reads: [[Character]]
+    let readIndex: [[Character: UInt8]]
     /// punctuation readings of each (key, shift): (reading index, character, token alone, token glued)
-    private let punct: [[(r: UInt8, ch: Character, plain: Int32, glued: Int32)]]
-    private let keyOf: [Character: (Int, Bool)]
-    private let upper: [Character: Character]
+    let punct: [[(r: UInt8, ch: Character, plain: Int32, glued: Int32)]]
+    let keyOf: [Character: (Int, Bool)]
+    let upper: [Character: Character]
     private let literals: [Character: UInt8]
     private let other: UInt8
-    private let noWordAfter: Set<Character>
+    let noWordAfter: Set<Character>
 
     private var personalLines: [String] = []
     private var personalCounts = TinyPersonal.Counts()
     private var personal: TinyPersonal?
     /// readings of the pieces seen, by their keys; at most lexCacheLimit readings in all (~150 bytes each)
-    private var lexCache: [String: [LexCand]?] = [:]
-    private var lexCacheCount = 0
-    private let lexCacheLimit = 20000
+    var lexCache: [String: [LexCand]?] = [:]
+    var lexCacheCount = 0
+    let lexCacheLimit = 20000
     private var runCache: [RunKey: [Float]] = [:]
     private var last: (keys: String, context: String, out: String)?
 
@@ -168,7 +169,7 @@ final class TinyDecoder {
         return out
     }
 
-    private func setPersonal(_ lines: [String]) {
+    func setPersonal(_ lines: [String]) {
         guard lines != personalLines else { return }
         let t = ms()
         defer { stats.personal += ms() - t }
@@ -214,7 +215,7 @@ final class TinyDecoder {
     }
 
     @inline(__always)
-    private func inputId(_ p: Pos) -> UInt8 {
+    func inputId(_ p: Pos) -> UInt8 {
         switch p {
         case .space: return 1
         case .key(let k, let s): return UInt8(2 + 2 * k + (s ? 1 : 0))
@@ -223,7 +224,7 @@ final class TinyDecoder {
     }
 
     /// the last line of the context (after the last line break)
-    private func lastLine(_ context: String) -> String {
+    func lastLine(_ context: String) -> String {
         let sc = context.unicodeScalars
         if let i = sc.lastIndex(where: { $0 == "\n" || $0 == "\r" }) {
             return String(sc[sc.index(after: i)...])
@@ -233,7 +234,7 @@ final class TinyDecoder {
 
     /// the encoder's input: the context's tail (up to ctx_chars, from a word start) + a space if needed + the keys;
     /// c0 is where the keys start
-    private func encoderInput(_ kp: [Pos], _ line: String) -> (S: [Pos], c0: Int) {
+    func encoderInput(_ kp: [Pos], _ line: String) -> (S: [Pos], c0: Int) {
         let lc = Array(line)
         var st = 0
         if lc.count > params.ctxChars {
@@ -258,7 +259,6 @@ final class TinyDecoder {
         let kc = Array(keys)
         let kp = keyPositions(kc)
         if !kp.contains(where: { if case .key = $0 { return true }; return false }) { return keys }
-        let p = params
         let line = lastLine(context)
         let (S, c0) = encoderInput(kp, line)
         var t = ms()
@@ -273,22 +273,27 @@ final class TinyDecoder {
             o = j + 1
         }
         pieces.append((o, kp[o..<kp.count]))
+        t = ms()
+        let all = pieces.map { pieceCands(String(kc[$0.off..<($0.off + $0.pos.count)]), $0.pos, lp, $0.off) }
+        stats.cands += ms() - t
+        return best(all, line: line)
+    }
+
+    /// the likeliest reading of a line from its pieces' readings, with the trigram (public and personal) over them: the
+    /// pieces' texts joined by spaces
+    func best(_ all: [[Cand]], line: String) -> String {
+        let t = ms()
+        defer { stats.beam += ms() - t }
+        let p = params
         // history from the context's last two tokens
         let ht = TinyText.lmTokens(line).suffix(2).map(tokId)
         var A: [Int32] = [ht.count == 2 ? ht[0] : TinyLM.BOS]
         var B: [Int32] = [ht.last ?? TinyLM.BOS]
         var S0: [Double] = [0]
         var back: [[(parent: Int, cand: Int)]] = []
-        var all: [[Cand]] = []
         let lam = p.lam
         let P = personal
-        for (off, pos) in pieces {
-            let key = String(kc[off..<(off + pos.count)])
-            t = ms()
-            let cs = pieceCands(key, pos, lp, off)
-            let t1 = ms()
-            stats.cands += t1 - t
-            defer { stats.beam += ms() - t1 }
+        for cs in all {
             let H = A.count, C = cs.count
             var sc = [Double](repeating: 0, count: H * C)
             var na = [Int32](repeating: 0, count: H * C), nb = na
@@ -332,7 +337,6 @@ final class TinyDecoder {
             B = keep.map { nb[$0] }
             S0 = keep.map { sc[$0] }
             back.append(keep.map { ($0 / C, $0 % C) })
-            all.append(cs)
         }
         var best = 0
         var bestS = -Double.infinity
@@ -344,9 +348,9 @@ final class TinyDecoder {
             let s = S0[h] + log(max(pr, 1e-30))
             if s > bestS { bestS = s; best = h }
         }
-        var texts = [String](repeating: "", count: pieces.count)
+        var texts = [String](repeating: "", count: all.count)
         var h = best
-        for n in stride(from: pieces.count - 1, through: 0, by: -1) {
+        for n in stride(from: all.count - 1, through: 0, by: -1) {
             let (parent, cand) = back[n][h]
             texts[n] = all[n][cand].text
             h = parent
@@ -382,7 +386,7 @@ final class TinyDecoder {
     }
 
     /// log-probabilities of every reading of positions c0.. of S, 8 per position
-    private func netLogp(_ ids: [UInt8], isSpace: [Bool], c0: Int) -> [Float] {
+    func netLogp(_ ids: [UInt8], isSpace: [Bool], c0: Int) -> [Float] {
         var lp = [Float](repeating: -1e4, count: (ids.count - c0) * 8)
         for (a0, b, o0, o1) in runs(isSpace, c0) where o1 > o0 {
             let a = min(o0, max(a0, b - net.maxLen))
@@ -403,28 +407,28 @@ final class TinyDecoder {
     // MARK: - readings of a piece
 
     @inline(__always)
-    private func tokId(_ t: String) -> Int32 {
+    func tokId(_ t: String) -> Int32 {
         lm.id(t) ?? personal?.id(t) ?? TinyLM.UNK
     }
 
-    private func isWord(_ w: String) -> Bool {
+    func isWord(_ w: String) -> Bool {
         if let i = lm.id(w), lm.isLex(i) { return true }
         return personal?.words.contains(w) ?? false
     }
 
     @inline(__always)
-    private func logp1(_ i: Int32) -> Double {
+    func logp1(_ i: Int32) -> Double {
         let pu = lm.p1(i)
         if let P = personal { return log((1 - params.lam) * pu + params.lam * P.p1(i, pub: pu)) }
         return log(pu)
     }
 
-    private func wordText(_ i: Int32) -> String {
+    func wordText(_ i: Int32) -> String {
         Int(i) < lm.V ? lm.word(i) : personal!.newWords[Int(i) - lm.V]
     }
 
     /// lexicon words of a code: the personal ones first, then the public ones, per_word at most
-    private func lookup(_ h: UInt64) -> [Int32] {
+    func lookup(_ h: UInt64) -> [Int32] {
         let pub = lm.lexicon(hash: h)
         let n = params.perWord
         guard let mine = personal?.lexicon[h], !mine.isEmpty else { return pub.prefix(n).map { Int32($0) } }
@@ -503,7 +507,7 @@ final class TinyDecoder {
     }
 
     @inline(__always)
-    private func nnScore(_ ridx: [UInt8], _ lp: [Float], _ off: Int) -> Double {
+    func nnScore(_ ridx: [UInt8], _ lp: [Float], _ off: Int) -> Double {
         var s = 0.0
         for (j, r) in ridx.enumerated() where r != 255 {
             let v = lp[(off + j) * 8 + Int(r)]

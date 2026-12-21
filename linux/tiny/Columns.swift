@@ -68,3 +68,42 @@ enum NKKeys {
         return nil
     }
 }
+
+/// What each key of a request reads, by the name naimer-core gives it: the ten columns above, or one of naimer-core's
+/// own maps (linux/core/KeyMaps.swift: all 26 keys, or one hand's 15 keys, each also its mirror on the other half).
+struct NKMap {
+    let plain: [Character: [Character]]
+    let shifted: [Character: [Character]]
+    let caps: [Character: [Character]]
+    let keyOf: [Character: Character]
+    /// the ten keys, read by the model as they are
+    let ten: Bool
+
+    static let tenKeys = NKMap(plain: NKKeys.plainReads, shifted: NKKeys.shiftReads, caps: NKKeys.capsReads,
+                               keyOf: NKKeys.keyOf, ten: true)
+    // one hand typing alone for a while within the ten keys (the requests' "hands"), as naimer-core's HandAlone.map
+    static let left = NKMap(KeyMap.linux(hand: Hand.left.rawValue))
+    static let right = NKMap(KeyMap.linux(hand: Hand.right.rawValue))
+
+    init(plain: [Character: [Character]], shifted: [Character: [Character]], caps: [Character: [Character]],
+         keyOf: [Character: Character], ten: Bool) {
+        self.plain = plain
+        self.shifted = shifted
+        self.caps = caps
+        self.keyOf = keyOf
+        self.ten = ten
+    }
+
+    /// naimer-core's map: without Shift what it takes unshifted (one hand: its marks' shifted forms too), with Shift
+    /// and with Caps Lock its sets for them
+    init(_ m: KeyMap) {
+        self.init(plain: m.unshifted.mapValues(Array.init), shifted: m.shiftedColumns.mapValues(Array.init),
+                  caps: m.capsColumns.mapValues(Array.init), keyOf: m.keyOf, ten: false)
+    }
+
+    /// the keys for HOMEROW_HAND as naimer-core sets it (left, right, all; anything else: the ten keys)
+    static func forHand(_ setting: String?) -> NKMap {
+        guard let h = Hand(setting: setting) else { return tenKeys }
+        return NKMap(KeyMap.linux(hand: h.rawValue))
+    }
+}

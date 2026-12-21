@@ -62,6 +62,32 @@ final class TinyDecoder {
         return out
     }
 
+    /// with what each position may read (all 26 keys, one hand): each word the likeliest of the same words that fits,
+    /// else each position's first character
+    func decode(allowed: [[Character]], context: String, personal: [String]) -> String {
+        var score: [String: Int] = [:]
+        for (i, w) in Self.common.enumerated() { score[w, default: 0] += Self.common.count - i }
+        for l in personal { for w in l.split(separator: " ") { score[String(w).lowercased(), default: 0] += 100 } }
+        let ranked = score.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map { Array($0.key) }
+        var out: [Character] = []
+        var a = 0
+        for b in 0...allowed.count where b == allowed.count || allowed[b] == [" "] {
+            let piece = allowed[a..<b]
+            let fits = ranked.lazy.compactMap { w -> [Character]? in
+                guard w.count == piece.count else { return nil }
+                var y: [Character] = []
+                for (c, can) in zip(w, piece) {
+                    if can.contains(c) { y.append(c) } else if can.contains(Self.up(c)) { y.append(Self.up(c)) } else { return nil }
+                }
+                return y
+            }.first
+            out += fits ?? piece.map { $0[0] }
+            if b < allowed.count { out.append(" ") }
+            a = b + 1
+        }
+        return String(out)
+    }
+
     private func read(_ t: [Character], _ byCode: [String: (String, Int)]) -> String {
         func cased(_ w: String, _ keys: ArraySlice<Character>) -> String {
             String(zip(w, keys).map { c, k in k.isUppercase ? Self.up(c) : c })

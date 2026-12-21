@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 COLUMNS = {'a': 'qazáàâã', 's': 'wsx', 'e': 'edcéêç', 't': 'rfv', 'g': 'tgb', 'y': 'yhn', 'n': 'ujmúü', 'i': 'ik,í',
            'o': 'ol.óôõ', 'h': "p;/'"}
@@ -35,6 +36,31 @@ def check(ok, what):
     print(('ok   ' if ok else 'FAIL ') + what)
     if not ok:
         failures.append(what)
+
+
+GRID = ('qwertyuiop', "asdfghjkl;", 'zxcvbnm,./')
+NAMES = ('qwdfkjurl;', 'asetgynioh', 'zxcvbpm,./')
+
+
+def named(text, hand):
+    """what naimer-core sends for TEXT typed with all 26 keys (hand 'all') or one hand ('left', 'right': a key of the
+    other half typed with its mirror): each key by its name (decoder/homerow/hands.py)"""
+    out = []
+    for c in text.lower():
+        for r in range(3):
+            if c in GRID[r]:
+                j = GRID[r].index(c)
+                if hand != 'all' and (j < 5) != (hand == 'left'):
+                    j = 9 - j
+                out.append(NAMES[r][j])
+                break
+        else:
+            out.append(c)
+    return ''.join(out)
+
+
+def fold(s):
+    return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
 
 
 def keys(text):
@@ -137,7 +163,7 @@ def run(exe, model, double, tmp):
     t = Tiny(exe, dict(env, NAIMER_TINY_WORDS=words))
     h = t.hello
     check(h.get('ready') is True and h.get('decoder') == 'tiny', 'ready: %s' % h)
-    check('hand' not in h and 'hands' not in h, 'ten keys with both hands only: no hand in the ready line')
+    check('hand' not in h and h.get('hands') == 1, 'ten keys: no hand in the ready line, one hand within them taken')
     check(h.get('alternatives') is True and h.get('learn_file') is True and h.get('fixed') is True, 'what it takes')
     check(t.ask(op='ping').get('ok') is True, 'ping')
 
@@ -198,6 +224,16 @@ def run(exe, model, double, tmp):
         check(r['text'] == 'lá', 'no screen for mail: %r' % r['text'])
     t.ask(op='above', text='', before='', app='kitty')
 
+    # one hand alone for a while within the ten keys ("hands"): its keys read as that hand's, each also its mirror
+    typed = named('casa', 'left')
+    r = t.ask(op='decode', typed=typed + ' ' + keys('bem')[0], fixed={}, exact_shift=True, context_app='kitty',
+              hands=[[0, 4, 'left']])
+    check(r.get('text', '').startswith('casa ') and len(r['text']) == 8, 'a left hand run within the ten keys: %r' % r.get('text'))
+    r = t.ask(op='decode', typed=typed, fixed={}, exact_shift=True, hands=[[0, 9, 'left']])
+    check(r.get('error') == 'BadHands', 'a run past the keys: %s' % r)
+    r = t.ask(op='decode', typed=typed, fixed={}, exact_shift=True, hands=[[0, 2, 'left'], [1, 3, 'right']])
+    check(r.get('error') == 'BadHands', 'runs one over another: %s' % r)
+
     # learning: a finished line in kitty is kept in typed.jsonl and read from then on; not in mail; voice prompts never
     if double:
         r = t.decode('lá', context_app='kitty')
@@ -229,8 +265,41 @@ def run(exe, model, double, tmp):
         check(h.get('ready') is False and h.get('error') == error and code == 4, '%s: %s, exit %s' % (error, h, code))
 
     refuses(dict(env, NAIMER_TINY_MODEL=os.path.join(tmp, 'none.bin')), (), 'FileNotFoundError')
-    refuses(dict(env, HOMEROW_HAND='all'), (), 'HandNotTaken')
     refuses(dict(env, HOMEROW_LANG='en'), (), 'LanguageNotTaken')
+    refuses(dict(env, HOMEROW_LAYOUT='norman'), (), 'LayoutNotTaken')
+
+    # all 26 keys: each its own letter, or (in Portuguese) its accented forms; nothing else
+    t = Tiny(exe, dict(env, HOMEROW_HAND='all', NAIMER_TINY_WORDS=words))
+    h = t.hello
+    check(h.get('ready') is True and (h.get('hand') or {}).get('hand') == 'all'
+          and set(h['hand'].get('keys', '')) == set(''.join(NAMES)) and 'hands' not in h, '26 keys: ready says so: %s' % h)
+    want = 'não sei se você está em casa'
+    r = t.ask(op='decode', typed=named(want, 'all'), fixed={}, exact_shift=True, context_app='kitty')
+    got = r.get('text', '')
+    check(len(got) == len(want) and fold(got) == fold(want), '26 keys: the letters typed, accents at most: %r' % got)
+    check(got == want, '26 keys: accents put back: %r' % got)
+    typed = named('Nao kkk', 'all')
+    r = t.ask(op='decode', typed=typed, fixed={'0': 'N'}, exact_shift=True, context_app='kitty')
+    check(r.get('text') == 'Não kkk', '26 keys: Shift kept, a letter without accents as typed: %r' % r.get('text'))
+    time.sleep(0.3)
+    a = t.ask(op='alternatives', typed=named('la', 'all'), fixed={}, exact_shift=True, context_app='kitty', start=0, end=2,
+              n=6).get('alternatives') or []
+    check(set(a) <= {'la', 'lá', 'lã', 'lâ', 'là'} and 'lã' in a, '26 keys: other readings are the same letters: %s' % a)
+    t.close()
+
+    # one hand for good: each key its own character or its mirror's
+    for hand, home in (('left', 'qwdfkasetgzxcvb'), ('right', 'jurl;ynioh' + 'pm,./')):
+        t = Tiny(exe, dict(env, HOMEROW_HAND=hand, NAIMER_TINY_WORDS=words))
+        h = t.hello
+        check(h.get('ready') is True and (h.get('hand') or {}).get('hand') == hand
+              and set(h['hand'].get('keys', '')) == set(home), '%s hand: ready says so: %s' % (hand, h))
+        want = 'a casa dela fica perto da praia'
+        r = t.ask(op='decode', typed=named(want, hand), fixed={}, exact_shift=True, context_app='kitty')
+        got = r.get('text', '')
+        check(len(got) == len(want) and all(named(g, hand) == named(w, hand) for g, w in zip(got, want)),
+              '%s hand: every character one its key types: %r' % (hand, got))
+        check(got == want or double, '%s hand: %r' % (hand, got))
+        t.close()
     if double:
         bad = os.path.join(tmp, 'bad.bin')
         open(bad, 'w').write('damaged')

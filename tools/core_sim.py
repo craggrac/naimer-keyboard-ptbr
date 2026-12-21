@@ -8,12 +8,14 @@ ends up on it: the whole path from key to screen (the typist, its decoder, the c
                                    only that word changed
                       [--keys 26]  types every letter with its own key (the 26 keys, three taps of the right Alt key)
                       [--hand left|right]  three taps of that hand's Shift key first, then types with that hand alone
-                                   (a key of the other half typed with its mirror on this half; the left hand's Return is
-                                   Tab)
+                                   (a key of the other half typed with its mirror on this half, a shifted mark with its
+                                   key alone, as naimer-core reads one hand; the left hand's Return is Tab)
                       [--auto]     with --hand, no Shift taps: naimer-core recognises the hand by itself (autoHand), and
                                    each line ends with Return
-                      [--decoder tiny --tiny-server PATH --tiny-model FILE]  with the tiny model's decoder
-                                   (linux/tiny/build.sh) in place of the language model: on the CPU, no GPU lock
+                      [--tiny-server PATH --tiny-model FILE]  the tiny model's decoder (linux/tiny/build.sh) and its
+                                   model, on the CPU
+                      [--decoder llama]  the legacy language model of --rt (with its Python and model) instead, under
+                                   the GPU lock
                       [--expect ACC]  fails unless at least this share of the words came out right
 
 Each line is typed with its home-row keys (Shift for capitals, the key itself for what is not a letter), then Return.
@@ -49,6 +51,8 @@ for row, shifted, codes in (
 MAC[' '] = (49, False)
 RETURN, LSHIFT, RSHIFT, SHIFT_BIT = 36, 56, 60, 1
 HOME_KEY = {'a': 'a', 's': 's', 'e': 'd', 't': 'f', 'g': 'g', 'y': 'h', 'n': 'j', 'i': 'k', 'o': 'l', 'h': ';'}
+# with one hand a shifted mark is its key without Shift (Shift there gives the mirror's capital)
+MARKS = {':': ';', '?': '/', '"': "'", '<': ',', '>': '.'}
 GRID = ["qwertyuiop", "asdfghjkl;", "zxcvbnm,./"]
 TAB = 48
 
@@ -194,7 +198,7 @@ def main():
     ap.add_argument('--keys', type=int, choices=(10, 26), default=10)
     ap.add_argument('--hand', choices=('left', 'right'))
     ap.add_argument('--auto', action='store_true')
-    ap.add_argument('--decoder', choices=('llama', 'tiny'), default='llama')
+    ap.add_argument('--decoder', choices=('llama', 'tiny'), default='tiny')
     ap.add_argument('--tiny-server', default=os.path.join(ROOT, 'linux', 'tiny', 'build', 'naimer-tiny'))
     ap.add_argument('--tiny-model', default=os.path.expanduser('~/.local/share/naimer-keyboard/tiny/naimer.bin'))
     ap.add_argument('--expect', type=float)
@@ -234,7 +238,7 @@ def main():
         core = Core(a.core, env, a.load_timeout)
         if a.decoder == 'tiny':
             log = ''.join(core.log_tail(200))
-            if 'decoder-chosen tiny=1.0' not in log or 'decoder-tiny-gave-way' in log:
+            if 'decoder-chosen tiny=1.0' not in log:
                 core.fail('the tiny decoder is not the one reading')
         out = simulate(a, core, lines)
     finally:
@@ -268,6 +272,8 @@ def simulate(a, core, lines):
                 code, sh = MAC[' ']
             elif a.hand and (c.isalpha() or c in ",./;'"):
                 code, sh = MAC[one_hand(fold(c).lower(), a.hand)][0], c.isupper()
+            elif a.hand and c in MARKS:
+                code, sh = MAC[one_hand(MARKS[c], a.hand)][0], False
             elif a.keys == 26 and c.isalpha():
                 code, sh = MAC[fold(c).lower()][0], c.isupper()
             elif c in KEY_OF and (c.isalpha() or fold(c) != c):

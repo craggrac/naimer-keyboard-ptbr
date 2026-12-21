@@ -4,7 +4,25 @@ set -euo pipefail
 S=naimer-keyboard.service
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/naimer-keyboard"
 SUP="$DATA/support"
-restart() { systemctl --user restart "$S"; echo "Recarregando o modelo (uns 10 segundos)."; }
+TINY_BIN="$DATA/rt/linux/naimer-tiny"
+TINY_DIR="$DATA/tiny"
+restart() { systemctl --user restart "$S"; echo "Reiniciando o serviço (o modelo carrega em segundos)."; }
+# who reads the keys, as naimer-core chooses (linux/core/main.swift): the tiny model wherever it is installed (Portuguese
+# on QWERTY), the language model (Llama, legacy) only when chosen and installed, or on an install without the tiny model
+# that did not choose; else nobody, and every key goes through as typed
+tiny_installed() { [[ -x $TINY_BIN && -f $TINY_DIR/naimer.bin ]]; }
+llama_installed() { [[ -x $DATA/rt/.venv/bin/python && -f $DATA/rt/homerow/server.py && -d $DATA/rt/models/sent ]]; }
+reader() {    # [LANG]: pequeno, llama or nenhum
+    local chosen lang layout
+    chosen=$(cat "$SUP/decoder" 2>/dev/null || true)
+    lang=${1:-$(cat "$SUP/lang" 2>/dev/null || echo pt)}
+    layout=$(cat "$SUP/layout" 2>/dev/null || echo qwerty)
+    if [[ $chosen == llama ]] && llama_installed; then echo llama
+    elif tiny_installed && [[ $lang == pt && $layout != norman ]]; then echo pequeno
+    elif [[ -z $chosen ]] && ! tiny_installed && llama_installed; then echo llama
+    else echo nenhum
+    fi
+}
 case "${1:-help}" in
     on | ligar) systemctl --user kill -s USR1 "$S" ;;
     off | desligar) systemctl --user kill -s USR2 "$S" ;;
@@ -23,6 +41,11 @@ case "${1:-help}" in
     lingua | lang)
         case "${2:-}" in
             pt | en)
+                # the tiny model reads Portuguese only: English only with the language model, where it is chosen
+                if [[ $2 == en && $(reader en) != llama ]]; then
+                    echo "O motor pequeno lê só português. Inglês só com o motor llama (legado): instale com linux/install.sh --llama e escolha naimer-keyboard motor llama." >&2
+                    exit 1
+                fi
                 mkdir -p "$SUP"
                 printf '%s\n' "$2" > "$SUP/lang"
                 echo "Língua: $2"
@@ -48,10 +71,8 @@ case "${1:-help}" in
         esac
         ;;
     motor | decoder)
-        # who reads the keys: the language model (Llama, on the GPU; the default) or the tiny model (on the CPU, for
-        # Portuguese with the ten keys and both hands: all 26 keys, one hand or English stay with the language model)
-        TINY_BIN="$DATA/rt/linux/naimer-tiny"
-        TINY_DIR="$DATA/tiny"
+        # who reads the keys: the tiny model (on the CPU, Portuguese with any keys: the default) or the language model
+        # (Llama, legacy: only where linux/install.sh --llama put it, and chosen here)
         tiny_check() {    # [MODEL]: loads the model and reads one sentence; prints how long it took
             [[ -x $TINY_BIN ]] || { echo "O motor pequeno não está instalado (falta $TINY_BIN: rode linux/install.sh num clone com tiny/)." >&2; return 1; }
             local out
@@ -64,16 +85,20 @@ case "${1:-help}" in
         }
         case "${2:-}" in
             llama | grande)
-                rm -f "$SUP/decoder"
-                echo "Motor: llama (modelo de linguagem)"
+                llama_installed || { echo "O modelo de linguagem (Llama, legado) não está instalado: só com linux/install.sh --llama." >&2; exit 1; }
+                mkdir -p "$SUP"
+                printf 'llama\n' > "$SUP/decoder"
+                echo "Motor: llama (modelo de linguagem; volte com: naimer-keyboard motor pequeno)"
                 restart
                 ;;
             pequeno | tiny)
+                [[ -x $TINY_BIN ]] || { echo "O motor pequeno não está instalado (falta $TINY_BIN: rode linux/install.sh)." >&2; exit 1; }
                 [[ -f $TINY_DIR/naimer.bin ]] || { echo "Falta o modelo: naimer-keyboard motor modelo ARQUIVO" >&2; exit 1; }
+                [[ $(cat "$SUP/lang" 2>/dev/null || echo pt) == pt ]] || { echo "O motor pequeno lê só português: naimer-keyboard lingua pt" >&2; exit 1; }
                 tiny_check || exit 1
                 mkdir -p "$SUP"
                 printf 'tiny\n' > "$SUP/decoder"
-                echo "Motor: pequeno (volte com: naimer-keyboard motor llama)"
+                echo "Motor: pequeno"
                 restart
                 ;;
             modelo | model)
@@ -86,13 +111,18 @@ case "${1:-help}" in
                 if [[ -x $TINY_BIN ]] && ! tiny_check "$tmp"; then rm -f "$tmp"; exit 1; fi
                 mv -f "$tmp" "$TINY_DIR/naimer.bin"
                 echo "Modelo pequeno em $TINY_DIR/naimer.bin"
-                if [[ $(cat "$SUP/decoder" 2>/dev/null) == tiny ]]; then restart; fi
+                if [[ $(reader) == pequeno ]]; then restart; fi
                 ;;
             testar | check) tiny_check "$TINY_DIR/naimer.bin" ;;
             "")
-                if [[ $(cat "$SUP/decoder" 2>/dev/null) == tiny ]]; then echo "Motor: pequeno"; else echo "Motor: llama"; fi
+                case "$(reader)" in
+                    pequeno) echo "Motor: pequeno" ;;
+                    llama) echo "Motor: llama" ;;
+                    *) echo "Motor: nenhum (as teclas saem como digitadas)" ;;
+                esac
                 [[ -x $TINY_BIN ]] && echo "  motor pequeno: instalado" || echo "  motor pequeno: não instalado"
                 [[ -f $TINY_DIR/naimer.bin ]] && echo "  modelo pequeno: $TINY_DIR/naimer.bin" || echo "  modelo pequeno: nenhum"
+                llama_installed && echo "  llama (legado): instalado" || echo "  llama (legado): não instalado"
                 ;;
             *) echo "motor [llama | pequeno | modelo ARQUIVO | testar]" >&2; exit 2 ;;
         esac
@@ -127,9 +157,9 @@ naimer-keyboard modo [casual|formal] mostra ou troca o modo (casual: conversa; f
 naimer-keyboard lingua [pt|en]       mostra ou troca a língua
 naimer-keyboard teclas [10|26|esquerda|direita]
                                      10 teclas, as 26 (ou três toques no Alt da direita) ou uma mão só
-naimer-keyboard motor [llama|pequeno|modelo ARQUIVO|testar]
-                                     quem lê as teclas: o modelo de linguagem (padrão) ou o pequeno, na CPU
-                                     (só português com as 10 teclas; 26 teclas e uma mão ficam com o llama)
+naimer-keyboard motor [pequeno|llama|modelo ARQUIVO|testar]
+                                     quem lê as teclas: o modelo pequeno, na CPU (padrão; só português, com
+                                     qualquer teclas) ou o llama legado, só se instalado com linux/install.sh --llama
 naimer-keyboard config               abre as configurações no navegador (perfis por app, seus prompts)
 naimer-keyboard importar             importa e corrige os prompts novos dos agentes (DeepSeek)
 naimer-keyboard status               estado do serviço

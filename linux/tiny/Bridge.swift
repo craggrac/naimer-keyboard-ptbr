@@ -14,21 +14,27 @@ struct NKRequest {
     var context = ""
     var app: String?
     var fieldBefore = 0
+    // the keys in use (the ten, all 26 or one hand), and the positions typed by one hand alone within the ten keys
+    var map = NKMap.tenKeys
+    var hands: [Int: Hand] = [:]
 
     struct Bad: Error {}
+    struct BadHands: Error {}
 
     init(typed: String, fixed: [Int: String] = [:], caps: Set<Int> = [], exactShift: Bool = true, context: String = "",
-         app: String? = nil, fieldBefore: Int = 0) {
+         app: String? = nil, fieldBefore: Int = 0, map: NKMap = .tenKeys, hands: [Int: Hand] = [:]) {
         self.typed = Array(typed)
-        self.fixed = Self.parseFixed(fixed, self.typed)
-        self.caps = caps.filter { $0 >= 0 && $0 < self.typed.count && NKKeys.homeSet.contains(self.typed[$0]) }
+        self.map = map
+        self.hands = hands
+        self.fixed = Self.parseFixed(fixed, self.typed, mapAt)
+        self.caps = caps.filter { $0 >= 0 && $0 < self.typed.count && mapAt($0).plain[self.typed[$0]] != nil }
         self.exactShift = exactShift
         self.context = context
         self.app = app
         self.fieldBefore = fieldBefore
     }
 
-    init(_ m: [String: Any]) throws {
+    init(_ m: [String: Any], map: NKMap = .tenKeys) throws {
         guard let typed = m["typed"] as? String else { throw Bad() }
         let context = m["context"] ?? ""
         guard let ctx = context as? String else { throw Bad() }
@@ -38,21 +44,53 @@ struct NKRequest {
         }
         var caps: Set<Int> = []
         if let c = m["caps"] as? [Any] { for x in c { if let n = x as? NSNumber { caps.insert(n.intValue) } } }
+        let hands = try Self.parseHands(m["hands"], count: typed.count, map: map)
         self.init(typed: typed, fixed: fixed, caps: caps, exactShift: (m["exact_shift"] as? Bool) ?? false, context: ctx,
-                  app: m["context_app"] as? String, fieldBefore: (m["field_before"] as? NSNumber)?.intValue ?? 0)
+                  app: m["context_app"] as? String, fieldBefore: (m["field_before"] as? NSNumber)?.intValue ?? 0, map: map,
+                  hands: hands)
+    }
+
+    /// the keys position i was typed with
+    func mapAt(_ i: Int) -> NKMap {
+        switch hands[i] {
+        case .left?: return .left
+        case .right?: return .right
+        default: return map
+        }
+    }
+
+    /// what is read other than by the ten keys as they are: all 26 keys, one hand
+    var allowedOnly: Bool { !map.ten || !hands.isEmpty }
+
+    // as handrun.py's runs: [[start, end, "left"|"right"]...], within the keys typed, none over another; taken with the ten
+    // keys only (the hello says so: "hands": 1)
+    static func parseHands(_ v: Any?, count: Int, map: NKMap) throws -> [Int: Hand] {
+        guard let v, !(v is NSNull) else { return [:] }
+        guard map.ten, let list = v as? [Any] else { throw BadHands() }
+        var out: [Int: Hand] = [:]
+        for x in list {
+            guard let r = x as? [Any], r.count == 3, let s = (r[0] as? NSNumber)?.intValue, let e = (r[1] as? NSNumber)?.intValue,
+                  let h = (r[2] as? String).flatMap(Hand.init(rawValue:)), h != .all, 0 <= s, s < e, e <= count
+            else { throw BadHands() }
+            for i in s..<e {
+                guard out.updateValue(h, forKey: i) == nil else { throw BadHands() }
+            }
+        }
+        return out
     }
 
     // as server.py's parse_fixed: one character stands as it is; of a set, only what the key may read
-    static func parseFixed(_ raw: [Int: String], _ typed: [Character]) -> [Int: [Character]] {
+    static func parseFixed(_ raw: [Int: String], _ typed: [Character], _ mapAt: (Int) -> NKMap = { _ in .tenKeys })
+        -> [Int: [Character]] {
         var out: [Int: [Character]] = [:]
         for (i, v) in raw where i >= 0 && i < typed.count && !v.isEmpty {
             let chars = Array(v)
             if chars.count == 1 { out[i] = chars; continue }
-            let k = typed[i]
+            let k = typed[i], m = mapAt(i)
             var seen = Set<Character>()
             let ok = chars.filter { c in
                 guard seen.insert(c).inserted else { return false }
-                if let reads = NKKeys.columns[k] { return NKKeys.keyOf[c] == k && (reads.contains(c) || NKKeys.isShifted(c)) }
+                if let reads = m.plain[k] { return m.keyOf[c] == k && (reads.contains(c) || NKKeys.isShifted(c)) }
                 return c == k
             }
             if !ok.isEmpty { out[i] = ok }
@@ -62,17 +100,21 @@ struct NKRequest {
 }
 
 /// A line as the model reads it: the compact keys, and what each position may read (nil: anything the key reads).
+/// A line with other keys than the ten (all 26, one hand) is read by what each position may read alone (allowedOnly).
 struct NKLine {
     var compact: [Character]
     var allowed: [[Character]]
+    var allowedOnly = false
 
     init(_ r: NKRequest) {
         compact = []
         allowed = []
+        allowedOnly = r.allowedOnly
         compact.reserveCapacity(r.typed.count)
         allowed.reserveCapacity(r.typed.count)
         for (i, c) in r.typed.enumerated() {
-            guard NKKeys.homeSet.contains(c) else {
+            let m = r.mapAt(i)
+            guard let plain = m.plain[c] else {
                 // a space, a Return or a character typed as it is
                 compact.append(c)
                 allowed.append([r.fixed[i]?.first ?? c])
@@ -89,10 +131,10 @@ struct NKLine {
                 let upper = f.contains { $0.isLetter && $0.isUppercase }, lower = f.contains { $0.isLetter && $0.isLowercase }
                 shifted = f.allSatisfy(NKKeys.isShifted) || (upper && !lower)
             } else if r.caps.contains(i) {
-                can = NKKeys.capsReads[c]!
+                can = m.caps[c]!
                 shifted = true
             } else {
-                can = r.exactShift ? NKKeys.plainReads[c]! : NKKeys.plainReads[c]! + NKKeys.shiftReads[c]!
+                can = r.exactShift ? plain : plain + m.shifted[c]!
                 shifted = false
             }
             compact.append(shifted ? NKKeys.upper(c) : c)
@@ -102,6 +144,8 @@ struct NKLine {
 
     /// the reading of position i when the model's is not one of its own: the key's letter, as Shift has it
     func fallback(_ i: Int) -> Character {
+        // naimer-core's sets start with the key's own character
+        if allowedOnly { return allowed[i].first ?? compact[i] }
         let k = compact[i]
         if let c = NKKeys.fit(k, allowed[i]) { return c }
         return allowed[i].first ?? k
@@ -111,13 +155,19 @@ struct NKLine {
 /// The model's reading of whole lines, kept within what each key may read; the last few kept for the same request.
 final class NKReader {
     typealias Decode = (_ keys: String, _ context: String, _ personal: [String]) -> String
+    /// TinyDecoder.decode(allowed:) (linux/tiny/Allowed.swift): what each position may read, not keys
+    typealias DecodeAllowed = (_ allowed: [[Character]], _ context: String, _ personal: [String]) -> String
     private let decode: Decode
+    private let decodeAllowed: DecodeAllowed?
     private var kept: [String: String] = [:]
     private var keptOrder: [String] = []
     static let keep = 16
     private(set) var modelCalls = 0
 
-    init(decode: @escaping Decode) { self.decode = decode }
+    init(decode: @escaping Decode, decodeAllowed: DecodeAllowed? = nil) {
+        self.decode = decode
+        self.decodeAllowed = decodeAllowed
+    }
 
     func read(_ line: NKLine, context: String, personal: [String], personalVersion: Int) -> String {
         var out: [Character] = []
@@ -146,10 +196,17 @@ final class NKReader {
         // nothing left to choose (spaces, characters typed as they are, readings fixed by hand): no model
         guard (a..<b).contains(where: { line.allowed[$0].count > 1 }) else { return (a..<b).map { line.allowed[$0][0] } }
         let keys = String(line.compact[a..<b])
-        let id = "\(version)\u{1}\(ctx)\u{1}\(keys)"
+        let only = line.allowedOnly ? (a..<b).map { String(line.allowed[$0]) }.joined(separator: "\u{2}") : ""
+        let id = "\(version)\u{1}\(ctx)\u{1}\(keys)\u{1}\(only)"
         let said: String
         if let k = kept[id] {
             said = k
+        } else if line.allowedOnly {
+            modelCalls += 1
+            said = decodeAllowed?(Array(line.allowed[a..<b]), ctx, personal) ?? String((a..<b).map(line.fallback))
+            kept[id] = said
+            keptOrder.append(id)
+            if keptOrder.count > Self.keep { kept[keptOrder.removeFirst()] = nil }
         } else {
             modelCalls += 1
             said = decode(keys, ctx, personal)
@@ -225,10 +282,17 @@ final class NKBridge {
     private(set) var above: NKAbove?
     private(set) var app: String?
 
-    init(decode: @escaping NKReader.Decode, personal: NKPersonal, lexicon: NKLexicon?) {
-        reader = NKReader(decode: decode)
+    // the keys naimer-core reads (HOMEROW_HAND): the ten, all 26 or one hand for good
+    let map: NKMap
+    let hand: Hand?
+
+    init(decode: @escaping NKReader.Decode, decodeAllowed: NKReader.DecodeAllowed? = nil, personal: NKPersonal,
+         lexicon: NKLexicon?, hand: Hand? = nil) {
+        reader = NKReader(decode: decode, decodeAllowed: decodeAllowed)
         self.personal = personal
         self.lexicon = lexicon
+        self.hand = hand
+        map = hand.map { NKMap(KeyMap.linux(hand: $0.rawValue)) } ?? .tenKeys
     }
 
     static let hello: [String: Any] = [
@@ -236,6 +300,18 @@ final class NKBridge {
         // what it learns is kept in typed.jsonl at once: naimer-core does not send it again after a restart
         "learn_file": true,
     ]
+
+    /// the hello, as server.py's: the keys it reads when they are not the ten ("hand", which naimer-core checks against
+    /// its own), else that it takes one hand typing alone within the ten ("hands")
+    var helloLine: [String: Any] {
+        var h = Self.hello
+        if let hand {
+            h["hand"] = ["hand": hand.rawValue, "keys": String(map.plain.keys.sorted())]
+        } else {
+            h["hands"] = 1
+        }
+        return h
+    }
 
     func handle(_ m: [String: Any]) -> [String: Any] {
         let id: Any = m["id"] ?? NSNull()
@@ -245,11 +321,14 @@ final class NKBridge {
         case "ping":
             return ["id": id, "ok": true]
         case "decode":
-            guard let r = try? NKRequest(m) else { return ["id": id, "error": "TypeError"] }
+            let q = request(m)
+            guard let r = q.r else { return ["id": id, "error": q.error] }
             let text = read(r)
             return ["id": id, "text": text, "ms": ms(), "by": "tiny"]
         case "alternatives":
-            guard let r = try? NKRequest(m), let s = (m["start"] as? NSNumber)?.intValue, let e = (m["end"] as? NSNumber)?.intValue
+            let q = request(m)
+            guard let r = q.r else { return ["id": id, "error": q.error] }
+            guard let s = (m["start"] as? NSNumber)?.intValue, let e = (m["end"] as? NSNumber)?.intValue
             else { return ["id": id, "error": "TypeError"] }
             let n = (m["n"] as? NSNumber)?.intValue ?? 6
             return ["id": id, "alternatives": alternatives(r, start: s, end: e, n: n), "ms": ms()]
@@ -277,6 +356,15 @@ final class NKBridge {
         }
     }
 
+    /// the request, else the error to answer
+    private func request(_ m: [String: Any]) -> (r: NKRequest?, error: String) {
+        do {
+            return (try NKRequest(m, map: map), "")
+        } catch {
+            return (nil, error is NKRequest.BadHands ? "BadHands" : "TypeError")
+        }
+    }
+
     func read(_ r: NKRequest) -> String {
         if r.typed.isEmpty { return "" }
         app = r.app
@@ -298,8 +386,7 @@ final class NKBridge {
         var e = b
         while e > a + 1 && !text[e - 1].isLetter && !text[e - 1].isNumber { e -= 1 }
         let marks = String(text[e..<b])
-        let code = String(r.typed[a..<e])
-        for w in personal.words(code: code) + (lexicon?.words(code: code) ?? []) {
+        for w in candidateWords(r, line, a, e) {
             guard out.count < n else { break }
             let x = Array(w)
             guard x.count == e - a else { continue }
@@ -313,5 +400,34 @@ final class NKBridge {
             if !out.contains(s) { out.append(s) }
         }
         return Array(out.prefix(n))
+    }
+
+    static let codeLimit = 256
+
+    /// the words of the keys a..<e: yours first, then the list's. With the ten keys their code is the keys; else every
+    /// code of the columns each position's characters lie in (one hand: a key or its mirror), up to codeLimit of them,
+    /// each code's words taken in turn
+    private func candidateWords(_ r: NKRequest, _ line: NKLine, _ a: Int, _ e: Int) -> [String] {
+        guard line.allowedOnly else {
+            let code = String(r.typed[a..<e])
+            return personal.words(code: code) + (lexicon?.words(code: code) ?? [])
+        }
+        var codes = [""]
+        for i in a..<e {
+            var cols: [Character] = []
+            for c in line.allowed[i] {
+                let k = NKKeys.keyOf[c] ?? c
+                if !cols.contains(k) { cols.append(k) }
+            }
+            guard codes.count * cols.count <= Self.codeLimit else { return [] }
+            codes = codes.flatMap { s in cols.map { s + String($0) } }
+        }
+        let mine = codes.flatMap(personal.words(code:))
+        let lists = codes.map { lexicon?.words(code: $0) ?? [] }
+        var theirs: [String] = []
+        for rank in 0..<(lists.map(\.count).max() ?? 0) {
+            for l in lists where rank < l.count { theirs.append(l[rank]) }
+        }
+        return mine + theirs
     }
 }

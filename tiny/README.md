@@ -83,6 +83,9 @@ tiny/check.sh [MODELO.bin]    # testes + paridade nos dois ramos de matriz e nos
 - **Threads:** 4 por padrão; `decoder.threads` muda.
 - **Compilação:** `-Xcc -march=x86-64-v3` (AVX2/FMA, que o i5-10400F tem) deixa a rede 1,4–1,7× mais rápida. Sem
   isso, o kernel usa só SSE2.
+- **26 teclas e uma mão:** `linux/tiny/Allowed.swift` acrescenta, só no Linux, `decode(allowed:context:personal:)`: o
+  que cada posição pode ler em vez das colunas. Por isso as tabelas, os caches e os passos de `TinyDecoder` que ele usa
+  não são `private`, e o feixe é `best(_:line:)`; `decode` lê exatamente o que lia (paridade conferida tecla a tecla).
 
 ### iPhone
 - **Matrizes:** Accelerate (`cblas_sgemm`).

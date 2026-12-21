@@ -1,0 +1,478 @@
+// The real keyboard controller (KeyboardViewController, its views, its session) in the iOS Simulator, hosted by the
+// Naimer app: no keyboard to switch on in Settings. It types into a fake field and talks to a fake PC
+// (ios/tests/TestSupport.swift), so every check is about what the controller itself does: hit testing at the top,
+// middle, bottom and junctions of every column, one key per press, answers, selection, Redigitar, layout at 428 points
+// and narrower, light and dark. testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
+import UIKit
+import XCTest
+
+/// A keyboard in a real window, typing into a fake field, talking to a fake PC.
+final class ControllerRig {
+    let scheduler = ManualScheduler()
+    let pc = FakePC()
+    let host = FakeTextHost()
+    let controller: KeyboardViewController
+    let window: UIWindow
+
+    init(width: CGFloat, style: UIUserInterfaceStyle = .light, text: String = "", online: Bool = true,
+         globe: Bool = false) {
+        host.set(text)
+        var environment = KeyboardViewController.Environment()
+        environment.host = host
+        environment.link = Link(scheduler: scheduler, makeTransport: pc.makeTransport)
+        environment.scheduler = scheduler
+        environment.fullAccess = true
+        environment.globe = globe
+        environment.pcHost = "pc.test"
+        environment.wordIndex = WordIndex.bundled(in: Bundle(for: KeyboardControllerTests.self))
+        controller = KeyboardViewController(environment: environment)
+        let frame = CGRect(x: 0, y: 0, width: width, height: KeyboardLayout.preferredHeight(width: width))
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: frame)
+        }
+        window.frame = frame
+        window.overrideUserInterfaceStyle = style
+        window.rootViewController = controller
+        window.isHidden = false
+        // the window appearing calls viewWillAppear, which dials the (fake) PC
+        let end = Date().addingTimeInterval(2)
+        while pc.current == nil, Date() < end {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        if online { pc.connect() }
+        // "PC conectado" would cover the bottom row in the screenshots
+        controller.root.toast.isHidden = true
+        layout()
+    }
+
+    deinit {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    var root: KeyboardRootView { controller.root }
+    var session: KeyboardSession { controller.session }
+    var view: UIView { controller.view }
+
+    func layout() {
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+    }
+
+    func column(_ index: Int) -> ColumnKeyView { root.columns.keys[index] }
+
+    func bottomKey(_ kind: BottomKey) -> KeyView {
+        guard let key = root.bottom?.key(kind) else { fatalError("no \(kind) key") }
+        return key
+    }
+
+    /// What the keyboard's own hit testing finds at `point` of `view`.
+    func hit(_ point: CGPoint, in view: UIView) -> UIView? {
+        controller.view.hitTest(view.convert(point, to: controller.view), with: nil)
+    }
+
+    /// The middle of row `row` of column `index`, in the column's coordinates.
+    func point(column index: Int, row: Int) -> CGPoint {
+        let key = column(index)
+        return CGPoint(x: key.bounds.midX, y: key.grid.rowCenterY(row))
+    }
+
+    func tap(column index: Int, row: Int) {
+        let key = column(index)
+        key.begin("tap", at: point(column: index, row: row))
+        key.end("tap")
+    }
+
+    func tap(_ key: KeyView) {
+        key.begin("tap", at: CGPoint(x: key.faceRect.midX, y: key.faceRect.midY))
+        key.end("tap")
+    }
+
+    func selectionChanged() {
+        controller.selectionDidChange(nil)
+        layout()
+    }
+
+    func snapshot() -> UIImage {
+        layout()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(bounds: controller.view.bounds, format: format)
+        return renderer.image { _ in
+            _ = controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+        }
+    }
+}
+
+/// A color's red, green, blue and alpha, resolved for `traits`.
+func components(_ color: UIColor, _ traits: UITraitCollection) -> [CGFloat] {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    _ = color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+    return [r, g, b, a]
+}
+
+/// The color of the pixel at `point` (points, top-left origin) of `image`.
+func pixel(_ image: UIImage, at point: CGPoint) -> [CGFloat] {
+    guard let cg = image.cgImage else { return [] }
+    let x = Int(point.x * image.scale)
+    let y = Int(point.y * image.scale)
+    let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: 4)
+    defer { bytes.deallocate() }
+    bytes.initialize(repeating: 0, count: 4)
+    guard let context = CGContext(data: bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+    context.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
+    return (0..<3).map { CGFloat(bytes[$0]) / 255 }
+}
+
+final class KeyboardControllerTests: XCTestCase {
+    private let widths: [CGFloat] = [428, 375, 320]
+
+    private func assertColor(_ got: [CGFloat], _ want: [CGFloat], tolerance: CGFloat = 0.02, _ message: String,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertGreaterThanOrEqual(got.count, 3, message, file: file, line: line)
+        guard got.count >= 3, want.count >= 3 else { return }
+        for i in 0..<3 {
+            XCTAssertEqual(got[i], want[i], accuracy: tolerance, "\(message) (component \(i): \(got) vs \(want))",
+                           file: file, line: line)
+        }
+    }
+
+    // ---- layout
+
+    func testTenWholeColumnsFillTheThreeRowsAtEveryWidth() {
+        for width in widths {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let rig = ControllerRig(width: width, style: style)
+                let name = "\(Int(width))pt \(style == .dark ? "dark" : "light")"
+                let layout = rig.root.layout
+                XCTAssertEqual(rig.view.bounds.width, width, name)
+                XCTAssertFalse(rig.session.typesLiterally, "\(name): online")
+                XCTAssertEqual(rig.root.columns.keys.count, 10, name)
+                var previous: CGRect?
+                for (index, key) in rig.root.columns.keys.enumerated() {
+                    XCTAssertEqual(key.letters, NaimerColumns.columnLetters[index], name)
+                    XCTAssertEqual(key.caps.count, 1, "\(name): column \(index) is one control with one face")
+                    let face = key.convert(key.caps[0].frame, to: rig.view)
+                    XCTAssertEqual(face.minY, layout.keysFaceTop, accuracy: 0.01, "\(name): column \(index) top")
+                    XCTAssertEqual(face.maxY, layout.keysFaceBottom, accuracy: 0.01, "\(name): column \(index) bottom")
+                    XCTAssertEqual(face.width, width / 10 - layout.columnGap, accuracy: 0.01, "\(name): width \(index)")
+                    if let previous {
+                        XCTAssertEqual(face.minX - previous.maxX, layout.columnGap, accuracy: 0.01,
+                                       "\(name): one gap between columns \(index - 1) and \(index)")
+                    } else {
+                        XCTAssertEqual(face.minX, layout.columnGap / 2, accuracy: 0.01, "\(name): left margin")
+                    }
+                    previous = face
+                    var lastY = -CGFloat.infinity
+                    for (row, label) in key.labels.enumerated() {
+                        let frame = key.convert(label.frame, to: rig.view)
+                        XCTAssertEqual(label.text, NaimerColumns.columnLetters[index][row], name)
+                        XCTAssertEqual(frame.midX, face.midX, accuracy: 0.01, "\(name): \(label.text ?? "") centered")
+                        XCTAssertTrue(face.contains(CGPoint(x: frame.midX, y: frame.midY)),
+                                      "\(name): \(label.text ?? "") inside its column")
+                        XCTAssertGreaterThan(frame.midY, lastY + 30, "\(name): letters stacked in the rows' places")
+                        lastY = frame.midY
+                    }
+                    for bottomKey in rig.root.bottom?.keys ?? [] {
+                        let bottomFace = bottomKey.convert(bottomKey.cap.frame, to: rig.view)
+                        XCTAssertGreaterThanOrEqual(bottomFace.minY - face.maxY, layout.rowGap - 0.01,
+                                                    "\(name): the bottom row does not cut the columns")
+                    }
+                }
+                XCTAssertEqual(previous?.maxX ?? 0, width - layout.columnGap / 2, accuracy: 0.01, "\(name): right margin")
+
+                let bottom = rig.root.bottom?.keys ?? []
+                XCTAssertEqual(rig.root.bottom?.row.keys, [.shiftLeft, .plane, .space, .shiftRight, .delete, .enter], name)
+                var lastMaxX: CGFloat = 0
+                for key in bottom {
+                    let face = key.convert(key.cap.frame, to: rig.view)
+                    XCTAssertGreaterThanOrEqual(face.minX, lastMaxX, "\(name): bottom keys do not overlap")
+                    XCTAssertGreaterThanOrEqual(face.width, 26, "\(name): bottom keys wide enough")
+                    XCTAssertLessThanOrEqual(face.maxY, rig.view.bounds.height, "\(name): inside the keyboard")
+                    lastMaxX = face.maxX
+                }
+                XCTAssertLessThanOrEqual(lastMaxX, width, name)
+            }
+        }
+        let withGlobe = ControllerRig(width: 375, globe: true)
+        XCTAssertEqual(withGlobe.root.bottom?.row.keys.contains(.globe), true, "a globe when the phone has none")
+    }
+
+    // ---- touches
+
+    func testEveryPointOfEveryColumnHitsThatColumn() {
+        for width in widths {
+            let rig = ControllerRig(width: width)
+            let panel = rig.root.columns
+            let grid = panel.grid
+            let junction1 = grid.rowTop(1) - grid.splitGap / 2
+            let junction2 = grid.rowTop(2) - grid.splitGap / 2
+            let ys: [CGFloat] = [0.5, grid.faceTop, grid.rowCenterY(0), junction1 - 0.5, junction1, grid.rowCenterY(1),
+                                 junction2, grid.rowCenterY(2), grid.faceBottom - 0.5, panel.bounds.height - 0.5]
+            for index in 0..<10 {
+                let slot = grid.slot(index)
+                for x in [slot.minX + 0.5, slot.midX, slot.maxX - 0.5] {
+                    for y in ys {
+                        let hit = rig.hit(CGPoint(x: x, y: y), in: panel) as? ColumnKeyView
+                        XCTAssertEqual(hit?.column, index, "\(Int(width))pt: (\(x), \(y)) is column \(index)")
+                    }
+                }
+                if index > 0 {
+                    let hit = rig.hit(CGPoint(x: slot.minX, y: grid.rowCenterY(1)), in: panel) as? ColumnKeyView
+                    XCTAssertEqual(hit?.column, index, "\(Int(width))pt: the junction goes to column \(index)")
+                }
+            }
+            XCTAssertEqual((rig.hit(CGPoint(x: 0, y: grid.rowCenterY(0)), in: panel) as? ColumnKeyView)?.column, 0)
+            XCTAssertEqual((rig.hit(CGPoint(x: width - 0.01, y: grid.rowCenterY(2)), in: panel) as? ColumnKeyView)?.column, 9)
+            // between the columns and the bottom row: no dead band
+            let boundary = panel.frame.maxY
+            XCTAssertTrue(rig.view.hitTest(CGPoint(x: width / 2, y: boundary - 0.5), with: nil) is ColumnKeyView)
+            XCTAssertTrue(rig.view.hitTest(CGPoint(x: width / 2, y: boundary + 0.5), with: nil) is KeyView)
+            XCTAssertTrue(rig.view.hitTest(CGPoint(x: width / 2, y: rig.view.bounds.height - 0.5), with: nil) is KeyView)
+        }
+    }
+
+    func testATouchAnywhereLightsTheWholeColumnAndSendsItsKeyOnce() {
+        let rig = ControllerRig(width: 428)
+        let traits = rig.view.traitCollection
+        for index in 0..<10 {
+            let key = rig.column(index)
+            let grid = key.grid
+            for y in [1, grid.rowCenterY(0), grid.rowTop(1) - grid.splitGap / 2, grid.rowCenterY(2), key.bounds.height - 1] {
+                let keys = rig.pc.keys.count
+                let ups = rig.pc.current?.sent("up").count ?? 0
+                key.begin("finger", at: CGPoint(x: key.bounds.midX, y: y))
+                XCTAssertEqual(rig.pc.keys.count, keys + 1, "column \(index) at y \(y): one key")
+                XCTAssertEqual(JSONValue.int(rig.pc.keys.last?["code"]), Int(NaimerColumns.pcCodes[index]),
+                               "column \(index) at y \(y): the column's PC key")
+                XCTAssertEqual(key.caps.count, 1)
+                assertColor(components(key.caps[0].shownColor, traits), components(Palette.lit, traits),
+                            "column \(index) at y \(y): the whole column lights")
+                key.end("finger")
+                XCTAssertEqual(rig.pc.current?.sent("up").count, ups + 1, "column \(index): one release")
+                assertColor(components(key.caps[0].shownColor, traits), components(Palette.key, traits),
+                            "column \(index): unlit when lifted")
+            }
+        }
+        XCTAssertEqual(rig.host.text, "", "online, nothing is typed before the PC answers")
+    }
+
+    func testFingersOnTheSameAndOnOtherColumns() {
+        let rig = ControllerRig(width: 428)
+        rig.pc.current?.clearSent()
+        let q = rig.column(0)
+        let w = rig.column(1)
+        q.begin("a", at: rig.point(column: 0, row: 0))
+        w.begin("b", at: rig.point(column: 1, row: 2))
+        q.end("a")
+        w.end("b")
+        q.begin("c", at: rig.point(column: 0, row: 1))
+        q.begin("d", at: rig.point(column: 0, row: 2))
+        q.end("c")
+        q.end("d")
+        let events = (rig.pc.current?.sent ?? []).compactMap { message -> String? in
+            guard let t = message["t"] as? String, t == "key" || t == "up" else { return nil }
+            return "\(t)\(JSONValue.int(message["code"]) ?? -1)"
+        }
+        XCTAssertEqual(events, ["key0", "key1", "up0", "up1", "key0", "up0", "key0", "up0"],
+                       "two columns overlap in order; a second finger on a column ends the first press")
+    }
+
+    // ---- answers
+
+    func testAnswersTypeTheWordAndStaleOnesChangeNothing() {
+        let rig = ControllerRig(width: 428)
+        for (column, row) in [(3, 2), (7, 0), (0, 1), (2, 2), (0, 1), (8, 0)] {
+            rig.tap(column: column, row: row)
+            rig.pc.answer(rig.pc.keys.last ?? [:], way: "swallow")
+        }
+        rig.tap(rig.bottomKey(.space))
+        XCTAssertEqual(JSONValue.int(rig.pc.keys.last?["code"]), Int(PCKey.space))
+        rig.pc.answer(rig.pc.keys.last ?? [:], way: "edit", d: 0, text: "viação", then: true)
+        XCTAssertEqual(rig.host.text, "viação ", "the PC's word, then the space it let through")
+        rig.pc.answer(rig.pc.keys.last ?? [:], way: "edit", d: 0, text: "again")
+        rig.pc.current?.receive(["id": -3, "way": "edit", "d": 0, "text": "zzz"])
+        XCTAssertEqual(rig.host.text, "viação ", "answers already applied or to no key change nothing")
+
+        rig.tap(column: 9, row: 0)
+        rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+        XCTAssertEqual(rig.host.text, "viação p", "unanswered: typed as touched")
+        XCTAssertTrue(rig.session.typesLiterally, "the PC stalled: separate letters")
+        XCTAssertEqual(rig.column(0).caps.count, 3, "QAZ split into three keys")
+    }
+
+    // ---- selection, alternatives, Redigitar
+
+    func testSelectingAWordShowsAlternativesAndPickingReplacesIt() {
+        let rig = ControllerRig(width: 428, text: "a viação, ok")
+        XCTAssertTrue(rig.host.select("viação"))
+        rig.selectionChanged()
+        XCTAssertTrue(rig.root.stripShown)
+        XCTAssertFalse(rig.root.strip.isHidden)
+        XCTAssertTrue(rig.root.strip.candidates.contains("viadão"), "got \(rig.root.strip.candidates)")
+        XCTAssertFalse(rig.root.strip.retypeChip.isHidden, "Redigitar is offered")
+        XCTAssertFalse(rig.session.typesLiterally, "the columns stay whole")
+        let stripBottom = rig.root.strip.convert(rig.root.strip.faceRect, to: rig.view).maxY
+        for key in rig.root.columns.keys {
+            XCTAssertEqual(key.caps.count, 1)
+            XCTAssertGreaterThan(key.convert(key.caps[0].frame, to: rig.view).minY, stripBottom,
+                                 "the strip does not cover the columns")
+        }
+        guard let chip = rig.root.strip.chips.first(where: { $0.title == "viadão" }) else {
+            return XCTFail("no viadão chip")
+        }
+        chip.sendActions(for: .touchUpInside)
+        XCTAssertEqual(rig.host.text, "a viadão, ok", "only the selection changes")
+        rig.selectionChanged()
+        XCTAssertFalse(rig.root.stripShown, "the strip goes away")
+        rig.scheduler.advance(0.2)
+        rig.pc.current?.receive(["post": [6, "viação"]])
+        rig.pc.current?.receive(["post": [0, "!"]])
+        XCTAssertEqual(rig.host.text, "a viadão, ok", "the PC's late changes do not undo the correction")
+    }
+
+    func testRedigitarTypesExactQWERTYLettersBeforeThePunctuation() {
+        let rig = ControllerRig(width: 428, text: "a viação, ok")
+        XCTAssertTrue(rig.host.select("viação,"))
+        rig.selectionChanged()
+        rig.root.strip.retypeChip.sendActions(for: .touchUpInside)
+        rig.layout()
+        XCTAssertTrue(rig.session.typesLiterally)
+        XCTAssertFalse(rig.root.strip.endChip.isHidden, "Cancelar is offered")
+        for key in rig.root.columns.keys {
+            XCTAssertEqual(key.caps.count, key.letters.count, "retyping: \(key.letters.joined()) as separate keys")
+        }
+        let keysBefore = rig.pc.keys.count
+        // v (RFV bottom), i (IK top), a (QAZ middle), d (EDC middle), a, o (OL top)
+        for (column, row) in [(3, 2), (7, 0), (0, 1), (2, 1), (0, 1), (8, 0)] { rig.tap(column: column, row: row) }
+        XCTAssertEqual(rig.host.text, "a viadao, ok", "the letters exactly as touched, the comma kept")
+        XCTAssertEqual(rig.host.cursor, 8, "the cursor stays before the comma")
+        XCTAssertEqual(rig.pc.keys.count, keysBefore, "nothing goes to the PC while retyping")
+        XCTAssertEqual(rig.root.strip.endChip.title, "Concluir")
+        rig.root.strip.endChip.sendActions(for: .touchUpInside)
+        rig.layout()
+        XCTAssertFalse(rig.session.typesLiterally, "Concluir: online again")
+        XCTAssertFalse(rig.root.stripShown)
+        XCTAssertEqual(rig.column(0).caps.count, 1, "the columns are whole again")
+        XCTAssertEqual(rig.pc.current?.sent("above").last?["before"] as? String, "a viadao")
+    }
+
+    func testOfflineEveryLetterIsItsOwnKeyInTheSamePlace() {
+        for width in [428, 375] as [CGFloat] {
+            let rig = ControllerRig(width: width, online: false)
+            XCTAssertTrue(rig.session.typesLiterally)
+            var expected = ""
+            for (index, letters) in NaimerColumns.columnLetters.enumerated() {
+                XCTAssertEqual(rig.column(index).caps.count, letters.count)
+                for row in 0..<3 {
+                    rig.tap(column: index, row: row)
+                    expected += letters[min(row, letters.count - 1)]
+                }
+            }
+            XCTAssertEqual(rig.host.text, expected, "\(Int(width))pt: each row types its letter; the rows under K, L and P type K, L and P")
+            let key = rig.column(0)
+            let traits = rig.view.traitCollection
+            key.begin("finger", at: rig.point(column: 0, row: 2))
+            assertColor(components(key.caps[2].shownColor, traits), components(Palette.lit, traits), "Z lights")
+            assertColor(components(key.caps[0].shownColor, traits), components(Palette.key, traits), "Q does not")
+            key.end("finger")
+        }
+    }
+
+    // ---- bottom row and planes
+
+    func testShiftDeleteAndThe123Plane() {
+        let rig = ControllerRig(width: 428, text: "ab")
+        rig.tap(rig.bottomKey(.shiftLeft))
+        XCTAssertTrue(rig.bottomKey(.shiftLeft).lit && rig.bottomKey(.shiftRight).lit, "Shift lit")
+        XCTAssertEqual(rig.column(0).labels.map { $0.text ?? "" }, ["Q", "A", "Z"], "capitals shown")
+        rig.tap(column: 0, row: 0)
+        XCTAssertEqual(JSONValue.int(rig.pc.keys.last?["mods"]), 1, "the next key goes with Shift")
+        XCTAssertFalse(rig.bottomKey(.shiftLeft).lit, "used once")
+        XCTAssertEqual(rig.column(0).labels.map { $0.text ?? "" }, ["q", "a", "z"])
+
+        let delete = rig.bottomKey(.delete)
+        delete.begin("finger", at: CGPoint(x: delete.faceRect.midX, y: delete.faceRect.midY))
+        rig.scheduler.advance(KeyboardSession.repeatDelay + KeyboardSession.repeatEvery + 0.001)
+        delete.end("finger")
+        let deletes = rig.pc.keys.filter { JSONValue.int($0["code"]) == Int(PCKey.delete) }
+        XCTAssertEqual(deletes.count, 3, "held delete repeats")
+
+        let held = rig.column(4)
+        held.begin("finger", at: rig.point(column: 4, row: 1))
+        let ups = rig.pc.current?.sent("up").count ?? 0
+        rig.tap(rig.bottomKey(.plane))
+        rig.layout()
+        XCTAssertEqual(rig.pc.current?.sent("up").count, ups + 1, "a column held when the plane changes is released")
+        XCTAssertTrue(rig.root.columns.isHidden)
+        XCTAssertEqual(rig.bottomKey(.plane).label.text, "ABC")
+        let symbols = rig.root.symbols
+        XCTAssertNotNil(symbols)
+        let hit = rig.view.hitTest(CGPoint(x: 5, y: rig.root.layout.keysArea.midY), with: nil) as? KeyView
+        XCTAssertNotNil(hit, "the 123 plane takes the touches")
+        rig.tap(rig.bottomKey(.plane))
+        XCTAssertFalse(rig.root.columns.isHidden)
+    }
+
+    // ---- screenshots
+
+    func testScreenshots() throws {
+        let directory = ProcessInfo.processInfo.environment["NAIMER_SHOTS"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("naimer-shots")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cases: [(name: String, width: CGFloat, style: UIUserInterfaceStyle, setup: (ControllerRig) -> Void)] = [
+            ("428-light-online", 428, .light, { _ in }),
+            ("428-dark-online", 428, .dark, { _ in }),
+            ("428-light-pressed", 428, .light, { $0.column(4).begin("finger", at: $0.point(column: 4, row: 1)) }),
+            ("428-dark-pressed", 428, .dark, { $0.column(8).begin("finger", at: $0.point(column: 8, row: 2)) }),
+            ("428-light-alternatives", 428, .light, { rig in
+                rig.host.set("a viação, ok")
+                _ = rig.host.select("viação")
+                rig.selectionChanged()
+            }),
+            ("428-dark-retyping", 428, .dark, { rig in
+                rig.host.set("a viação, ok")
+                _ = rig.host.select("viação")
+                rig.selectionChanged()
+                rig.root.strip.retypeChip.sendActions(for: .touchUpInside)
+            }),
+            ("375-light-online", 375, .light, { _ in }),
+            ("375-dark-online", 375, .dark, { _ in }),
+            ("375-light-offline", 375, .light, { rig in rig.pc.current?.drop() }),
+            ("375-dark-123", 375, .dark, { rig in rig.tap(rig.bottomKey(.plane)) }),
+            ("320-light-online", 320, .light, { _ in }),
+        ]
+        for item in cases {
+            let rig = ControllerRig(width: item.width, style: item.style)
+            item.setup(rig)
+            let image = rig.snapshot()
+            XCTAssertEqual(image.size.width, item.width, item.name)
+            let data = try XCTUnwrap(image.pngData(), item.name)
+            try data.write(to: directory.appendingPathComponent("keyboard-\(item.name).png"))
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "keyboard-\(item.name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+
+            if item.name.hasSuffix("-online") {
+                // a column's face between two letters is the key color; between two columns, the keyboard's
+                let traits = rig.view.traitCollection
+                let key = rig.column(5)
+                let face = key.convert(key.caps[0].frame, to: rig.view)
+                let between = CGPoint(x: face.minX + 4, y: (key.convert(key.labels[0].frame, to: rig.view).maxY
+                                                             + key.convert(key.labels[1].frame, to: rig.view).minY) / 2)
+                assertColor(pixel(image, at: between), components(Palette.key, traits), tolerance: 0.05,
+                            "\(item.name): the column is one face between its letters")
+                let gap = CGPoint(x: face.maxX + rig.root.layout.columnGap / 2, y: face.midY)
+                assertColor(pixel(image, at: gap), components(Palette.background, traits), tolerance: 0.05,
+                            "\(item.name): the keyboard shows between columns")
+            }
+        }
+        print("screenshots: \(directory.path)")
+    }
+}

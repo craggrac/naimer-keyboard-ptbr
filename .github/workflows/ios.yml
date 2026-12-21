@@ -1,6 +1,8 @@
 # Builds the iPhone keyboard (ios/) unsigned, for SideStore to sign with your own Apple Account as it installs it.
 # Run it by hand ("Run workflow") with your PC's Tailscale address to publish Naimer.ipa on the ios-latest release;
-# a push only checks that it builds.
+# a push only checks that it builds. The test job checks the keyboard on its own: the portable tests (geometry, the
+# typing session, the protocol against linux/naimer_linux.py) and the real keyboard controller in an iPhone Simulator,
+# whose screenshots are uploaded as the keyboard-screenshots artifact.
 name: iOS
 on:
   workflow_dispatch:
@@ -14,6 +16,43 @@ on:
 permissions:
   contents: write
 jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Portable tests (columns, hit areas, session, link, protocol with linux/naimer_linux.py)
+        run: bash ios/tests/run.sh
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 ios/scripts/pick_simulator.py)
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Test the keyboard controller in the Simulator
+        run: |
+          cd ios
+          mkdir -p shots
+          set -o pipefail
+          TEST_RUNNER_NAIMER_SHOTS="$PWD/shots" xcodebuild test -project NaimerPhone.xcodeproj -scheme Naimer \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build-tests \
+            -resultBundlePath TestResults.xcresult CODE_SIGNING_ALLOWED=NO | tail -n 200
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-screenshots
+          path: ios/shots
+          if-no-files-found: warn
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-test-results
+          path: ios/TestResults.xcresult
+          if-no-files-found: ignore
   build:
     runs-on: macos-15
     steps:
@@ -25,10 +64,12 @@ jobs:
       - name: Build
         run: |
           cd ios
+          set -o pipefail
           xcodebuild -project NaimerPhone.xcodeproj -scheme Naimer -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO NAIMER_HOST="${{ github.event.inputs.host }}" build | tail -n 40
           test -d build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex
+          test -f build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex/ptbr-index.bin
       - name: Package
         run: |
           cd ios

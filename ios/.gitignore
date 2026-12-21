@@ -1,0 +1,4 @@
+# the Simulator tests' build, results and screenshots (.github/workflows/ios.yml)
+build-tests/
+shots/
+*.xcresult

@@ -16,6 +16,11 @@ enum NaimerColumns {
         [("z", 0), ("x", 1), ("c", 2), ("v", 3), ("b", 4), ("n", 5), ("m", 6)],
     ]
 
+    /// Each column's letters from the top row down, as the keyboard stacks them: q a z, w s x, … i k, o l, p.
+    static let columnLetters: [[String]] = (0..<count).map { column in
+        letterRows.compactMap { row in row.first { $0.column == column }?.letter }
+    }
+
     // Accented letters, grouped exactly like the PC (é ê ç travel with d; ã with a; õ with o; ü with u).
     static let accentedLetters: [(letter: String, column: Int)] = [
         ("á", 0), ("à", 0), ("â", 0), ("ã", 0),

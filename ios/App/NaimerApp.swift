@@ -27,6 +27,7 @@ final class Checker: ObservableObject {
             case .ready(false):
                 self.result = self.link.pcKeys26 ? "O PC respondeu, mas está com 26 teclas: 3 toques no Alt direito dele voltam a 10."
                     : "O PC respondeu; o modelo ainda está carregando."
+            case .stalled: self.result = "O PC conectou mas não responde."
             case let .failed(why): self.finish("Não achei o PC (\(why)). Tailscale ligado nos dois? naimer-keyboard rodando?")
             }
         }
@@ -69,10 +70,10 @@ struct ContentView: View {
                     if !checker.result.isEmpty { Text(checker.result).foregroundStyle(.secondary) }
                 }
                 Section("Como usar") {
-                    Text("O teclado tem as três fileiras QWERTY do iPhone, mas cada coluna lógica é uma tecla do PC: QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL e P. Digite sem acento: o PC escolhe a palavra e os acentos.")
-                    Text("Com o PC ligado, qualquer letra de uma coluna manda o mesmo toque (Q, A e Z valem o mesmo; viação e viadão usam as mesmas teclas). Sem o PC, ou no modo literal, cada tecla escreve a própria letra.")
-                    Text("Selecione uma palavra em qualquer app, mesmo antiga no texto: aparecem alternativas reais em PT-BR para aquela seleção (por exemplo viação ↔ viadão). Tocar numa alternativa substitui só a seleção. Toque em Redigitar para apagar a seleção e digitar as letras exatas quando faltar uma opção.")
-                    Text("⇧ esquerdo e depois ⇧ direito: troca a última palavra. Direito e depois esquerdo: a linha inteira. Segure os dois ⇧ e digite as teclas de uma palavra de antes: ela é corrigida.")
+                    Text("O teclado tem dez teclas altas, uma por coluna lógica do PC: QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL e P, com as letras nos lugares das três fileiras QWERTY. Digite sem acento: o PC escolhe a palavra e os acentos.")
+                    Text("Com o PC ligado, tocar em qualquer altura de uma coluna (entre as letras ou na parte vazia de IK, OL e P) acende a coluna inteira e manda o mesmo toque: Q, A e Z valem o mesmo, e viação e viadão usam as mesmas teclas. Sem o PC, ou ao redigitar, as letras viram teclas separadas nos mesmos lugares e cada uma escreve a própria letra.")
+                    Text("Selecione uma palavra em qualquer app, mesmo antiga no texto: aparecem alternativas reais em PT-BR para aquela seleção (por exemplo viação ↔ viadão). Tocar numa alternativa substitui só a seleção. Toque em Redigitar para digitar as letras exatas quando faltar uma opção: a primeira letra substitui a seleção, e espaço, ⏎ ou Concluir terminam.")
+                    Text("Na fileira de baixo: ⇧ esquerdo, 123, espaço, ⇧ direito, apagar e ⏎. ⇧ esquerdo e depois ⇧ direito: troca a última palavra. Direito e depois esquerdo: a linha inteira. Segure os dois ⇧ e digite as teclas de uma palavra de antes: ela é corrigida.")
                     Text("Segure uma tecla: sai a letra dela. Um ⇧ sozinho: a próxima letra sai maiúscula. 123 abre números, símbolos e letras acentuadas; 🌐 troca de teclado.")
                 }
                 Section("Teste aqui") {

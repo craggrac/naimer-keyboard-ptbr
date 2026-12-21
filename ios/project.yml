@@ -35,13 +35,15 @@ targets:
         com.apple.security.application-groups: [group.io.github.craggrac.naimer]
     dependencies:
       - target: NaimerKeys
-    scheme: {}
+    scheme:
+      testTargets: [NaimerKeysTests]
   NaimerKeys:
     type: app-extension
     platform: iOS
     sources: [Keyboard, Shared]
     preBuildScripts:
-      - name: Gerar índice PT-BR
+      - &ptbrIndex
+        name: Gerar índice PT-BR
         script: |
           set -euo pipefail
           OUT="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/ptbr-index.bin"
@@ -76,3 +78,24 @@ targets:
       path: Keyboard/NaimerKeys.entitlements
       properties:
         com.apple.security.application-groups: [group.io.github.craggrac.naimer]
+  # The real keyboard controller (Keyboard/*.swift compiled in) in the Simulator, hosted by the app: no keyboard to
+  # switch on in Settings. ios/tests/TestSupport.swift has its fake field, fake PC and hand-driven clock.
+  NaimerKeysTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Keyboard
+        includes: ["*.swift"]
+      - path: Shared
+      - path: KeyboardTests
+      - path: tests/TestSupport.swift
+    dependencies:
+      - target: Naimer
+    preBuildScripts: [*ptbrIndex]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.craggrac.naimer.keys-tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_FILE: ""
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Naimer.app/Naimer
+        BUNDLE_LOADER: $(TEST_HOST)

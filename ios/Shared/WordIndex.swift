@@ -32,13 +32,15 @@ struct WordIndex {
         self.dataStart = start
     }
 
+    // mapped, not read: the keyboard extension's memory stays small (its pages come from the file as they are used)
     init?(path: String) {
-        guard let loaded = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        guard let loaded = try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped) else { return nil }
         self.init(data: loaded)
     }
 
-    static func bundled() -> WordIndex? {
-        guard let url = Bundle.main.url(forResource: "ptbr-index", withExtension: "bin") else { return nil }
+    /// The index built into `bundle` (the keyboard extension, or the test bundle that compiles the keyboard).
+    static func bundled(in bundle: Bundle = .main) -> WordIndex? {
+        guard let url = bundle.url(forResource: "ptbr-index", withExtension: "bin") else { return nil }
         return WordIndex(path: url.path)
     }
 

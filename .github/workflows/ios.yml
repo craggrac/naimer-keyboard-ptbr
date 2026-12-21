@@ -21,7 +21,7 @@ permissions:
   contents: write
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: Generate the project (the decoder module is tiny/*.swift, its top level only)
@@ -59,7 +59,7 @@ jobs:
           path: ios/TestResults.xcresult
           if-no-files-found: ignore
   build:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: No weights in the public build

@@ -37,8 +37,10 @@ protocol TextHost: AnyObject {
 
 /// A key the person typed (Shift has its own calls).
 enum TypedKey: Equatable {
-    /// A letter of a column: on the letter plane, `letter` is the one at the touched row (the literal choice, and the
-    /// fallback if the PC never answers); on the symbols plane, an accented letter.
+    /// A letter of a column: on the letter plane, `letter` is the one at the touched row, or while the columns are
+    /// whole the mark in the touched place under K, L or P (the literal choice, what the field shows until the decoder
+    /// reads the column, and the fallback if the PC never answers; Shift makes it a capital or the shifted mark); on
+    /// the symbols plane, an accented letter.
     case letter(String, column: Int)
     /// Digits and punctuation: `code` is the PC key (nil: the PC has none, it is typed here), `shift` part of it.
     case symbol(String, code: UInt16?, shift: Bool)
@@ -777,7 +779,7 @@ final class KeyboardSession {
 
     private func letterDown(_ letter: String, column: Int) {
         let shifted = takeShift()
-        let typed = shifted ? letter.uppercased() : letter
+        let typed = shifted ? NaimerColumns.shifted(letter) : letter
         if case let .armed(armed) = literal {
             typeFirstLiteral(typed, armed: armed)
             return
@@ -794,10 +796,13 @@ final class KeyboardSession {
                 local: inputs)
     }
 
-    /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter touched, or, for an
-    /// accented letter of the 123 plane, the letter itself, kept as typed.
+    /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter or mark touched
+    /// (the mark is a reading of the column like its letters, not a choice), or, for an accented letter of the 123
+    /// plane, the letter itself, kept as typed.
     private func letterInputs(_ letter: String, typed: String, column: Int, shifted: Bool) -> [LocalInput] {
-        guard NaimerColumns.columnLetters[column].contains(letter), let shown = typed.first else {
+        let onColumn = NaimerColumns.columnLetters[column].contains(letter)
+            || NaimerColumns.marks.contains { $0.column == column && String($0.plain) == letter }
+        guard onColumn, let shown = typed.first else {
             return LocalInput.pinned(typed)
         }
         let key = LocalRun.columnKeys[column]

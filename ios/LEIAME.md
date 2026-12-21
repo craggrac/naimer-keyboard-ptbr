@@ -15,7 +15,11 @@ não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático
 
 No modo local:
 
-- as dez colunas continuam inteiras, e cada toque mostra na hora a letra tocada;
+- as dez colunas continuam inteiras, e cada toque mostra na hora a letra ou o sinal tocado;
+- sob K, L e P ficam os sinais dessas teclas no PC: `,` `.` `;` e `/` `'` lado a lado (com ⇧, `<` `>` `:` `?` `"`).
+  Como no PC, eles são a mesma tecla da coluna: o modelo escolhe entre letra e sinal, sem preferência pelo lugar
+  tocado. Sinais exatos ficam no 123. Quando as letras viram teclas separadas (sem modelo, ou ao redigitar), os
+  sinais saem da coluna e K, L e P vão até embaixo;
 - o modelo (`tiny/*.swift`, o mesmo módulo do PC) relê a frase em andamento numa fila de fundo e reescreve só o que
   mudou;
 - teclas digitadas enquanto ele lê entram na leitura seguinte: nenhuma se perde;
@@ -25,8 +29,8 @@ No modo local:
   antes do cursor;
 - o ⏎ espera a última palavra ser decidida (no máximo 1,5 s) antes de entrar, porque um app de chat pode enviar a
   mensagem na hora. O que você digita depois dele espera junto, na ordem;
-- ⇧ dá maiúscula, e ela fica mesmo que o modelo diga outra coisa. Números, pontuação e letras acentuadas do 123
-  ficam exatamente como foram digitados;
+- ⇧ dá maiúscula (num sinal, o de ⇧: `?` em vez de `/`), e ela fica mesmo que o modelo diga outra coisa. Números,
+  pontuação e letras acentuadas do 123 ficam exatamente como foram digitados;
 - se o modelo não carregar, aparece um aviso e o teclado volta a escrever a letra tocada;
 - o modelo só é carregado na primeira tecla que o iPhone precisa decidir, não quando o teclado aparece: em
   Automático com o PC respondendo, ele nem sai do disco. Se o iOS avisar que falta memória, o teclado solta o
@@ -90,6 +94,7 @@ Os pesos são opcionais. Se `tiny/naimer.bin` (ou `NAIMER_TINY_MODEL=/caminho/mo
 digitam com o `TinyDecoder` real:
 
 - uma pessoa sem PC e sem rede toca em pontos aleatórios das colunas, e cada linha tem de sair em PT-BR, com acentos;
+- os sinais tocados nos lugares sob K, L e P (sem o 123) voltam como pontuação: `,` `.` `'` `/` e, com ⇧, `?` `:` `"`;
 - uma alternativa escolhida à mão volta para as mesmas teclas;
 - com o PC travado, as teclas que ele não respondeu viram PT-BR no iPhone;
 - com o modelo lento, o ⏎ sai depois de 1,5 s e a resposta atrasada não mexe na linha já enviada.

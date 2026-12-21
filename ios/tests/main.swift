@@ -131,6 +131,54 @@ if let index = realIndex {
 }
 let alternatives: (String) -> [String] = { realIndex?.alternatives(for: $0, limit: 8) ?? [] }
 
+// ---- the PC's marks on I K, O L and P: the same as the PC's own map (decoder/homerow/keymap.py, QWERTY, both hands)
+
+do {
+    let process = Process()
+    let pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = ["python3", "-c", """
+        import json, sys
+        from homerow import keymap
+        json.dump({'columns': keymap.COLUMNS, 'shifted': keymap.SHIFTED, 'keys': keymap.HOME_KEYS}, sys.stdout)
+        """]
+    process.currentDirectoryURL = repoRoot.appendingPathComponent("decoder")
+    var environment = ProcessInfo.processInfo.environment
+    environment["HOMEROW_LAYOUT"] = "qwerty"
+    environment["HOMEROW_HAND"] = ""
+    environment["NAIMER_SUPPORT"] = tempDir.path
+    process.environment = environment
+    process.standardOutput = pipe
+    try process.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    checkEqual(process.terminationStatus, 0, "keymap.py reads")
+    let map = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let columns = map?["columns"] as? [String: String] ?? [:]
+    let shifted = map?["shifted"] as? [String: String] ?? [:]
+    checkEqual(map?["keys"] as? String, String(LocalRun.columnKeys), "the PC's home keys, one per column")
+    for (column, key) in LocalRun.columnKeys.enumerated() {
+        let pcMarks = (columns[String(key)] ?? "").filter { !$0.isLetter }
+        let mine = NaimerColumns.marks.filter { $0.column == column }
+        checkEqual(String(mine.map(\.plain)), pcMarks, "column \(column): the PC's marks, in its order")
+        let letters = NaimerColumns.columnLetters[column]
+        for (i, mark) in mine.enumerated() {
+            // down the column after its letters, the last two (/ and ') sharing the bottom place
+            checkEqual(mark.row, min(2, letters.count + i), "\(mark.plain): its place under \(letters.joined())")
+            checkEqual(shifted[String(mark.shifted)], String(mark.plain), "\(mark.plain) with Shift is \(mark.shifted)")
+            checkEqual(LocalRun.key(for: mark.plain), key, "\(mark.plain) is the \(key) key for the decoder")
+            checkEqual(LocalRun.key(for: mark.shifted), Character(key.uppercased()), "\(mark.shifted) is \(key) with Shift")
+            checkEqual(NaimerColumns.shifted(String(mark.plain)), String(mark.shifted), "Shift makes \(mark.plain) \(mark.shifted)")
+            checkEqual(NaimerColumns.unshifted(String(mark.shifted)), String(mark.plain), "and back")
+        }
+    }
+    checkEqual(shifted.count, NaimerColumns.marks.count, "every shifted mark of the PC is on a column")
+    checkEqual(NaimerColumns.shifted("ç"), "Ç", "a letter with Shift is its capital")
+    checkEqual(NaimerColumns.unshifted("Ç"), "ç", "and back")
+} catch {
+    check(false, "keymap.py: \(error)")
+}
+
 // ---- the ten columns as ten keys
 
 checkEqual(NaimerColumns.columnLetters, [["q", "a", "z"], ["w", "s", "x"], ["e", "d", "c"], ["r", "f", "v"],
@@ -203,6 +251,33 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                 previousBottom = face.maxY
             }
             checkClose(previousBottom ?? 0, grid.faceBottom, "\(name): \(letters.joined()) reaches the bottom when split")
+        }
+
+        // what a touch shows: the touched row's letter; while the columns are whole, the PC's mark in the empty places
+        // under K, L and P (the touched side's of / and '); when letters type themselves, K, L and P below them
+        let slotWidth = width / 10
+        for column in 0..<10 {
+            let letters = NaimerColumns.columnLetters[column]
+            for row in 0..<3 {
+                for y in [grid.rowCenterY(row), grid.rowTop(row) + 1, grid.rowTop(row) + grid.rowHeight - 1] {
+                    for x in [1, slotWidth * 0.3, slotWidth / 2 - 0.01, slotWidth / 2, slotWidth * 0.7, slotWidth - 1] {
+                        let point = CGPoint(x: x, y: y)
+                        let marks = NaimerColumns.marks(column: column, row: row)
+                        let whole = grid.reading(column: column, at: point, slotWidth: slotWidth, whole: true)
+                        let split = grid.reading(column: column, at: point, slotWidth: slotWidth, whole: false)
+                        if row < letters.count {
+                            checkEqual(whole, letters[row], "\(name): (\(column), \(row)) is its letter")
+                        } else {
+                            let side = marks.count > 1 && x >= slotWidth / 2 ? 1 : 0
+                            checkEqual(whole, String(marks[side].plain), "\(name): (\(column), \(row)) x \(x) is its mark")
+                        }
+                        checkEqual(split, letters[min(row, letters.count - 1)], "\(name): split, (\(column), \(row)) a letter")
+                    }
+                }
+            }
+            checkEqual(grid.reading(column: column, at: CGPoint(x: 1, y: grid.size.height), slotWidth: slotWidth,
+                                    whole: true), column >= 7 ? String(NaimerColumns.marks(column: column, row: 2)[0].plain)
+                                                               : letters[2], "\(name): the bottom edge of column \(column)")
         }
 
         // the bottom row: both Shift keys and delete, ten columns' worth, edge to edge, every point a key
@@ -624,6 +699,35 @@ do {
           "ids start at random: an answer meant for another keyboard is not taken for this one's key")
 }
 
+// the marks under K, L and P online: the column's PC key like its letters (Shift with it), the PC's reading typed as
+// it comes; unanswered, what was touched, with Shift's mark
+do {
+    let rig = Rig()
+    rig.tap(.letter("o", column: 8))
+    rig.tap(.letter("i", column: 7))
+    rig.tap(.letter(",", column: 7))
+    let keys = rig.pc.keys
+    checkEqual(keys.map { JSONValue.int($0["code"]) ?? -1 }, [37, 40, 40], "the comma's place is the IK key, as i is")
+    checkEqual(keys.map { JSONValue.int($0["mods"]) ?? -1 }, [0, 0, 0], "no Shift")
+    rig.pc.answer(keys[0], way: "edit", text: "o")
+    rig.pc.answer(keys[1], way: "edit", d: 1, text: "oi")
+    rig.pc.answer(keys[2], way: "edit", d: 2, text: "ok")
+    checkEqual(rig.host.text, "ok", "the PC reads the column: the comma's place gives no preference")
+    rig.tap(.letter(".", column: 8))
+    rig.pc.answer(rig.lastKey, way: "edit", d: 2, text: "ok.")
+    checkEqual(rig.host.text, "ok.", "and its marks are typed when it reads them")
+    for (mark, column, code) in [(",", 7, 40), (".", 8, 37), (";", 9, 41), ("/", 9, 41), ("'", 9, 41)] {
+        rig.session.shiftDown(PCKey.rightShift)
+        rig.tap(.letter(mark, column: column))
+        rig.session.shiftUp(PCKey.rightShift)
+        checkEqual(JSONValue.int(rig.lastKey["code"]), code, "\(mark) with Shift: its column's PC key")
+        checkEqual(JSONValue.int(rig.lastKey["mods"]), 1, "\(mark) with Shift: Shift goes with it")
+    }
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "ok.<>:?\"", "unanswered: the marks touched, as Shift made them")
+    check(rig.session.typesLiterally, "the PC stalled: letters type themselves")
+}
+
 // ---- the iPhone's decoder: a fake one on a worker run by hand
 
 checkEqual(String(LocalRun.columnKeys), "asetgynioh", "the decoder's keys, one per column (cols.py KEYS)")
@@ -768,6 +872,43 @@ do {
     worker.runAll()
     checkEqual(decoder.calls.last?.keys, "Teyea !7eiH", "a capital is its column in upper case; é , ? their columns")
     checkEqual(rig.host.text, "Venda !7é,?", "the capital kept whatever the decoder says; the 123 plane's characters too")
+}
+
+// the marks under K, L and P with the iPhone's decoder: shown as touched, read as their column like a letter (no
+// preference), its reading taken with the case Shift gave it
+do {
+    let (worker, decoder, engine) = localEngine(["oi,", "ok", "bem?"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.tap(.letter("o", column: 8))
+    rig.tap(.letter("i", column: 7))
+    rig.tap(.letter(",", column: 7))
+    checkEqual(rig.host.text, "oi,", "the comma touched shows at once")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "oii", "the comma's place is the IK column's key, as i is")
+    checkEqual(rig.host.text, "oi,", "the decoder's comma is taken")
+    rig.tap(.space)
+    rig.tap(.letter("o", column: 8))
+    rig.tap(.letter(",", column: 7))
+    checkEqual(rig.host.text, "oi, o,", "shown as touched")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "oii oi", "the same key wherever the column is touched")
+    checkEqual(rig.host.text, "oi, ok", "and the decoder reads it as a letter: the mark's place is no preference")
+    rig.tap(.space)
+    rig.typeLetters("bem")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.tap(.letter("/", column: 9))
+    checkEqual(rig.host.text, "oi, ok bem?", "Shift makes / a ?")
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "oii oi genH", "? is the P column with Shift")
+    checkEqual(rig.host.text, "oi, ok bem?", "the question mark read back")
+    rig.tap(.enter)
+    rig.typeLetters("bem")
+    rig.tap(.letter("'", column: 9))
+    worker.runAll()
+    checkEqual(decoder.calls.last?.keys, "genh", "' is the P column without Shift")
+    checkEqual(rig.host.text, "oi, ok bem?\nbem/", "a reading against Shift takes Shift's case: ? without it is /")
+    check(rig.session.localSettled, "settled")
 }
 
 do {
@@ -957,14 +1098,35 @@ struct Hand {
 extension Rig {
     /// Types `text` as a person does on the 390-point keyboard, accents left to the decoder: the left Shift before a
     /// capital, then a touch anywhere in the letter's column (rarely its middle, at any height of the face: the letter
-    /// under the thumb is what the field shows at first), space on the space bar, , and ? on the 123 plane. `after`
-    /// runs after each touch (the decoder catching up, or not). Returns what the touches showed.
+    /// or mark under the thumb is what the field shows at first), space on the space bar, , and ? on the 123 plane or,
+    /// `marksOnColumns`, every mark of the PC (, . ; / ' and with Shift < > : ? ") touched in its place under K, L or P.
+    /// `after` runs after each touch (the decoder catching up, or not). Returns what the touches showed.
     @discardableResult
-    func touch(_ text: String, hand: inout Hand, after: () -> Void = {}) -> String {
+    func touch(_ text: String, hand: inout Hand, marksOnColumns: Bool = false, after: () -> Void = {}) -> String {
         let width: CGFloat = 390
         let grid = KeyboardLayout(width: width, height: KeyboardLayout.preferredHeight(width: width), stripShown: false).keysGrid
+        let slotWidth = width / 10
         var shown = ""
         for character in text {
+            if marksOnColumns, let (column, shifted) = NaimerColumns.markColumn(for: character) {
+                let plain = shifted ? Character(NaimerColumns.unshifted(String(character))) : character
+                let mark = NaimerColumns.marks.first { $0.column == column && $0.plain == plain }!
+                let pair = NaimerColumns.marks(column: column, row: mark.row)
+                let side = CGFloat(pair.firstIndex(of: mark) ?? 0)
+                let x = slotWidth * (side + 0.1 + 0.8 * hand.next()) / CGFloat(pair.count)
+                let y = grid.rowTop(mark.row) + grid.rowHeight * hand.next()
+                let reading = grid.reading(column: column, at: CGPoint(x: x, y: y), slotWidth: slotWidth,
+                                           whole: !session.typesLiterally)
+                checkEqual(reading, String(plain), "touch: \(character) in its place")
+                if shifted {
+                    session.shiftDown(PCKey.leftShift)
+                    session.shiftUp(PCKey.leftShift)
+                }
+                tap(.letter(reading, column: column))
+                shown += shifted ? NaimerColumns.shifted(reading) : reading
+                after()
+                continue
+            }
             switch character {
             case " ":
                 tap(.space)
@@ -985,14 +1147,15 @@ extension Rig {
                 let x = slot.minX + slot.width * (0.1 + 0.8 * hand.next())
                 let y = grid.faceTop + (grid.faceBottom - grid.faceTop) * hand.next()
                 checkEqual(grid.index(atX: x), column, "touch: \(character) lands in its column")
-                let letters = NaimerColumns.columnLetters[column]
-                let letter = letters[min(grid.row(atY: y), letters.count - 1)]
+                // under K, L and P the thumb may land on a mark: the column all the same
+                let letter = grid.reading(column: column, at: CGPoint(x: x - slot.minX, y: y), slotWidth: slot.width,
+                                          whole: !session.typesLiterally)
                 if character.isUppercase {
                     session.shiftDown(PCKey.leftShift)
                     session.shiftUp(PCKey.leftShift)
                 }
                 tap(.letter(letter, column: column))
-                shown += character.isUppercase ? letter.uppercased() : letter
+                shown += character.isUppercase ? NaimerColumns.shifted(letter) : letter
             }
             after()
         }
@@ -1072,6 +1235,21 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         check(touched != lines, "tiny: the touches alone do not spell the lines (\(touched))")
         checkEqual(rig.host.text, lines.joined(separator: "\n") + "\n", "tiny: each line read back in PT-BR, accents included")
         checkEqual(rig.sent.count, 0, "tiny: nothing went to a PC")
+    }
+
+    // the same with the PC's marks touched in their places under K, L and P, not on the 123 plane: the decoder's
+    // punctuation (, . ' / and with Shift ? : ") comes back in the field
+    do {
+        let rig = Rig(online: false, fullAccess: false, local: realEngine(QueueWorker()), mode: .local)
+        let lines = ["olá, você está bem?", "Vou chegar amanhã.", "a caixa d'água", "Atenção: amanhã tem aula.",
+                     "Ele disse \"oi\" e saiu.", "e/ou"]
+        var hand = Hand(seed: 0x51A5)
+        for line in lines {
+            rig.touch(line, hand: &hand, marksOnColumns: true)
+            rig.tap(.enter)
+            check(spin { rig.session.localSettled }, "tiny: \(line) decoded and sent")
+        }
+        checkEqual(rig.host.text, lines.joined(separator: "\n") + "\n", "tiny: punctuation touched on the columns read back")
     }
 
     // a correction by hand: an alternative picked for a word the decoder read otherwise comes back for the same keys

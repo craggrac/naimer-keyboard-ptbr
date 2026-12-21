@@ -1,8 +1,9 @@
 // The real keyboard controller (KeyboardViewController, its views, its session) in the iOS Simulator, hosted by the
 // Naimer app: no keyboard to switch on in Settings. It types into a fake field and talks to a fake PC
 // (ios/tests/TestSupport.swift), so every check is about what the controller itself does: hit testing at the top,
-// middle, bottom and junctions of every column, one key per press, answers, selection, Redigitar, layout at 428 points
-// and narrower, light and dark. testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
+// middle, bottom and junctions of every column, one key per press, the PC's marks under K, L and P (shown, read as
+// their column, gone when letters type themselves), answers, selection, Redigitar, layout at 428 points and narrower,
+// light and dark. testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
 // The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
 // carries tiny/naimer.bin (never in the public workflow), the real one on its background queue, measured: latency per
 // key and memory, written to $NAIMER_SHOTS/local-metrics.json.
@@ -257,6 +258,136 @@ final class KeyboardControllerTests: XCTestCase {
         }
         let withGlobe = ControllerRig(width: 375, globe: true)
         XCTAssertEqual(withGlobe.root.bottom?.row.keys.contains(.globe), true, "a globe when the phone has none")
+    }
+
+    /// The places of the PC's marks under K, L and P, in their columns' coordinates: (column, point, mark shown).
+    private func markPlaces(_ rig: ControllerRig) -> [(column: Int, point: CGPoint, mark: String)] {
+        NaimerColumns.marks.map { mark in
+            let key = rig.column(mark.column)
+            let pair = NaimerColumns.marks(column: mark.column, row: mark.row)
+            let side = CGFloat(pair.firstIndex(of: mark) ?? 0)
+            let x = key.bounds.width * (side + 0.5) / CGFloat(pair.count)
+            return (mark.column, CGPoint(x: x, y: key.grid.rowCenterY(mark.row)), String(mark.plain))
+        }
+    }
+
+    func testMarksFillThePlacesUnderKLAndPLikeThePC() {
+        for width in widths {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let rig = ControllerRig(width: width, style: style)
+                for shifted in [false, true] {
+                    let name = "\(Int(width))pt \(style == .dark ? "dark" : "light")\(shifted ? " Shift" : "")"
+                    if shifted { rig.tap(rig.bottomKey(.shiftLeft)) }
+                    rig.layout()
+                    let reference = rig.column(0)
+                    for column in 7..<10 {
+                        let key = rig.column(column)
+                        let marks = NaimerColumns.marks.filter { $0.column == column }
+                        XCTAssertEqual(key.caps.count, 1, "\(name): column \(column) stays one face")
+                        XCTAssertEqual(key.markLabels.map { $0.text ?? "" },
+                                       marks.map { String(shifted ? $0.shifted : $0.plain) }, name)
+                        let face = key.convert(key.caps[0].frame, to: rig.view)
+                        var frames: [Int: [CGRect]] = [:]
+                        for (mark, label) in zip(marks, key.markLabels) {
+                            let frame = key.convert(label.frame, to: rig.view)
+                            let text = label.text ?? ""
+                            XCTAssertFalse(label.isHidden, "\(name): \(text) shown")
+                            XCTAssertGreaterThanOrEqual(label.font.pointSize, rig.root.layout.letterFontSize,
+                                                        "\(name): \(text) as large as the letters")
+                            XCTAssertGreaterThanOrEqual(frame.width + 0.01, label.intrinsicContentSize.width,
+                                                        "\(name): \(text) not cut")
+                            XCTAssertTrue(face.insetBy(dx: 0.99, dy: 0).contains(frame),
+                                          "\(name): \(text) inside its column (\(frame) in \(face))")
+                            // on the baseline of the letters of its row: z x c v b n m, or k and l for ;
+                            let letter = reference.convert(reference.labels[mark.row].frame, to: rig.view)
+                            XCTAssertEqual(frame.midY, letter.midY, accuracy: 0.01, "\(name): \(text) on its row's line")
+                            frames[mark.row, default: []].append(frame)
+                        }
+                        for (_, row) in frames {
+                            if row.count == 1 {
+                                XCTAssertEqual(row[0].midX, face.midX, accuracy: 0.51, "\(name): centered")
+                            } else {
+                                XCTAssertLessThan(row[0].maxX, row[1].minX, "\(name): side by side, apart")
+                                XCTAssertEqual(face.midX - row[0].midX, row[1].midX - face.midX, accuracy: 0.51,
+                                               "\(name): the pair centered on the column")
+                                XCTAssertLessThan(row[1].midX - row[0].midX, face.width * 0.75,
+                                                  "\(name): the pair close enough to read as one place")
+                            }
+                        }
+                        let spoken = marks.map { ColumnKeyView.spokenMarks[shifted ? $0.shifted : $0.plain] ?? "?" }
+                        XCTAssertTrue(spoken.allSatisfy { key.accessibilityLabel?.contains($0) == true },
+                                      "\(name): VoiceOver says \(spoken) (\(key.accessibilityLabel ?? ""))")
+                        XCTAssertNotNil(key.accessibilityHint, "\(name): and that it is one key")
+                    }
+                    XCTAssertTrue((0..<7).allSatisfy { rig.column($0).markLabels.isEmpty }, "\(name): marks only on IK, OL, P")
+                    if shifted { rig.tap(rig.bottomKey(.shiftLeft)) }
+                }
+            }
+        }
+        // letters that type themselves: no mark where a touch types K, L or P
+        for rig in [ControllerRig(width: 375, online: false), retypingRig()] {
+            XCTAssertTrue(rig.session.typesLiterally)
+            for column in 7..<10 {
+                let key = rig.column(column)
+                XCTAssertTrue(key.markLabels.allSatisfy(\.isHidden), "split: no mark on \(key.letters.joined())")
+                XCTAssertEqual(key.accessibilityLabel, key.letters.joined(separator: " ").uppercased(),
+                               "split: VoiceOver says only the letters")
+            }
+        }
+    }
+
+    private func retypingRig() -> ControllerRig {
+        let rig = ControllerRig(width: 428, text: "a viação, ok")
+        _ = rig.host.select("viação")
+        rig.selectionChanged()
+        rig.root.strip.retypeChip.sendActions(for: .touchUpInside)
+        rig.layout()
+        return rig
+    }
+
+    func testTheOldEmptyPlacesAreTheirColumnWithNoPreference() throws {
+        for width in [428, 320] as [CGFloat] {
+            for shifted in [false, true] {
+                let rig = ControllerRig(width: width)
+                let traits = rig.view.traitCollection
+                var touched = ""
+                for place in markPlaces(rig) {
+                    let key = rig.column(place.column)
+                    let name = "\(Int(width))pt \(place.mark)\(shifted ? " Shift" : "")"
+                    let hit = rig.hit(place.point, in: key) as? ColumnKeyView
+                    XCTAssertEqual(hit?.column, place.column, "\(name): the mark's place is its column")
+                    if shifted { rig.session.shiftDown(PCKey.rightShift) }
+                    key.begin("finger", at: place.point)
+                    XCTAssertEqual(JSONValue.int(rig.pc.keys.last?["code"]), Int(NaimerColumns.pcCodes[place.column]),
+                                   "\(name): the column's PC key")
+                    XCTAssertEqual(JSONValue.int(rig.pc.keys.last?["mods"]), shifted ? 1 : 0, "\(name): Shift with it")
+                    assertColor(components(key.caps[0].shownColor, traits), components(Palette.lit, traits),
+                                "\(name): the whole column lights")
+                    key.end("finger")
+                    if shifted { rig.session.shiftUp(PCKey.rightShift) }
+                    touched += shifted ? NaimerColumns.shifted(place.mark) : place.mark
+                }
+                XCTAssertEqual(rig.host.text, "", "\(Int(width))pt: nothing typed before the PC answers")
+                rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+                XCTAssertEqual(rig.host.text, touched, "\(Int(width))pt: unanswered, the marks touched")
+            }
+        }
+
+        // the iPhone's decoder: the marks show at once, the decoder gets the columns' keys and its reading stands
+        let worker = ManualWorker()
+        let decoder = FakeDecoder()
+        let rig = ControllerRig(width: 320, online: false, mode: .local,
+                                localEngine: LocalEngine(worker: worker) { decoder })
+        XCTAssertFalse(rig.session.typesLiterally)
+        for place in markPlaces(rig) {
+            rig.column(place.column).begin("finger", at: place.point)
+            rig.column(place.column).end("finger")
+        }
+        XCTAssertEqual(rig.host.text, ",.;/'", "the marks touched, at once")
+        try saveShot(rig.snapshot(), "320-light-local-marks")
+        worker.runAll()
+        XCTAssertEqual(decoder.calls.last?.keys, "iohhh", "their columns' keys, as for i, o and p")
+        XCTAssertEqual(rig.host.text, "ioppp", "the decoder's reading replaces them: no preference for the marks")
     }
 
     // ---- touches
@@ -608,6 +739,7 @@ final class KeyboardControllerTests: XCTestCase {
         let directory = try shotsDirectory()
         let cases: [(name: String, width: CGFloat, style: UIUserInterfaceStyle, setup: (ControllerRig) -> Void)] = [
             ("428-light-online", 428, .light, { _ in }),
+            ("428-light-shift", 428, .light, { rig in rig.tap(rig.bottomKey(.shiftLeft)) }),
             ("428-dark-online", 428, .dark, { _ in }),
             ("428-light-pressed", 428, .light, { $0.column(4).begin("finger", at: $0.point(column: 4, row: 1)) }),
             ("428-dark-pressed", 428, .dark, { $0.column(8).begin("finger", at: $0.point(column: 8, row: 2)) }),
@@ -627,6 +759,8 @@ final class KeyboardControllerTests: XCTestCase {
             ("375-light-offline", 375, .light, { rig in rig.pc.current?.drop() }),
             ("375-dark-123", 375, .dark, { rig in rig.tap(rig.bottomKey(.plane)) }),
             ("320-light-online", 320, .light, { _ in }),
+            ("320-light-shift", 320, .light, { rig in rig.tap(rig.bottomKey(.shiftLeft)) }),
+            ("320-dark-online", 320, .dark, { _ in }),
         ]
         for item in cases {
             let rig = ControllerRig(width: item.width, style: item.style)

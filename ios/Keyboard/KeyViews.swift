@@ -126,21 +126,30 @@ class PressableView: UIView {
     func released() {}
 }
 
-/// One PC key: a column of the QWERTY rows (Q A Z … P) as a single control with a single face. Online, a touch anywhere
-/// in it (between its letters, in the empty part of I K, O L and P, in the gaps around it) lights the whole column and
-/// is the column's PC key. When letters type themselves (offline, retyping a word) its letters become separate keys in
-/// the same places and the touched row picks the letter.
+/// One PC key: a column of the QWERTY rows (Q A Z … P) as a single control with a single face. While the PC or the
+/// iPhone's decoder reads the columns, a touch anywhere in it (between its letters, in the gaps around it) lights the
+/// whole column and is the column's key, and the empty places under K, L and P show the marks the PC has on those keys
+/// (, . ; and / ' side by side; with Shift < > : ? "): the column reads them like its letters, with no preference. When
+/// letters type themselves (no PC and no decoder, retyping a word) its letters become separate keys in the same places,
+/// the touched row picks the letter, and no mark shows: K, L and P reach the bottom.
 final class ColumnKeyView: PressableView {
     let column: Int
     let letters: [String]
-    var onPress: (Int) -> Void = { _ in }
-    var onRelease: (Int) -> Void = { _ in }
+    /// The PC's marks of this column, one label each in `markLabels`.
+    let marks: [NaimerColumns.Mark]
+    /// What the touch shows and types if nothing reads the column (KeyGrid.reading); the column is what counts.
+    var onPress: (String) -> Void = { _ in }
+    var onRelease: (String) -> Void = { _ in }
 
     var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
         didSet { if grid != oldValue { setNeedsLayout() } }
     }
     var split = false {
-        didSet { if split != oldValue { syncCaps() } }
+        didSet {
+            guard split != oldValue else { return }
+            syncCaps()
+            updateLabels()
+        }
     }
     var uppercase = false {
         didSet { if uppercase != oldValue { updateLabels() } }
@@ -151,35 +160,41 @@ final class ColumnKeyView: PressableView {
 
     private(set) var caps: [KeyCap] = []
     private(set) var labels: [UILabel] = []
+    private(set) var markLabels: [UILabel] = []
     /// The row of the press under way (the touched letter's row when they are separate).
     private(set) var pressedRow: Int?
+    /// What the press under way showed.
+    private(set) var pressedReading: String?
+
+    /// What VoiceOver says for each mark.
+    static let spokenMarks: [Character: String] = [
+        ",": "vírgula", "<": "menor que", ".": "ponto", ">": "maior que", ";": "ponto e vírgula", ":": "dois-pontos",
+        "/": "barra", "?": "interrogação", "'": "apóstrofo", "\"": "aspas",
+    ]
 
     init(column: Int, letters: [String]) {
         self.column = column
         self.letters = letters
+        marks = NaimerColumns.marks.filter { $0.column == column }
         super.init(frame: .zero)
-        labels = letters.map { _ in
+        let makeLabel = { () -> UILabel in
             let label = UILabel()
             label.textAlignment = .center
             label.textColor = .label
             label.isUserInteractionEnabled = false
             return label
         }
-        labels.forEach { addSubview($0) }
+        labels = letters.map { _ in makeLabel() }
+        markLabels = marks.map { _ in makeLabel() }
+        (labels + markLabels).forEach { addSubview($0) }
         syncCaps()
-        updateLabels()
         isAccessibilityElement = true
         accessibilityTraits = .keyboardKey
         accessibilityIdentifier = "column-\(column)"
-        accessibilityLabel = letters.joined(separator: " ").uppercased()
+        updateLabels()
     }
 
     required init?(coder: NSCoder) { nil }
-
-    /// The row a touch at `point` means for this column (its last letter takes the rows below it).
-    func row(at point: CGPoint) -> Int {
-        min(grid.row(atY: point.y), letters.count - 1)
-    }
 
     private func syncCaps() {
         let wanted = split ? letters.count : 1
@@ -199,6 +214,21 @@ final class ColumnKeyView: PressableView {
             label.font = font
             label.text = uppercase ? letter.uppercased() : letter
         }
+        for (label, mark) in zip(markLabels, marks) {
+            label.font = font
+            label.text = String(uppercase ? mark.shifted : mark.plain)
+            label.isHidden = split
+        }
+        let spoken = letters.joined(separator: " ").uppercased()
+        if split || marks.isEmpty {
+            accessibilityLabel = spoken
+        } else {
+            let names = marks.map { Self.spokenMarks[uppercase ? $0.shifted : $0.plain] ?? String($0.plain) }
+            accessibilityLabel = ([spoken] + names).joined(separator: ", ")
+        }
+        accessibilityHint = split ? nil
+            : (marks.isEmpty ? "Uma tecla só: o modelo escolhe a letra"
+                             : "Uma tecla só: o modelo escolhe entre as letras e os sinais")
         setNeedsLayout()
     }
 
@@ -226,20 +256,38 @@ final class ColumnKeyView: PressableView {
             label.frame = CGRect(x: grid.columnGap / 2, y: grid.rowCenterY(row) - height / 2 - lift,
                                  width: max(0, width - grid.columnGap), height: height)
         }
+        // a mark sits on the baseline of the letters of its row (like the iOS 123 keys) and is centered on its ink's
+        // advance; two in one place are centered on the halves of the face a touch tells apart, close enough to read
+        // as one key and never past its edges
+        let face = grid.columnFace(slotWidth: width)
+        for row in Set(marks.map(\.row)) {
+            let indices = marks.indices.filter { marks[$0].row == row }
+            let widths = indices.map { markLabels[$0].intrinsicContentSize.width.rounded(.up) }
+            let widest = widths.max() ?? 0
+            let spread = indices.count > 1
+                ? min((widest + fontSize * 0.2) / 2, max(0, face.width / 2 - widest / 2 - 1)) : 0
+            for (k, index) in indices.enumerated() {
+                let center = face.midX + (indices.count > 1 ? (k == 0 ? -spread : spread) : 0)
+                markLabels[index].frame = CGRect(x: center - widths[k] / 2, y: grid.rowCenterY(row) - height / 2 - lift,
+                                                 width: widths[k], height: height)
+            }
+        }
     }
 
     override func pressed(at point: CGPoint) {
-        let row = row(at: point)
-        pressedRow = row
+        let reading = grid.reading(column: column, at: point, slotWidth: bounds.width, whole: !split)
+        pressedRow = min(grid.row(atY: point.y), letters.count - 1)
+        pressedReading = reading
         paint()
-        onPress(row)
+        onPress(reading)
     }
 
     override func released() {
-        guard let row = pressedRow else { return }
+        guard let reading = pressedReading else { return }
         pressedRow = nil
+        pressedReading = nil
         paint()
-        onRelease(row)
+        onRelease(reading)
     }
 }
 

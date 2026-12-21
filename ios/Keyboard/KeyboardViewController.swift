@@ -1,11 +1,12 @@
 // The iPhone keyboard: the PC's ten logical columns (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P) as ten tall keys
-// over the height of the three QWERTY rows, each one control with its letters stacked in their rows' places. Online a
-// touch anywhere in a column is that column's PC key, with no preference among its letters; the PC picks the word and
-// its accents. Without the PC (or without Full Access), a build that carries tiny/naimer.bin keeps the whole columns
-// and reads them on the iPhone itself (LocalDecoding.swift). With neither, or while a selected word is retyped, the
-// letters become separate keys in the same places and type themselves exactly. Selecting a word in any app shows real
-// PT-BR words with the same keys (viação ↔ viadão) and Redigitar. The logic is KeyboardSession; the views are
-// KeyViews; this wires them to iOS.
+// over the height of the three QWERTY rows, each one control with its letters stacked in their rows' places and, under
+// K, L and P, the marks the PC has on those keys (, . ; / '). Online a touch anywhere in a column is that column's PC
+// key, with no preference among its letters and marks; the PC picks the word, its accents and punctuation. Without the
+// PC (or without Full Access), a build that carries tiny/naimer.bin keeps the whole columns and reads them on the
+// iPhone itself (LocalDecoding.swift). With neither, or while a selected word is retyped, the letters become separate
+// keys in the same places and type themselves exactly (the marks are on the 123 plane). Selecting a word in any app
+// shows real PT-BR words with the same keys (viação ↔ viadão) and Redigitar. The logic is KeyboardSession; the views
+// are KeyViews; this wires them to iOS.
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
@@ -78,10 +79,9 @@ final class KeyboardViewController: UIInputViewController {
         session.onToast = { [weak self] text, seconds in self?.showToast(text, seconds: seconds) }
 
         for key in root.columns.keys {
-            let letters = key.letters
             let column = key.column
-            key.onPress = { [weak self] row in self?.session.press(.letter(letters[row], column: column)) }
-            key.onRelease = { [weak self] row in self?.session.release(.letter(letters[row], column: column)) }
+            key.onPress = { [weak self] reading in self?.session.press(.letter(reading, column: column)) }
+            key.onRelease = { [weak self] reading in self?.session.release(.letter(reading, column: column)) }
         }
         root.symbols = SymbolsPanel(keys: SymbolPlane.rows) { [unowned self] key in self.makeSymbolKey(key) }
         root.strip.onPick = { [weak self] candidate in self?.session.pick(candidate) }

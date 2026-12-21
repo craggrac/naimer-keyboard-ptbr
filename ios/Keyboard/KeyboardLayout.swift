@@ -117,6 +117,21 @@ struct KeyGrid: Equatable {
         return top...max(top, bottom)
     }
 
+    /// What a touch at `point` (in the slot's coordinates) of column `column` shows at first, and types if nothing
+    /// reads the column: the letter of the touched row. While the columns are whole (`whole`) the empty places under
+    /// K, L and P are the PC's marks of those keys (, . ; and / ' side by side: the touched side's); when letters type
+    /// themselves the column's last letter takes the rows below it. Either way the PC or the decoder gets the column,
+    /// with no preference among what it reads.
+    func reading(column: Int, at point: CGPoint, slotWidth: CGFloat, whole: Bool) -> String {
+        let letters = NaimerColumns.columnLetters[column]
+        let row = row(atY: point.y)
+        if row < letters.count { return letters[row] }
+        let marks = NaimerColumns.marks(column: column, row: row)
+        guard whole, !marks.isEmpty else { return letters[letters.count - 1] }
+        let side = Int((point.x / max(1, slotWidth) * CGFloat(marks.count)).rounded(.down))
+        return String(marks[min(marks.count - 1, max(0, side))].plain)
+    }
+
     /// A whole column's face, in its slot's coordinates.
     func columnFace(slotWidth: CGFloat) -> CGRect {
         CGRect(x: columnGap / 2, y: faceTop, width: max(0, slotWidth - columnGap), height: faceHeight)

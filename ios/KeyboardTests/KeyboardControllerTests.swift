@@ -3,7 +3,9 @@
 // (ios/tests/TestSupport.swift), so every check is about what the controller itself does: hit testing at the top,
 // middle, bottom and junctions of every column and of the ABC key, one key per press, answers, selection, the normal
 // keyboard (ABC, Redigitar: 26 keys of their own, Shift, a held delete, accents held, 123, 10 colunas) with and without
-// the PC, layout at 428 points and narrower, light and dark, no mark on any column, P in the middle of its face.
+// the PC, the digit row over the whole columns (each digit exactly; the strip in its place; gone sideways, literally, on
+// ABC and 123), layout at 428 points and narrower and sideways, light and dark, no mark on any column, the main letters
+// big on one line (P with them) and the others small over and under them.
 // testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
 // The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
 // carries tiny/naimer.bin (never in the public workflow), the real one on its background queue, measured: latency per
@@ -71,6 +73,19 @@ final class ControllerRig {
     }
 
     func column(_ index: Int) -> ColumnKeyView { root.columns.keys[index] }
+
+    var digitRow: DigitRowView {
+        guard let row = root.digits else { fatalError("no digit row") }
+        return row
+    }
+
+    /// The digit row's key for `digit` ("1" … "9", "0").
+    func digitKey(_ digit: String) -> KeyView {
+        guard let key = digitRow.keys.first(where: { $0.accessibilityIdentifier == "digit-\(digit)" }) else {
+            fatalError("no digit \(digit)")
+        }
+        return key
+    }
 
     func bottomKey(_ kind: BottomKey) -> KeyView {
         guard let key = root.bottom?.key(kind) else { fatalError("no \(kind) key") }
@@ -353,6 +368,19 @@ final class KeyboardControllerTests: XCTestCase {
                                       "\(name): \(label.text ?? "") inside its column")
                         XCTAssertGreaterThan(frame.midY, lastY + 30, "\(name): letters stacked in the rows' places")
                         lastY = frame.midY
+                        // the main letter big on the second row's line (P too), the others small and secondary
+                        let traits = rig.view.traitCollection
+                        if key.isHome(row) {
+                            XCTAssertEqual(label.font.pointSize, layout.homeFontSize, "\(name): \(label.text ?? "") big")
+                            XCTAssertEqual(frame.midY, key.convert(CGPoint(x: 0, y: grid.rowCenterY(1) - 1), to: rig.view).y,
+                                           accuracy: 0.01, "\(name): \(label.text ?? "") on the main letters' line")
+                            assertColor(components(label.textColor, traits), components(.label, traits),
+                                        "\(name): \(label.text ?? "") in the label color")
+                        } else {
+                            XCTAssertEqual(label.font.pointSize, layout.minorFontSize, "\(name): \(label.text ?? "") small")
+                            assertColor(components(label.textColor, traits), components(Palette.minorLetter, traits),
+                                        "\(name): \(label.text ?? "") secondary")
+                        }
                     }
                     // nothing but its letters on a column, with Shift too: no mark, no extra bar
                     let texts = key.subviews.compactMap { ($0 as? UILabel)?.text }
@@ -364,6 +392,28 @@ final class KeyboardControllerTests: XCTestCase {
                     }
                 }
                 XCTAssertEqual(previous?.maxX ?? 0, width - layout.columnGap / 2, accuracy: 0.01, "\(name): right margin")
+
+                // the digit row: 1 to 0, each face over its column's, one row gap above it, inside the keyboard
+                XCTAssertTrue(layout.digitsShown, name)
+                XCTAssertFalse(rig.digitRow.isHidden, "\(name): the digits over the whole columns")
+                XCTAssertEqual(rig.digitRow.keys.map { $0.label.text ?? "" }.joined(), "1234567890", name)
+                for (index, key) in rig.digitRow.keys.enumerated() {
+                    let face = key.convert(key.cap.frame, to: rig.view)
+                    let column = rig.column(index)
+                    let columnFace = column.convert(column.caps[0].frame, to: rig.view)
+                    XCTAssertEqual(face.minX, columnFace.minX, accuracy: 0.01, "\(name): digit \(index) over its column")
+                    XCTAssertEqual(face.maxX, columnFace.maxX, accuracy: 0.01, "\(name): digit \(index) as wide")
+                    XCTAssertEqual(columnFace.minY - face.maxY, layout.rowGap, accuracy: 0.01,
+                                   "\(name): one row gap between digit \(index) and its column")
+                    XCTAssertGreaterThan(face.minY, 0, "\(name): digit \(index) inside the keyboard")
+                    XCTAssertGreaterThanOrEqual(face.height, 30, "\(name): digit \(index) tall enough")
+                    XCTAssertEqual(key.label.font.pointSize, layout.digitFontSize, name)
+                    let label = key.convert(key.label.frame, to: rig.view)
+                    XCTAssertEqual(label.midX, face.midX, accuracy: 0.51, "\(name): digit \(index)'s label centered")
+                    XCTAssertEqual(label.midY, face.midY, accuracy: 0.51, "\(name): digit \(index)'s label centered")
+                    assertColor(components(key.cap.shownColor, rig.view.traitCollection),
+                                components(Palette.key, rig.view.traitCollection), "\(name): a digit is a key like a letter")
+                }
 
                 // the ABC key: one face under K, L and P, lined up with I K and P, one gap below them, down to Z's bottom
                 let abc = rig.abcKey
@@ -420,6 +470,8 @@ final class KeyboardControllerTests: XCTestCase {
                                    "\(Int(width))pt\(shifted ? " Shift" : ""): \(key.letters.joined()) only its letters")
                 }
                 XCTAssertEqual(rig.abcKey.label.text, "ABC", "ABC with Shift too")
+                XCTAssertEqual(rig.digitRow.keys.map { $0.label.text ?? "" }.joined(), "1234567890",
+                               "\(Int(width))pt: the digits the same with Shift")
             }
         }
     }
@@ -475,6 +527,133 @@ final class KeyboardControllerTests: XCTestCase {
             XCTAssertTrue(rig.view.hitTest(CGPoint(x: width / 2, y: boundary - 0.5), with: nil) is ColumnKeyView)
             XCTAssertTrue(rig.view.hitTest(CGPoint(x: width / 2, y: boundary + 0.5), with: nil) is KeyView)
             XCTAssertTrue(rig.view.hitTest(CGPoint(x: width / 2, y: rig.view.bounds.height - 0.5), with: nil) is KeyView)
+
+            // the digit row: every point of the band is the digit over it, down to where the columns begin
+            let digits = rig.digitRow
+            XCTAssertEqual(digits.frame.minY, 0, accuracy: 0.01, "\(Int(width))pt: the digits from the top edge")
+            XCTAssertEqual(digits.frame.maxY, panel.frame.minY, accuracy: 0.01, "\(Int(width))pt: down to the columns")
+            for (index, key) in digits.keys.enumerated() {
+                let slot = digits.grid.slot(index)
+                for x in [slot.minX + 0.5, slot.midX, slot.maxX - 0.5] {
+                    for y in [0.5, digits.grid.faceTop, digits.grid.faceBottom, digits.bounds.height - 0.5] as [CGFloat] {
+                        XCTAssertTrue(rig.hit(CGPoint(x: x, y: y), in: digits) === key,
+                                      "\(Int(width))pt: (\(x), \(y)) of the band is digit \(index)")
+                    }
+                    let below = (rig.hit(CGPoint(x: x, y: panel.frame.minY + 0.5), in: rig.view) as? ColumnKeyView)?.column
+                    XCTAssertEqual(below, index, "\(Int(width))pt: just under digit \(index), its column")
+                }
+            }
+        }
+    }
+
+    func testTheDigitRowTypesEachDigitExactlyAndGivesWayToTheStrip() throws {
+        // online: each digit its PC key, typed exactly when the PC lets it through, with Shift too
+        let rig = ControllerRig(width: 428, text: "a viação, ok")
+        rig.host.placeCursor(rig.host.text.count)
+        rig.scheduler.advance(0.2)
+        rig.selectionChanged()
+        for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] {
+            rig.tap(rig.digitKey(digit))
+            rig.pc.answer(rig.pc.keys.last ?? [:], way: "pass")
+        }
+        XCTAssertEqual(rig.host.text, "a viação, ok1234567890", "each digit exactly")
+        XCTAssertEqual(rig.pc.keys.suffix(10).map { JSONValue.int($0["code"]) ?? -1 },
+                       [18, 19, 20, 21, 23, 22, 26, 28, 25, 29], "each digit's PC key, as on the 123 plane")
+        XCTAssertEqual(rig.pc.keys.suffix(10).map { JSONValue.int($0["mods"]) ?? -1 }, Array(repeating: 0, count: 10))
+        let shift = rig.bottomKey(.shiftLeft)
+        shift.begin("thumb", at: CGPoint(x: shift.faceRect.midX, y: shift.faceRect.midY))
+        rig.tap(rig.digitKey("1"))
+        rig.pc.answer(rig.pc.keys.last ?? [:], way: "pass")
+        shift.end("thumb")
+        XCTAssertEqual(rig.host.text, "a viação, ok12345678901", "Shift held: 1, not !")
+        XCTAssertFalse(rig.session.typesLiterally, "the columns stay whole")
+
+        // a word selected: the strip in the digits' place, the columns where they were (not squeezed); a digit held
+        // as the strip comes lets go
+        let layout = rig.root.layout
+        let columnFaces = rig.root.columns.keys.map { $0.convert($0.caps[0].frame, to: rig.view) }
+        let held = rig.digitKey("7")
+        held.begin("finger", at: CGPoint(x: held.faceRect.midX, y: held.faceRect.midY))
+        rig.pc.answer(rig.pc.keys.last ?? [:], way: "pass")
+        let ups = rig.pc.current?.sent("up").count ?? 0
+        XCTAssertTrue(rig.host.select("viação"))
+        rig.selectionChanged()
+        XCTAssertTrue(rig.root.stripShown)
+        XCTAssertTrue(rig.digitRow.isHidden, "the strip replaces the digits")
+        XCTAssertEqual(rig.pc.current?.sent("up").count, ups + 1, "the digit held is released")
+        XCTAssertEqual(rig.root.strip.convert(rig.root.strip.faceRect, to: rig.view), layout.bandFace,
+                       "the strip exactly in the digits' band")
+        XCTAssertEqual(rig.root.columns.keys.map { $0.convert($0.caps[0].frame, to: rig.view) }, columnFaces,
+                       "the columns do not move or shrink")
+        let stripPoint = CGPoint(x: layout.bandFace.midX, y: layout.bandFace.midY)
+        XCTAssertFalse(rig.view.hitTest(stripPoint, with: nil) is KeyView, "no digit under the strip")
+        rig.host.placeCursor(rig.host.text.count)
+        rig.scheduler.advance(0.2)
+        rig.selectionChanged()
+        XCTAssertFalse(rig.root.stripShown)
+        XCTAssertFalse(rig.digitRow.isHidden, "the selection gone, the digits back")
+        XCTAssertEqual(rig.root.columns.keys.map { $0.convert($0.caps[0].frame, to: rig.view) }, columnFaces)
+
+        // ABC and 123: no digit row (123 has its own digits); back on the columns, the digits again
+        rig.tap(rig.abcKey)
+        rig.layout()
+        XCTAssertTrue(rig.digitRow.isHidden, "no digit row over the normal keyboard")
+        rig.tap(rig.bottomKey(.columns))
+        rig.layout()
+        XCTAssertFalse(rig.digitRow.isHidden)
+        rig.tap(rig.bottomKey(.plane))
+        rig.layout()
+        XCTAssertTrue(rig.digitRow.isHidden, "no digit row over the 123 plane")
+        rig.tap(rig.bottomKey(.plane))
+        rig.layout()
+        XCTAssertFalse(rig.digitRow.isHidden)
+        XCTAssertEqual(rig.view.bounds.height, KeyboardLayout.preferredHeight(width: 428), "one height in every mode")
+
+        // the iPhone's decoder: the digits at once and kept exactly
+        let worker = ManualWorker()
+        let decoder = FakeDecoder(words: ["venda"])
+        let local = ControllerRig(width: 375, online: false, mode: .local,
+                                  localEngine: LocalEngine(worker: worker) { decoder })
+        XCTAssertTrue(local.session.isLocal)
+        XCTAssertFalse(local.digitRow.isHidden, "the digits over the columns the iPhone reads")
+        for (column, row) in [(3, 1), (2, 1), (5, 1), (2, 2), (0, 0)] { local.tap(column: column, row: row) }
+        local.tap(local.bottomKey(.space))
+        for digit in ["2", "0", "2", "6"] { local.tap(local.digitKey(digit)) }
+        worker.runAll()
+        XCTAssertEqual(local.host.text, "venda 2026", "the decoder reads the letters; the digits stay exactly")
+        try saveShot(local.snapshot(), "375-light-local-digits")
+
+        // letters typing themselves: separate keys from the top, no digit row (the 123 plane has them)
+        let literal = ControllerRig(width: 375, online: false)
+        XCTAssertTrue(literal.session.typesLiterally)
+        XCTAssertTrue(literal.digitRow.isHidden, "literally: no digit row")
+        XCTAssertEqual(literal.root.columns.frame.minY, 0, accuracy: 0.01, "the letters from the top")
+    }
+
+    func testSidewaysTheDigitsGiveWayAndNothingIsCut() {
+        for width in [667, 926] as [CGFloat] {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let name = "\(Int(width))pt \(style == .dark ? "dark" : "light")"
+                let rig = ControllerRig(width: width, style: style)
+                let layout = rig.root.layout
+                XCTAssertTrue(layout.landscape, name)
+                XCTAssertTrue(rig.digitRow.isHidden, "\(name): sideways no room for the digits")
+                XCTAssertEqual(rig.root.columns.frame.minY, 0, accuracy: 0.01, "\(name): the columns from the top")
+                for key in rig.root.columns.keys {
+                    let face = key.convert(key.caps[0].frame, to: rig.view)
+                    XCTAssertTrue(rig.view.bounds.contains(face), "\(name): \(key.letters.joined()) inside the keyboard")
+                    for label in key.labels {
+                        let frame = key.convert(label.frame, to: rig.view)
+                        XCTAssertTrue(face.contains(CGPoint(x: frame.midX, y: frame.midY)),
+                                      "\(name): \(label.text ?? "") on its column")
+                        XCTAssertGreaterThanOrEqual(face.width, label.intrinsicContentSize.width,
+                                                    "\(name): \(label.text ?? "") not cut")
+                    }
+                }
+                for key in rig.root.bottom?.keys ?? [] {
+                    XCTAssertTrue(rig.view.bounds.contains(key.convert(key.cap.frame, to: rig.view)), "\(name): bottom row")
+                }
+            }
         }
     }
 
@@ -560,6 +739,7 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertTrue(rig.root.strip.candidates.contains("viadão"), "got \(rig.root.strip.candidates)")
         XCTAssertFalse(rig.root.strip.retypeChip.isHidden, "Redigitar is offered")
         XCTAssertFalse(rig.session.typesLiterally, "the columns stay whole")
+        XCTAssertTrue(rig.digitRow.isHidden, "the strip in the digits' place")
         let stripBottom = rig.root.strip.convert(rig.root.strip.faceRect, to: rig.view).maxY
         for key in rig.root.columns.keys {
             XCTAssertEqual(key.caps.count, 1)
@@ -833,6 +1013,12 @@ final class KeyboardControllerTests: XCTestCase {
         for width in [428, 375] as [CGFloat] {
             let rig = ControllerRig(width: width, online: false)
             XCTAssertTrue(rig.session.typesLiterally)
+            XCTAssertTrue(rig.digitRow.isHidden, "\(Int(width))pt: no digit row over separate letters")
+            for key in rig.root.columns.keys {
+                for label in key.labels {
+                    XCTAssertEqual(label.font.pointSize, rig.root.layout.letterFontSize, "separate letters all one size")
+                }
+            }
             var expected = ""
             for (index, letters) in NaimerColumns.columnLetters.enumerated() {
                 let key = rig.column(index)
@@ -1067,7 +1253,15 @@ final class KeyboardControllerTests: XCTestCase {
         cases += [
             ("428-light-pressed", 428, .light, { $0.column(4).begin("finger", at: $0.point(column: 4, row: 1)) }),
             ("428-dark-pressed-p", 428, .dark, { $0.column(9).begin("finger", at: $0.point(column: 9, row: 1)) }),
+            ("428-light-pressed-digit", 428, .light, { rig in
+                let key = rig.digitKey("5")
+                key.begin("finger", at: CGPoint(x: key.faceRect.midX, y: key.faceRect.midY))
+            }),
             ("375-light-online", 375, .light, { _ in }),
+            ("375-dark-online", 375, .dark, { _ in }),
+            ("375-light-alternatives", 375, .light, select),
+            ("667-light-sideways", 667, .light, { _ in }),
+            ("667-dark-sideways-alternatives", 667, .dark, select),
             ("375-dark-123", 375, .dark, { rig in rig.tap(rig.bottomKey(.plane)) }),
             ("375-light-abc-123", 375, .light, { rig in
                 abc(rig)
@@ -1119,14 +1313,39 @@ final class KeyboardControllerTests: XCTestCase {
                 assertColor(pixel(image, at: left), components(Palette.special, traits), tolerance: 0.05,
                             "\(item.name): ABC's face beside its label, a mode key's color")
                 guard let bitmap = Bitmap(image) else { return XCTFail("\(item.name): no pixels") }
-                // P alone in its two rows: its ink in the middle of its face, up and down and across
-                let inside = pFace.insetBy(dx: 1.5, dy: 7)
-                if let ink = bitmap.ink(in: inside, background: components(Palette.key, traits)) {
-                    XCTAssertEqual(ink.midY, pFace.midY, accuracy: 1.5, "\(item.name): P's ink in the middle (\(ink) in \(pFace))")
-                    XCTAssertEqual(ink.midX, pFace.midX, accuracy: 2.5, "\(item.name): P's ink centered (\(ink) in \(pFace))")
-                    XCTAssertGreaterThan(ink.height, 8, "\(item.name): P drawn (\(ink))")
+                // P with the main letters: its ink on A's line (the same x-height; with Shift the same cap height and
+                // baseline), centered across its face, and nothing above it
+                let mainBand: (ColumnKeyView) -> CGRect = { key in
+                    let face = key.convert(key.caps[0].frame, to: rig.view)
+                    let top = key.convert(CGPoint(x: 0, y: key.grid.junction(below: 0)), to: rig.view).y
+                    let bottom = key.convert(CGPoint(x: 0, y: key.grid.rowBottom(1)), to: rig.view).y
+                    return CGRect(x: face.minX + 1.5, y: top, width: face.width - 3, height: bottom - top)
+                }
+                let keyColor = components(Palette.key, traits)
+                if let pInk = bitmap.ink(in: mainBand(p), background: keyColor),
+                   let aInk = bitmap.ink(in: mainBand(rig.column(0)), background: keyColor) {
+                    XCTAssertEqual(pInk.minY, aInk.minY, accuracy: 1, "\(item.name): P on A's line (\(pInk) vs \(aInk))")
+                    if item.name.hasSuffix("-shift") {
+                        XCTAssertEqual(pInk.maxY, aInk.maxY, accuracy: 1, "\(item.name): P's baseline A's (\(pInk) vs \(aInk))")
+                    }
+                    XCTAssertEqual(pInk.midX, pFace.midX, accuracy: 2.5, "\(item.name): P's ink centered (\(pInk) in \(pFace))")
+                    XCTAssertGreaterThan(pInk.height, 10, "\(item.name): P drawn big (\(pInk))")
                 } else {
-                    XCTFail("\(item.name): no ink for P in \(pFace)")
+                    XCTFail("\(item.name): no ink for P or A")
+                }
+                let overP = CGRect(x: pFace.minX + 1.5, y: pFace.minY + 1.5, width: pFace.width - 3,
+                                   height: mainBand(p).minY - pFace.minY - 1.5)
+                XCTAssertNil(bitmap.ink(in: overP, background: keyColor), "\(item.name): no mark over P")
+                // the digits: keys over the columns, the keyboard between them and the columns
+                for (index, key) in rig.digitRow.keys.enumerated() {
+                    let face = key.convert(key.cap.frame, to: rig.view)
+                    assertColor(pixel(image, at: CGPoint(x: face.minX + 3, y: face.midY)), keyColor, tolerance: 0.05,
+                                "\(item.name): digit \(index) drawn as a key")
+                    let column = rig.column(index)
+                    let columnTop = column.convert(column.caps[0].frame, to: rig.view).minY
+                    assertColor(pixel(image, at: CGPoint(x: face.midX, y: (face.maxY + columnTop) / 2)),
+                                components(Palette.background, traits), tolerance: 0.05,
+                                "\(item.name): the keyboard between digit \(index) and its column")
                 }
                 // the ABC key's only ink is its label: no mark on the columns' old empty places
                 let abcInside = abcFace.insetBy(dx: 7, dy: 2)

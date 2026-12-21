@@ -138,21 +138,28 @@ checkEqual(NaimerColumns.columnLetters, [["q", "a", "z"], ["w", "s", "x"], ["e",
            "each column's letters, top row down")
 
 for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
-    for strip in [false, true] {
+    for (strip, digits) in [(false, false), (true, false), (false, true), (true, true)] {
         let height = KeyboardLayout.preferredHeight(width: width)
-        let layout = KeyboardLayout(width: width, height: height, stripShown: strip)
-        let name = "\(Int(width))pt\(strip ? " with strip" : "")"
+        let layout = KeyboardLayout(width: width, height: height, stripShown: strip, digits: digits)
+        let name = "\(Int(width))pt\(strip ? " with strip" : "")\(layout.digitsShown ? " with digits" : "")"
         let grid = layout.keysGrid
 
-        // touch areas tile the keyboard from top to bottom: no dead band between strip, columns and bottom row
-        checkClose(layout.stripArea.maxY, layout.keysArea.minY, "\(name): strip area meets the columns")
+        // touch areas tile the keyboard from top to bottom: no dead band between the band, columns and bottom row
+        checkClose(layout.bandArea.minY, 0, "\(name): the band from the top edge")
+        checkClose(layout.bandArea.maxY, layout.keysArea.minY, "\(name): the band's area meets the columns")
         checkClose(layout.keysArea.maxY, layout.bottomArea.minY, "\(name): columns meet the bottom row")
         checkClose(layout.bottomArea.maxY, height, "\(name): bottom row reaches the bottom")
-        if !strip { checkClose(layout.keysArea.minY, 0, "\(name): columns reach the top edge") }
+        if !layout.bandShown { checkClose(layout.keysArea.minY, 0, "\(name): columns reach the top edge") }
         checkClose(layout.keysFaceBottom + layout.rowGap, layout.bottomFaceTop, "\(name): one row gap above the bottom row")
         check(grid.faceTop > 0 && grid.faceBottom < grid.size.height, "\(name): column faces inside their area")
-        let minimumRow: CGFloat = layout.landscape ? (strip ? 25 : 38) : (strip ? 33 : 44)
+        let minimumRow: CGFloat = layout.landscape ? (layout.bandShown ? 25 : 38) : (layout.bandShown ? 34 : 44)
         check(grid.rowHeight >= minimumRow, "\(name): letters keep key-sized rows (\(grid.rowHeight))")
+        if layout.bandShown {
+            check(layout.bandFace.minY > 0 && layout.bandFace.maxY < layout.bandArea.maxY,
+                  "\(name): the band's face inside its area")
+            checkClose(layout.keysFaceTop - layout.bandFace.maxY, layout.rowGap,
+                       "\(name): one row gap between the band and the keys, as above the bottom row")
+        }
 
         // ten equal slots edge to edge; faces one gap apart, half a gap from the screen edges
         var x: CGFloat = 0
@@ -207,7 +214,7 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
               "\(name): the ABC face inside its touch area")
         if !layout.landscape {
             check(abc.height >= 44, "\(name): ABC touch area at least 44 points tall in portrait (\(abc.height))")
-            if !strip { check(abcFace.height >= 44, "\(name): its face too, without the strip (\(abcFace.height))") }
+            if !layout.bandShown { check(abcFace.height >= 44, "\(name): its face too, without the band (\(abcFace.height))") }
         }
         let ys: [CGFloat] = [0, grid.faceTop, grid.rowCenterY(0), grid.junction(below: 0), grid.rowCenterY(1),
                              grid.rowBottom(1), grid.junction(below: 1) - 0.01, grid.junction(below: 1),
@@ -326,6 +333,77 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
 checkEqual(KeyboardLayout.preferredHeight(width: 428), 244, "iPhone 13 Pro Max keyboard height")
 checkEqual(KeyboardLayout.preferredHeight(width: 375), 234, "narrow iPhone keyboard height")
 checkEqual(KeyboardLayout.preferredHeight(width: 926), 196, "sideways: a lower keyboard")
+
+// ---- the whole columns' letters and the digit row over them
+
+var homeLetters = ""
+for (column, letters) in NaimerColumns.columnLetters.enumerated() {
+    let home = KeyboardLayout.homeLetter(count: letters.count)
+    homeLetters += letters[home]
+    checkEqual(KeyboardLayout.wholeRow(letter: home, count: letters.count), 1,
+               "\(letters.joined()): its main letter on the second row's line")
+    for index in letters.indices where index != home {
+        checkEqual(KeyboardLayout.wholeRow(letter: index, count: letters.count), index,
+                   "\(letters.joined()): \(letters[index]) small in its own row's place")
+        check(index < KeyboardLayout.rows(ofColumn: column), "\(letters.joined()): \(letters[index]) on its column's face")
+    }
+}
+checkEqual(homeLetters, "asdfghjklp", "the big letters: A S D F G H J K L, and P with them")
+checkEqual(DigitRow.keys.map { key -> String in
+    if case let .symbol(text, code, shift) = key, !shift, let code { return "\(text)\(code)" }
+    return "?"
+}, ["118", "219", "320", "421", "523", "622", "726", "828", "925", "029"],
+           "the digit row: 1 to 0, each on its Mac key code, with no Shift of its own")
+
+for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
+    let height = KeyboardLayout.preferredHeight(width: width)
+    let withDigits = KeyboardLayout(width: width, height: height, stripShown: false, digits: true)
+    let withStrip = KeyboardLayout(width: width, height: height, stripShown: true, digits: true)
+    let stripOnly = KeyboardLayout(width: width, height: height, stripShown: true)
+    let bare = KeyboardLayout(width: width, height: height, stripShown: false)
+    let name = "\(Int(width))pt"
+    check(!withStrip.digitsShown, "\(name): a selected word's strip takes the digits' place")
+    checkEqual(withStrip.keysGrid, stripOnly.keysGrid, "\(name): the strip the same with or without digits wanted")
+    check(!bare.digitsShown, "\(name): no digits unless the whole columns are up")
+    if withDigits.landscape {
+        check(!withDigits.digitsShown, "\(name): sideways the digits give their room to the letters (123 has them)")
+        checkEqual(withDigits.keysGrid, bare.keysGrid, "\(name): sideways the columns as tall as without digits")
+    } else {
+        check(withDigits.digitsShown, "\(name): the digits over the whole columns")
+        checkEqual(withDigits.keysGrid, withStrip.keysGrid, "\(name): digits or strip, the columns do not move or shrink")
+        checkClose(withDigits.keysFaceTop - bare.keysFaceTop, 42, "\(name): the digit row takes 42 points")
+        checkEqual(withDigits.bandFace, withStrip.bandFace, "\(name): the strip's face exactly the digits' band")
+        let digits = withDigits.digitsGrid
+        let columns = withDigits.keysGrid
+        check(digits.faceHeight >= 30, "\(name): digit keys tall enough (\(digits.faceHeight))")
+        checkClose(digits.size.height, withDigits.bandArea.height, "\(name): digits touched over the whole band")
+        for index in 0..<10 {
+            let slot = digits.slot(index)
+            checkClose(slot.minX, columns.slot(index).minX, "\(name): digit \(index) over its column")
+            checkClose(slot.width, columns.slot(index).width, "\(name): digit \(index) as wide as its column")
+            check(slot.width - withDigits.columnGap >= 26, "\(name): digit \(index)'s face wide enough")
+            for x in [slot.minX + 0.01, slot.midX, slot.maxX - 0.01] {
+                checkEqual(digits.index(atX: x), index, "\(name): x \(x) is digit \(index)")
+            }
+            if index > 0 { checkEqual(digits.index(atX: slot.minX), index, "\(name): a junction goes to the right digit") }
+        }
+        checkEqual(digits.index(atX: -3), 0, "\(name): left of the edge: 1")
+        checkEqual(digits.index(atX: width + 3), 9, "\(name): right of the edge: 0")
+    }
+
+    // the letters of a whole column, as drawn: the main one big on the second row's line, the others small in their
+    // rows' places, clear of it and inside the face, at every width with digits, strip or neither
+    for layout in [withDigits, withStrip, bare] {
+        let grid = layout.keysGrid
+        check((24...26).contains(layout.homeFontSize), "\(name): main letters 24 to 26 points (\(layout.homeFontSize))")
+        check((15...16).contains(layout.minorFontSize), "\(name): the others 15 or 16 (\(layout.minorFontSize))")
+        let apart = grid.rowCenterY(1) - grid.rowCenterY(0)
+        check(apart >= 0.75 * (layout.homeFontSize + layout.minorFontSize),
+              "\(name): the small letters clear of the big one (\(apart) apart)")
+        check(grid.rowHeight / 2 >= layout.homeFontSize / 2, "\(name): K, L and P inside their faces over the ABC key")
+        check(grid.rowHeight / 2 >= layout.minorFontSize / 2, "\(name): Q … O and Z … M inside the faces")
+    }
+}
 
 // ---- one press per touch
 
@@ -1311,6 +1389,47 @@ func spin(_ seconds: TimeInterval = 20, until done: () -> Bool) -> Bool {
     return true
 }
 
+// the digit row: each digit exactly as touched, whoever reads the columns, with Shift too; never read as a letter
+do {
+    let rig = Rig()
+    for key in DigitRow.keys {
+        rig.tap(key)
+        rig.pc.answer(rig.lastKey, way: "pass")
+    }
+    checkEqual(rig.host.text, "1234567890", "online: each digit the PC lets through, as touched")
+    checkEqual(rig.pc.keys.map { JSONValue.int($0["code"]) ?? -1 }, [18, 19, 20, 21, 23, 22, 26, 28, 25, 29],
+               "online: each digit its own PC key, as on the 123 plane")
+    checkEqual(rig.pc.keys.map { JSONValue.int($0["mods"]) ?? -1 }, Array(repeating: 0, count: 10), "with no Shift")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.tap(DigitRow.keys[0])
+    rig.pc.answer(rig.lastKey, way: "pass")
+    rig.session.shiftUp(PCKey.leftShift)
+    checkEqual(rig.host.text, "12345678901", "Shift held: 1 is still 1, not !")
+    rig.tap(DigitRow.keys[1])
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "123456789012", "a PC that never answers: the digit typed as touched")
+}
+do {
+    let (worker, decoder, engine) = localEngine(["venda"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq ")
+    for key in DigitRow.keys.prefix(2) { rig.tap(key) }
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.tap(DigitRow.keys[2])
+    rig.tap(DigitRow.keys[9])
+    checkEqual(rig.host.text, "fdhcq 1230", "on the iPhone: the digits at once, as touched, Shift or not")
+    worker.runAll()
+    check(decoder.calls.last?.keys.hasSuffix(" 1230") == true, "the decoder reads the digits as themselves")
+    checkEqual(rig.host.text, "venda 1230", "the decoder reads the letters; the digits stay exactly")
+}
+do {
+    let rig = Rig(online: false, fullAccess: false)
+    check(rig.session.typesLiterally, "no PC, no decoder: literal")
+    for key in DigitRow.keys { rig.tap(key) }
+    checkEqual(rig.host.text, "1234567890", "literally: each digit as touched")
+}
+
 /// A person's thumb, the same every run: splitmix64 from a seed.
 struct Hand {
     var seed: UInt64
@@ -1332,13 +1451,18 @@ extension Rig {
     @discardableResult
     func touch(_ text: String, hand: inout Hand, after: () -> Void = {}) -> String {
         let width: CGFloat = 390
-        let grid = KeyboardLayout(width: width, height: KeyboardLayout.preferredHeight(width: width), stripShown: false).keysGrid
+        let grid = KeyboardLayout(width: width, height: KeyboardLayout.preferredHeight(width: width), stripShown: false,
+                                  digits: true).keysGrid
         var shown = ""
         for character in text {
             switch character {
             case " ":
                 tap(.space)
                 shown.append(" ")
+            case "0"..."9":
+                // the digit row: 1 to 9, then 0
+                tap(DigitRow.keys[(Int(String(character))! + 9) % 10])
+                shown.append(character)
             case ",":
                 tap(.symbol(",", code: 43, shift: false))
                 shown.append(",")
@@ -1442,6 +1566,21 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         check(touched != lines, "tiny: the touches alone do not spell the lines (\(touched))")
         checkEqual(rig.host.text, lines.joined(separator: "\n") + "\n", "tiny: each line read back in PT-BR, accents included")
         checkEqual(rig.sent.count, 0, "tiny: nothing went to a PC")
+    }
+
+    // digits in a line of letters, from the digit row: each exactly where it was touched; no letter becomes a digit
+    do {
+        let worker = ManualWorker()
+        let rig = Rig(online: false, fullAccess: false, local: realEngine(worker))
+        var hand = Hand(seed: 0xD161)
+        let line = "chego 19h30 com 2 amigos"
+        rig.touch(line, hand: &hand)
+        worker.runAll()
+        let typed = Array(rig.host.text)
+        checkEqual(typed.count, line.count, "tiny: one character per key, digits included (\(rig.host.text))")
+        for (index, (got, want)) in zip(typed, line).enumerated() where got.isNumber || want.isNumber {
+            checkEqual(got, want, "tiny: character \(index) of \(rig.host.text): digits exactly, letters never digits")
+        }
     }
 
     // a correction by hand: an alternative picked for a word the decoder read otherwise comes back for the same keys
@@ -1704,6 +1843,15 @@ if let pc = HarnessPC() {
     checkEqual(pc.core("key").count, keysSent + 1, "protocol: the first column touched after 10 colunas reaches it")
     checkEqual(host.text.count, "viadão qok!".count + 1, "protocol: and its answer is typed (\(host.text))")
     check(host.text.hasPrefix("viadão qok!"), "protocol: after the normal keyboard's text")
+    let beforeDigits = host.text
+    for key in DigitRow.keys.prefix(2) {
+        session.press(key)
+        session.release(key)
+        pc.wait("the answer to a digit") { session.pendingCount == 0 }
+    }
+    checkEqual(host.text, beforeDigits + "12", "protocol: the digit row's keys typed exactly through naimer_linux.py")
+    checkEqual(pc.core("key").suffix(2).map { JSONValue.int($0["code"]) ?? -1 }, [18, 19],
+               "protocol: naimer-core got the digits' keys")
     let beforeDrop = host.text
 
     session.press(.letter("p", column: 9))

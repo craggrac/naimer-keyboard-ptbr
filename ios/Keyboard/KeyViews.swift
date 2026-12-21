@@ -36,6 +36,13 @@ enum Palette {
     static let chip = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.330, alpha: 1) : .white
     }
+    /// The small letters over and under a whole column's main one: iOS's secondary label, a little firmer so they
+    /// still read at a glance on the key (and on it lit).
+    static let minorLetter = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.922, green: 0.922, blue: 0.961, alpha: 0.72)
+            : UIColor(red: 0.235, green: 0.235, blue: 0.263, alpha: 0.72)
+    }
     static let accent = UIColor.systemOrange
     static let accentPressed = UIColor { traits in
         traits.userInterfaceStyle == .dark
@@ -143,10 +150,12 @@ class PressableView: UIView {
 }
 
 /// One PC key: a column of the QWERTY rows (Q A Z … U J M over the three rows, I K, O L and P over the first two, above
-/// the ABC key) as a single control with a single face. Online, a touch anywhere in it (between its letters, in the
-/// gaps around it) lights the whole column and is the column's PC key. When letters type themselves (no PC and no
-/// decoder) its letters become separate keys in the same places and the touched row picks the letter. P, alone in its
-/// two rows, sits optically in the middle of its face.
+/// the ABC key) as a single control with a single face. Whole (the PC or the iPhone reads it), a touch anywhere in it
+/// (between its letters, in the gaps around it) lights the whole column and is the column's PC key; its home-row
+/// letter is the big one (A S D F G H J K L, and P beside them, all on one line), the others small in their rows' places
+/// over and under it (E over D, C under it). When letters type themselves (no PC and no decoder) its letters become
+/// separate keys in the same places, all one size, and the touched row picks the letter; P, alone in its two rows,
+/// sits optically in the middle of its face.
 final class ColumnKeyView: PressableView {
     let column: Int
     let letters: [String]
@@ -159,13 +168,25 @@ final class ColumnKeyView: PressableView {
         didSet { if grid != oldValue { setNeedsLayout() } }
     }
     var split = false {
-        didSet { if split != oldValue { syncCaps() } }
+        didSet {
+            guard split != oldValue else { return }
+            syncCaps()
+            updateLabels()
+        }
     }
     var uppercase = false {
         didSet { if uppercase != oldValue { updateLabels() } }
     }
+    /// The letters' size when they are separate keys.
     var fontSize: CGFloat = 24 {
         didSet { if fontSize != oldValue { updateLabels() } }
+    }
+    /// The main letter's size on the whole column, and the others'.
+    var homeFontSize: CGFloat = 26 {
+        didSet { if homeFontSize != oldValue { updateLabels() } }
+    }
+    var minorFontSize: CGFloat = 16 {
+        didSet { if minorFontSize != oldValue { updateLabels() } }
     }
 
     private(set) var caps: [KeyCap] = []
@@ -221,10 +242,21 @@ final class ColumnKeyView: PressableView {
         setNeedsLayout()
     }
 
+    /// Whether label `index` is the column's main letter (the big one while the column is whole).
+    func isHome(_ index: Int) -> Bool { index == KeyboardLayout.homeLetter(count: letters.count) }
+
     private func updateLabels() {
-        let font = UIFont.systemFont(ofSize: fontSize, weight: .regular)
-        for (label, letter) in zip(labels, letters) {
-            label.font = font
+        for (index, (label, letter)) in zip(labels, letters).enumerated() {
+            if split {
+                label.font = .systemFont(ofSize: fontSize, weight: .regular)
+                label.textColor = .label
+            } else if isHome(index) {
+                label.font = .systemFont(ofSize: homeFontSize, weight: .medium)
+                label.textColor = .label
+            } else {
+                label.font = .systemFont(ofSize: minorFontSize, weight: .regular)
+                label.textColor = Palette.minorLetter
+            }
             label.text = uppercase ? letter.uppercased() : letter
         }
         setNeedsLayout()
@@ -247,15 +279,17 @@ final class ColumnKeyView: PressableView {
         } else if let cap = caps.first {
             cap.frame = grid.columnFace(slotWidth: width, rows: rows)
         }
-        let height = (fontSize * 1.35).rounded(.up)
         let face = grid.columnFace(slotWidth: width, rows: rows)
-        for (row, label) in labels.enumerated() {
+        for (index, label) in labels.enumerated() {
+            let font = label.font ?? .systemFont(ofSize: fontSize)
+            let height = (font.pointSize * 1.35).rounded(.up)
             let centerY: CGFloat
-            if letters.count == 1, rows > 1, let font = label.font, let text = label.text {
+            if split, letters.count == 1, rows > 1, let text = label.text {
                 // P alone in two rows: its ink, not its line, in the middle of the face
                 centerY = face.midY - Self.inkOffset(text, font: font)
             } else {
-                // lowercase letters sit a point above the row's middle, as on the iOS keys
+                // in its row's place (whole, P with the main letters); lowercase a point above the middle, as on iOS
+                let row = split ? index : KeyboardLayout.wholeRow(letter: index, count: letters.count)
                 centerY = grid.rowCenterY(row) - (uppercase ? 0 : 1)
             }
             label.frame = CGRect(x: grid.columnGap / 2, y: centerY - height / 2,
@@ -283,7 +317,7 @@ final class ColumnKeyView: PressableView {
 final class ColumnsPanel: UIView {
     let keys: [ColumnKeyView]
     /// Opens the normal keyboard ("Corrigir com teclado normal").
-    let abcKey = KeyView(title: "ABC", style: .special, fontSize: 18)
+    let abcKey = KeyView(title: "ABC", style: .special, fontSize: 18, weight: .medium)
     var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
         didSet { if grid != oldValue { setNeedsLayout() } }
     }
@@ -349,12 +383,13 @@ final class KeyView: PressableView {
         didSet { if lit != oldValue { paint() } }
     }
 
-    init(title: String?, symbol: String? = nil, litSymbol: String? = nil, style: Style, fontSize: CGFloat) {
+    init(title: String?, symbol: String? = nil, litSymbol: String? = nil, style: Style, fontSize: CGFloat,
+         weight: UIFont.Weight = .regular) {
         self.style = style
         super.init(frame: .zero)
         addSubview(cap)
         label.text = title
-        label.font = .systemFont(ofSize: fontSize, weight: .regular)
+        label.font = .systemFont(ofSize: fontSize, weight: weight)
         label.textAlignment = .center
         label.textColor = .label
         label.adjustsFontSizeToFitWidth = true
@@ -448,6 +483,48 @@ final class BottomRowView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, isUserInteractionEnabled, self.point(inside: point, with: event), !keys.isEmpty else { return nil }
         return keys[row.index(atX: point.x, width: bounds.width)]
+    }
+
+    func cancelPresses() { keys.forEach { $0.cancelPress() } }
+}
+
+/// The digit row over the whole columns (DigitRow): 1 to 9 and 0, each in its column's slot, its face as tall as the
+/// band's. Every point of the band is the digit over it, out to the screen edges, down to where the columns' areas
+/// begin.
+final class DigitRowView: UIView {
+    let keys: [KeyView]
+    var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
+        didSet { if grid != oldValue { setNeedsLayout() } }
+    }
+    var fontSize: CGFloat = 20 {
+        didSet {
+            guard fontSize != oldValue else { return }
+            keys.forEach { $0.label.font = .systemFont(ofSize: fontSize, weight: .regular) }
+        }
+    }
+
+    init(makeKey: (TypedKey) -> KeyView) {
+        keys = DigitRow.keys.map(makeKey)
+        super.init(frame: .zero)
+        isMultipleTouchEnabled = true
+        keys.forEach { addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for (index, key) in keys.enumerated() {
+            let slot = grid.slot(index)
+            key.frame = slot
+            key.faceRect = CGRect(x: grid.columnGap / 2, y: grid.faceTop, width: max(0, slot.width - grid.columnGap),
+                                  height: grid.faceHeight)
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, self.point(inside: point, with: event), !keys.isEmpty else { return nil }
+        return keys[grid.index(atX: point.x, of: keys.count)]
     }
 
     func cancelPresses() { keys.forEach { $0.cancelPress() } }
@@ -872,7 +949,7 @@ final class StripView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         face.frame = faceRect
-        let inner = CGRect(origin: .zero, size: faceRect.size).insetBy(dx: 4, dy: 4)
+        let inner = CGRect(origin: .zero, size: faceRect.size).insetBy(dx: 4, dy: 3)
         let actionWidth = retypeChip.isHidden ? 0 : min(inner.width / 2, retypeChip.preferredWidth)
         retypeChip.frame = CGRect(x: inner.maxX - actionWidth, y: inner.minY, width: actionWidth, height: inner.height)
         let rest = CGRect(x: inner.minX, y: inner.minY, width: max(0, inner.width - actionWidth - 6), height: inner.height)
@@ -922,12 +999,24 @@ final class ToastView: UIView {
     }
 }
 
-/// The whole keyboard: strip (while a word is selected), the ten columns and the ABC key, the normal keyboard or the
-/// 123 plane, the bottom row, a toast.
+/// The whole keyboard: the band (the digits over the whole columns, or the strip while a word is selected), the ten
+/// columns and the ABC key, the normal keyboard or the 123 plane, the bottom row, a toast.
 final class KeyboardRootView: UIView {
     let strip = StripView()
     let columns = ColumnsPanel()
     let toast = ToastView()
+    /// The digits over the whole columns.
+    var digits: DigitRowView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let digits { insertSubview(digits, aboveSubview: strip) }
+            setNeedsLayout()
+        }
+    }
+    /// The columns are whole (the PC or the iPhone reads them): the digits are wanted over them.
+    var columnsWhole = false {
+        didSet { if columnsWhole != oldValue { setNeedsLayout() } }
+    }
     var symbols: SymbolsPanel? {
         didSet {
             oldValue?.removeFromSuperview()
@@ -978,7 +1067,8 @@ final class KeyboardRootView: UIView {
     required init?(coder: NSCoder) { nil }
 
     var layout: KeyboardLayout {
-        KeyboardLayout(width: bounds.width, height: bounds.height, stripShown: stripShown)
+        KeyboardLayout(width: bounds.width, height: bounds.height, stripShown: stripShown,
+                       digits: digits != nil && columnsWhole && !columns.isHidden)
     }
 
     private func syncPlane() {
@@ -986,16 +1076,29 @@ final class KeyboardRootView: UIView {
         columns.isHidden = symbolsUp || (showsExact && exactKeys != nil)
         exactKeys?.isHidden = symbolsUp || !showsExact
         symbols?.isHidden = !symbolsUp
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let layout = self.layout
-        strip.frame = layout.stripArea
-        strip.faceRect = layout.stripFace.offsetBy(dx: 0, dy: -layout.stripArea.minY)
+        strip.frame = layout.bandArea
+        strip.faceRect = layout.bandFace.offsetBy(dx: 0, dy: -layout.bandArea.minY)
+        if let digits {
+            // the strip takes their place, or the room is short, or the columns are not up: a digit held lets go
+            if !layout.digitsShown, !digits.isHidden { digits.cancelPresses() }
+            digits.isHidden = !layout.digitsShown
+            digits.frame = layout.bandArea
+            digits.grid = layout.digitsGrid
+            digits.fontSize = layout.digitFontSize
+        }
         columns.frame = layout.keysArea
         columns.grid = layout.keysGrid
-        for key in columns.keys { key.fontSize = layout.letterFontSize }
+        for key in columns.keys {
+            key.fontSize = layout.letterFontSize
+            key.homeFontSize = layout.homeFontSize
+            key.minorFontSize = layout.minorFontSize
+        }
         symbols?.frame = layout.keysArea
         symbols?.grid = layout.keysGrid
         if let exactKeys {
@@ -1013,6 +1116,7 @@ final class KeyboardRootView: UIView {
     }
 
     func cancelPresses() {
+        digits?.cancelPresses()
         columns.cancelPresses()
         exactKeys?.cancelPresses()
         symbols?.cancelPresses()

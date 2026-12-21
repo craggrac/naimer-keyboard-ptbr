@@ -45,12 +45,12 @@ final class FakeDecoder: SentenceDecoder {
         for word in words { if let keys = Self.keys(of: word) { self.words[keys] = word } }
     }
 
-    /// The compact keys of a lower-case word, Shift aside (its marks are keys too), nil if a character is on no column.
+    /// The compact keys of a lower-case word, nil if a character is on no column.
     static func keys(of word: String) -> String? {
         var out = ""
         for character in word.lowercased() {
-            guard let key = LocalRun.key(for: character) else { return nil }
-            out += key.lowercased()
+            guard let column = NaimerColumns.column(for: character) else { return nil }
+            out.append(LocalRun.columnKeys[column])
         }
         return out
     }

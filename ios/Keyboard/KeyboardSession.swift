@@ -1,6 +1,8 @@
 // The keyboard's typing logic without UIKit, so the Linux tests drive it with a fake field and the real PC protocol.
 // Online every key of a column is the same PC key (the PC picks the word and its accents); offline, without Full Access,
-// while the PC loads or types with 26 keys, or while a word is being retyped, the keys type their own QWERTY letters.
+// or while the PC loads or types with 26 keys, the keys type their own QWERTY letters. The ABC key (and Redigitar, on a
+// selected word) brings up the normal keyboard: every key types itself, with no PC and no decoder, until "10 colunas";
+// the ten columns' last keys are read first and the keys typed meanwhile wait behind them, so none is lost or moved.
 // Answers are matched to keys by id (ids start at random, so an answer meant for an earlier keyboard is never taken for
 // one of this one's keys) and applied only if nothing moved since the key: same field, same text around the cursor, no
 // selection. A key the PC does not answer in time is typed here, and the PC counts as stalled until it is heard again,
@@ -37,11 +39,11 @@ protocol TextHost: AnyObject {
 
 /// A key the person typed (Shift has its own calls).
 enum TypedKey: Equatable {
-    /// A letter of a column: on the letter plane, `letter` is the one at the touched row, or while the columns are
-    /// whole the mark in the touched place under K, L or P (the literal choice, what the field shows until the decoder
-    /// reads the column, and the fallback if the PC never answers; Shift makes it a capital or the shifted mark); on
-    /// the symbols plane, an accented letter.
+    /// A letter of a column: on the letter plane, `letter` is the one at the touched row (the literal choice, and the
+    /// fallback if the PC never answers); on the symbols plane, an accented letter.
     case letter(String, column: Int)
+    /// A letter of the normal keyboard (ABC), or the accent held on it: typed exactly (Shift makes it a capital).
+    case exact(String)
     /// Digits and punctuation: `code` is the PC key (nil: the PC has none, it is typed here), `shift` part of it.
     case symbol(String, code: UInt16?, shift: Bool)
     case space
@@ -49,12 +51,12 @@ enum TypedKey: Equatable {
     case delete
 }
 
-/// What shows above the keys: nothing, the alternatives of a selected word, or the retyping banner.
+/// What shows above the keys: nothing, or the alternatives of a selected word (with Redigitar on the ten columns).
 enum KeyboardStrip: Equatable {
     case none
     case alternatives(SelectionWord, candidates: [String])
-    /// Retyping a selected word literally: `armed` until its first letter replaces the selection.
-    case retyping(armed: Bool)
+    /// A word selected while the normal keyboard is up: its alternatives; the letters typed replace only the word.
+    case exact(SelectionWord, candidates: [String])
 }
 
 final class KeyboardSession {
@@ -67,11 +69,14 @@ final class KeyboardSession {
     var onStrip: (KeyboardStrip) -> Void = { _ in }
     /// Whether the letters type themselves (shown as separate keys) or are the PC's ten keys (ten whole columns).
     var onLiteral: (Bool) -> Void = { _ in }
+    /// Whether the normal keyboard (ABC) is up instead of the ten columns.
+    var onExact: (Bool) -> Void = { _ in }
     var onShift: (Bool) -> Void = { _ in }
     var onToast: (String, TimeInterval) -> Void = { _, _ in }
 
     private(set) var strip: KeyboardStrip = .none
     private(set) var typesLiterally = true
+    private(set) var typesExactly = false
     private(set) var shiftLit = false
     /// Full Access: without it the keyboard may not reach the PC and always types literally.
     var fullAccess = true
@@ -108,16 +113,10 @@ final class KeyboardSession {
         let candidates: [String]
     }
 
-    private struct Armed {
-        let full: String
-        let word: SelectionWord
-        let snapshot: Snapshot
-    }
-
-    private enum Literal {
-        case off
-        case armed(Armed)
-        case typing
+    /// The normal keyboard: `waiting` while the ten columns' last keys are still read (the PC's answers, the iPhone's
+    /// decoder), the keys typed meanwhile waiting behind them in order; `on` once they are read.
+    private enum Exact {
+        case off, waiting, on
     }
 
     private enum Phase: Equatable {
@@ -133,8 +132,12 @@ final class KeyboardSession {
     private var runLength = 0
     private var acceptPosts = false
     private var selection: Selection?
-    private var literal: Literal = .off
-    private var literalPCBroken = false
+    private var exact: Exact = .off
+    /// Keys of the normal keyboard typed while it is `waiting`, in order.
+    private var exactBacklog: [Edit] = []
+    private var exactWait: Scheduled?
+    /// The letters typed over a selected word on the normal keyboard: a correction by hand, learned when it ends.
+    private var corrected: [Character]?
     private var shiftsHeld: Set<UInt16> = []
     private var shiftAlone = false
     private var oneShot = false
@@ -159,8 +162,6 @@ final class KeyboardSession {
     /// Keys behind a return that waits for its run to be decoded, in order.
     private var localBacklog: [LocalInput] = []
     private var localWait: Scheduled?
-    /// The letters typed while a word is retyped (it is learned when retyping ends).
-    private var retyped: [Character] = []
 
     init(host: TextHost, link: Link, scheduler: Scheduler, local: LocalEngine? = nil,
          profile: LocalProfile = LocalProfile(), alternatives: @escaping (String) -> [String]) {
@@ -178,12 +179,13 @@ final class KeyboardSession {
     // ---- state the UI and the tests read
 
     var pendingCount: Int { pending.count }
-    var isRetyping: Bool { if case .off = literal { return false } else { return true } }
-    private var online: Bool { link.isReady && !isRetyping }
+    /// Keys of the normal keyboard waiting for the ten columns' last keys to be read.
+    var exactWaiting: Int { exactBacklog.count }
+    private var online: Bool { link.isReady && exact == .off }
     /// The iPhone's decoder is wanted: the build has it and the mode is not "Anterior".
     private var usesLocal: Bool { local != nil && mode != .pc }
-    /// The columns are read on the iPhone now: no PC to type for them, not retyping, the decoder not broken.
-    var isLocal: Bool { usesLocal && local?.state != .failed && !online && !isRetyping }
+    /// The columns are read on the iPhone now: no PC to type for them, the ten columns up, the decoder not broken.
+    var isLocal: Bool { usesLocal && local?.state != .failed && !online && exact == .off }
     /// Every key typed for the iPhone's decoder is decoded and typed (return included).
     var localSettled: Bool {
         localBacklog.isEmpty && !decodeBusy && (localRun.epoch != epoch || localRun.settled)
@@ -193,11 +195,19 @@ final class KeyboardSession {
     private var shiftActive: Bool { !shiftsHeld.isEmpty || oneShot }
     private var hostSelection: String { host.selected ?? "" }
 
+    /// After every event: the normal keyboard's waiting keys go once the columns' last keys are read, then what shows
+    /// is told to the views.
     private func publish() {
+        settleExact()
         let newStrip = currentStrip()
         if newStrip != strip {
             strip = newStrip
             onStrip(newStrip)
+        }
+        let exactly = exact != .off
+        if exactly != typesExactly {
+            typesExactly = exactly
+            onExact(exactly)
         }
         let literally = !online && !isLocal
         if literally != typesLiterally {
@@ -211,13 +221,14 @@ final class KeyboardSession {
     }
 
     private func currentStrip() -> KeyboardStrip {
-        switch literal {
-        case .armed: return .retyping(armed: true)
-        case .typing: return .retyping(armed: false)
-        case .off:
-            guard let selection, let word = selection.word else { return .none }
-            return .alternatives(word, candidates: selection.candidates)
-        }
+        guard let selection, let word = selection.word else { return .none }
+        return exact == .off ? .alternatives(word, candidates: selection.candidates)
+                             : .exact(word, candidates: selection.candidates)
+    }
+
+    /// A message over the bottom row, about who reads the columns: none while the normal keyboard is up.
+    private func tell(_ text: String, _ seconds: TimeInterval) {
+        if exact == .off { onToast(text, seconds) }
     }
 
     // ---- showing up and going away
@@ -227,14 +238,15 @@ final class KeyboardSession {
         epoch += 1
         cancelPending()
         selection = nil
-        literal = .off
-        literalPCBroken = false
+        // the normal keyboard stays up in a new field until "10 colunas"; keys of another field do not follow
+        exactBacklog.removeAll()
+        if exact == .waiting { exact = .on }
+        corrected = nil
         acceptPosts = false
         expected = snapshot()
         runLength = 0
         phase = .offline
         failureToasted = false
-        retyped.removeAll()
         // the weights load with the first key the iPhone decodes, not here: the PC may answer them all
         if usesLocal, let local {
             local.onState = { [weak self] state in self?.localChanged(state) }
@@ -247,10 +259,10 @@ final class KeyboardSession {
                 startRun()
             }
         } else if !fullAccess {
-            onToast(isLocal ? "Sem Acesso Total: o iPhone decide as palavras, sem PC"
-                            : "Sem Acesso Total: modo literal, sem PC", 3)
+            tell(isLocal ? "Sem Acesso Total: o iPhone decide as palavras, sem PC"
+                         : "Sem Acesso Total: modo literal, sem PC", 3)
         } else {
-            onToast(isLocal ? "Só no iPhone: o iPhone decide as palavras" : "Modelo local indisponível: modo literal", 1.4)
+            tell(isLocal ? "Só no iPhone: o iPhone decide as palavras" : "Modelo local indisponível: modo literal", 1.4)
         }
         refreshSelection()
         publish()
@@ -260,9 +272,12 @@ final class KeyboardSession {
         visible = false
         releaseAll()
         cancelPending()
+        learnCorrected()
         selection = nil
-        literal = .off
-        literalPCBroken = false
+        exactBacklog.removeAll()
+        exactWait?.cancel()
+        exactWait = nil
+        if exact == .waiting { exact = .on }
         oneShot = false
         link.stop()
         phase = .offline
@@ -302,16 +317,16 @@ final class KeyboardSession {
             if was == .ready { flushPendingLocally(resync: false) }
             if phase != was {
                 if phase == .keys26 {
-                    onToast("O PC está com 26 teclas: 3 toques no Alt direito dele voltam a 10", 3)
+                    tell("O PC está com 26 teclas: 3 toques no Alt direito dele voltam a 10", 3)
                 } else {
-                    onToast("PC conectado, carregando o modelo…", 2)
+                    tell("PC conectado, carregando o modelo…", 2)
                 }
             }
         case .stalled:
             phase = .stalled
             if was == .ready { flushPendingLocally(resync: false) }
             if was != .stalled {
-                onToast(isLocal ? "O PC não respondeu: o iPhone decide as palavras" : "O PC não respondeu: digitando aqui", 2)
+                tell(isLocal ? "O PC não respondeu: o iPhone decide as palavras" : "O PC não respondeu: digitando aqui", 2)
             }
         case let .failed(why):
             phase = .offline
@@ -322,11 +337,11 @@ final class KeyboardSession {
                 failureToasted = true
                 announced = false
                 if isLocal {
-                    onToast("Sem PC: o iPhone decide as palavras", 1.4)
+                    tell("Sem PC: o iPhone decide as palavras", 1.4)
                 } else if link.host.isEmpty {
-                    onToast("Abra o app Naimer e informe o PC; digitando literal", 3)
+                    tell("Abra o app Naimer e informe o PC; digitando literal", 3)
                 } else {
-                    onToast("Sem PC: modo literal (\(why))", 2.5)
+                    tell("Sem PC: modo literal (\(why))", 2.5)
                 }
             }
         }
@@ -337,16 +352,16 @@ final class KeyboardSession {
     private func startRun() {
         if !announced {
             announced = true
-            onToast("PC conectado", 1.4)
+            tell("PC conectado", 1.4)
         }
         // a return still waiting for the iPhone's decoder is typed before the PC takes over
         drainLocalBacklog(force: true)
         cancelPending()
         epoch += 1
         acceptPosts = false
-        if isRetyping {
+        if exact != .off {
+            // the normal keyboard is up: the PC keeps no line until "10 colunas"
             link.send(["t": "break", "why": "key"])
-            literalPCBroken = true
         } else if hostSelection.isEmpty {
             link.send(["t": "break", "why": "mouse"])
             sendAbove()
@@ -369,7 +384,7 @@ final class KeyboardSession {
         item.timeout.cancel()
         defer { if pending.isEmpty { runAfterPending() } }
         guard item.epoch == epoch, item.generation == link.generation, item.document == host.document,
-              link.isReady, !isRetyping, selection == nil, hostSelection.isEmpty else { return }
+              link.isReady, exact != .on, selection == nil, hostSelection.isEmpty else { return }
         guard verifyContext() else {
             externalChange()
             return
@@ -391,7 +406,7 @@ final class KeyboardSession {
     }
 
     private func applyPost(d: Int, text: String) {
-        guard acceptPosts, link.isReady, !isRetyping, selection == nil, hostSelection.isEmpty else { return }
+        guard acceptPosts, link.isReady, exact != .on, selection == nil, hostSelection.isEmpty else { return }
         guard verifyContext() else {
             externalChange()
             return
@@ -429,9 +444,10 @@ final class KeyboardSession {
         link.send(["t": "above", "before": now.before, "after": now.after])
     }
 
-    /// The text or the cursor moved, or another field took over: the PC starts over from what is there now.
+    /// The text or the cursor moved, or another field took over: the PC starts over from what is there now (not while
+    /// the normal keyboard is up: it gets the field when the ten columns come back).
     private func resync() {
-        if link.connected {
+        if link.connected, exact == .off {
             link.send(["t": "break", "why": "mouse"])
             sendAbove()
         } else {
@@ -462,7 +478,7 @@ final class KeyboardSession {
         pending.removeAll()
         let hadPending = !items.isEmpty
         var toDecoder: [LocalInput] = []
-        if hadPending, !isRetyping, verifyContext() {
+        if hadPending, exact != .on, verifyContext() {
             for item in items where item.epoch == epoch && item.document == host.document {
                 if isLocal {
                     toDecoder += item.local
@@ -492,15 +508,7 @@ final class KeyboardSession {
         cancelPending()
         epoch += 1
         acceptPosts = false
-        if case .typing = literal, snapshot().document == expected?.document {
-            // a word being retyped stays literal until space, return or Concluir: only the field is read again
-            expected = snapshot()
-            return
-        }
-        if case .typing = literal {
-            literal = .off
-            literalPCBroken = false
-        }
+        learnCorrected()
         resync()
     }
 
@@ -549,7 +557,7 @@ final class KeyboardSession {
             refreshSelection()
             return
         }
-        if selection != nil || isArmed {
+        if selection != nil {
             selectionEnded()
             return
         }
@@ -559,19 +567,13 @@ final class KeyboardSession {
         publish()
     }
 
-    private var isArmed: Bool { if case .armed = literal { return true } else { return false } }
-
     private func refreshSelection() {
         let selected = hostSelection
         guard !selected.isEmpty else {
-            if selection != nil || isArmed { selectionEnded() }
+            if selection != nil { selectionEnded() }
             return
         }
         if let selection, selection.full == selected {
-            if case let .armed(armed) = literal, snapshot() != armed.snapshot {
-                literal = .off
-                literalPCBroken = false
-            }
             publish()
             return
         }
@@ -579,8 +581,9 @@ final class KeyboardSession {
     }
 
     private func startSelection(_ selected: String) {
-        literal = .off
-        literalPCBroken = false
+        learnCorrected()
+        // keys of the normal keyboard still waiting were typed before the selection: they must not replace it
+        exactBacklog.removeAll()
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -592,10 +595,6 @@ final class KeyboardSession {
 
     private func selectionEnded() {
         selection = nil
-        if isArmed {
-            literal = .off
-            literalPCBroken = false
-        }
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -603,11 +602,11 @@ final class KeyboardSession {
         publish()
     }
 
-    // ---- the strip: alternatives and retyping
+    // ---- the strip and the normal keyboard
 
     /// Replaces the selected word with `candidate` (in the selection's case), keeping the punctuation around it.
     func pick(_ candidate: String) {
-        guard let selection, let word = selection.word, !isRetyping else { return }
+        guard let selection, let word = selection.word else { return }
         guard hostSelection == selection.full else {
             refreshSelection()
             return
@@ -625,74 +624,131 @@ final class KeyboardSession {
         publish()
     }
 
-    /// Redigitar: the next letters are typed exactly as touched; the first one replaces the selected word.
+    /// Redigitar: the normal keyboard comes up with the word still selected (nothing is deleted); the first letter
+    /// typed replaces only the word.
     func retype() {
-        guard let selection, let word = selection.word, !isRetyping else { return }
+        guard let selection, selection.word != nil, exact == .off else { return }
         guard hostSelection == selection.full else {
             refreshSelection()
             return
         }
-        cancelPending()
-        epoch += 1
-        acceptPosts = false
-        literal = .armed(Armed(full: selection.full, word: word, snapshot: snapshot()))
-        literalPCBroken = false
-        breakForLiteral()
-        publish()
+        enterExact()
     }
 
-    /// Cancelar (before the first letter: the word stays selected, with its alternatives) or Concluir (after it).
-    func endRetyping() {
-        switch literal {
-        case .off:
-            return
-        case .armed:
-            literal = .off
-            literalPCBroken = false
-            refreshSelection()
-        case .typing:
-            endLiteral()
+    /// The ABC key: the normal keyboard, whose keys type themselves (no PC, no decoder), until "10 colunas". The ten
+    /// columns' keys still being read are read first (at most `answerWait`); keys typed meanwhile wait behind them.
+    func enterExact() {
+        guard exact == .off else { return }
+        exact = .waiting
+        exactWait?.cancel()
+        exactWait = scheduler.after(Self.answerWait) { [weak self] in
+            self?.settleExact(force: true)
+            self?.publish()
         }
         publish()
     }
 
-    private func endLiteral() {
-        if case .typing = literal, let word = SelectionWord.parse(String(retyped)) { profile.learn(word.token) }
-        retyped.removeAll()
-        literal = .off
-        literalPCBroken = false
+    /// "10 colunas": the ten columns again, from the field as it is (the PC, or the iPhone's decoder, reads it anew).
+    func leaveExact() {
+        guard exact != .off else { return }
+        // keys still waiting are typed first: none is lost
+        settleExact(force: true)
+        learnCorrected()
+        exact = .off
         cancelPending()
         epoch += 1
         acceptPosts = false
         resync()
+        publish()
     }
 
-    private func breakForLiteral() {
-        guard link.connected, !literalPCBroken else { return }
-        link.send(["t": "break", "why": "key"])
-        literalPCBroken = true
-    }
-
-    private func typeFirstLiteral(_ text: String, armed: Armed) {
-        guard hostSelection == armed.full, snapshot() == armed.snapshot else {
-            // the selection moved under the keyboard: nothing is typed, its alternatives come back
-            literal = .off
-            literalPCBroken = false
-            refreshSelection()
-            return
+    /// The normal keyboard was waiting for the ten columns' last keys: once the PC has answered them and the iPhone's
+    /// decoder has read them (or, `force`, now: the PC's unanswered keys typed as touched, the decoder's run left as it
+    /// shows), the PC's line and the decoder's run end there and the keys typed meanwhile are typed, in order.
+    private func settleExact(force: Bool = false) {
+        guard exact == .waiting else { return }
+        if force {
+            if !pending.isEmpty { flushPendingLocally(resync: false) }
+            drainLocalBacklog(force: true)
+        } else {
+            guard pending.isEmpty, localBacklog.isEmpty, localRun.epoch != epoch || localRun.settled else { return }
         }
+        exactWait?.cancel()
+        exactWait = nil
+        exact = .on
         cancelPending()
+        // nothing the PC or the decoder says later reaches the field
+        if link.connected { link.send(["t": "break", "why": "key"]) }
         epoch += 1
         acceptPosts = false
+        expected = snapshot()
+        runLength = 0
+        let backlog = exactBacklog
+        exactBacklog.removeAll()
+        backlog.forEach(typeExact)
+    }
+
+    /// A key of the normal keyboard (or of the 123 plane while it is up): typed now, or behind the columns' last keys.
+    private func exactDown(_ edit: Edit) {
+        if exact == .waiting {
+            exactBacklog.append(edit)
+        } else {
+            typeExact(edit)
+        }
+    }
+
+    /// Types a key of the normal keyboard. Over a selected word a letter replaces only the word (spaces and
+    /// punctuation selected around it stay, the cursor before them) and starts a correction; any other key replaces
+    /// the whole selection, as on any keyboard (delete deletes it).
+    private func typeExact(_ edit: Edit) {
+        let selected = hostSelection
+        if selected.isEmpty {
+            noteCorrected(edit)
+            performLocal(edit)
+            return
+        }
+        learnCorrected()
         selection = nil
-        literal = .typing
-        retyped = Array(text)
         applying = true
-        host.insert(armed.word.replacingToken(with: text))
-        let back = armed.word.cursorOffsetBeforeSuffix
-        if back > 0 { host.moveCursor(by: -back) }
+        switch edit {
+        case let .text(text):
+            if Self.isWord(text), let word = SelectionWord.parse(selected) {
+                host.insert(word.replacingToken(with: text))
+                let back = word.cursorOffsetBeforeSuffix
+                if back > 0 { host.moveCursor(by: -back) }
+                corrected = Array(text)
+            } else {
+                host.insert(text)
+            }
+        case .delete:
+            host.deleteBackward()
+        }
         applying = false
+        runLength = 0
         noteLocalEdit()
+    }
+
+    private static func isWord(_ text: String) -> Bool {
+        !text.isEmpty && text.allSatisfy { $0.isLetter }
+    }
+
+    /// A key typed after a correction began: letters extend it, delete shortens it, anything else ends it.
+    private func noteCorrected(_ edit: Edit) {
+        guard let word = corrected else { return }
+        switch edit {
+        case let .text(text) where Self.isWord(text):
+            corrected = word + Array(text)
+        case .delete where !word.isEmpty:
+            corrected = Array(word.dropLast())
+        default:
+            learnCorrected()
+        }
+    }
+
+    /// A word typed over a selected word is kept for the decoder, as a picked alternative is.
+    private func learnCorrected() {
+        if let word = corrected, let parsed = SelectionWord.parse(String(word)) { profile.learn(parsed.token) }
+        corrected = nil
     }
 
     // ---- keys
@@ -701,6 +757,9 @@ final class KeyboardSession {
         switch key {
         case let .letter(letter, column):
             letterDown(letter, column: column)
+        case let .exact(letter):
+            let shifted = takeShift()
+            if exact != .off { exactDown(.text(shifted ? letter.uppercased() : letter)) }
         case let .symbol(text, code, shift):
             symbolDown(text, code: code, shift: shift)
         case .space:
@@ -717,6 +776,8 @@ final class KeyboardSession {
         switch key {
         case let .letter(_, column):
             keyUp(NaimerColumns.pcCodes[column])
+        case .exact:
+            break
         case let .symbol(_, code, _):
             if let code { keyUp(code) }
         case .space:
@@ -762,9 +823,11 @@ final class KeyboardSession {
         return shifted
     }
 
-    /// Typing over a selection (not retyping it): the selection goes first, as on any keyboard. True if it did.
+    /// Typing over a selection on the ten columns, or deleting one: the selection goes first, as on any keyboard. True
+    /// if it did.
     private func clearSelectionForTyping() -> Bool {
-        guard !isRetyping, !hostSelection.isEmpty else { return false }
+        guard !hostSelection.isEmpty else { return false }
+        learnCorrected()
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -779,9 +842,9 @@ final class KeyboardSession {
 
     private func letterDown(_ letter: String, column: Int) {
         let shifted = takeShift()
-        let typed = shifted ? NaimerColumns.shifted(letter) : letter
-        if case let .armed(armed) = literal {
-            typeFirstLiteral(typed, armed: armed)
+        let typed = shifted ? letter.uppercased() : letter
+        if exact != .off {
+            exactDown(.text(typed))
             return
         }
         _ = clearSelectionForTyping()
@@ -796,13 +859,10 @@ final class KeyboardSession {
                 local: inputs)
     }
 
-    /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter or mark touched
-    /// (the mark is a reading of the column like its letters, not a choice), or, for an accented letter of the 123
-    /// plane, the letter itself, kept as typed.
+    /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter touched, or, for an
+    /// accented letter of the 123 plane, the letter itself, kept as typed.
     private func letterInputs(_ letter: String, typed: String, column: Int, shifted: Bool) -> [LocalInput] {
-        let onColumn = NaimerColumns.columnLetters[column].contains(letter)
-            || NaimerColumns.marks.contains { $0.column == column && String($0.plain) == letter }
-        guard onColumn, let shown = typed.first else {
+        guard NaimerColumns.columnLetters[column].contains(letter), let shown = typed.first else {
             return LocalInput.pinned(typed)
         }
         let key = LocalRun.columnKeys[column]
@@ -811,8 +871,8 @@ final class KeyboardSession {
 
     private func symbolDown(_ text: String, code: UInt16?, shift: Bool) {
         let shifted = takeShift()
-        if isArmed {
-            endRetyping()
+        if exact != .off {
+            exactDown(.text(text))
             return
         }
         _ = clearSelectionForTyping()
@@ -842,8 +902,8 @@ final class KeyboardSession {
 
     private func whitespaceDown(_ text: String, code: UInt16) {
         let shifted = takeShift()
-        if isArmed {
-            endRetyping()
+        if exact != .off {
+            exactDown(.text(text))
             return
         }
         _ = clearSelectionForTyping()
@@ -852,19 +912,13 @@ final class KeyboardSession {
             sendKey(code: code, mods: shifted ? 1 : 0, own: .text(text), literal: .text(text), local: [input])
             return
         }
-        let retyping = isRetyping
         typeOffline(.text(text), [input])
-        if retyping { endLiteral() }
     }
 
     private func deleteDown() {
         let shifted = takeShift()
-        if isArmed {
-            endRetyping()
-            return
-        }
         // deleting a selection is the whole key: no repeat into the text before it
-        if clearSelectionForTyping() { return }
+        if exact != .waiting, clearSelectionForTyping() { return }
         deleteOnce(shifted: shifted, rep: false)
         deleteRepeat?.cancel()
         deleteRepeat = scheduler.after(Self.repeatDelay) { [weak self] in self?.repeatDelete() }
@@ -877,7 +931,9 @@ final class KeyboardSession {
     }
 
     private func deleteOnce(shifted: Bool, rep: Bool) {
-        if online {
+        if exact != .off {
+            exactDown(.delete)
+        } else if online {
             sendKey(code: PCKey.delete, mods: shifted ? 1 : 0, own: .delete, literal: .delete, local: [.delete], rep: rep)
         } else {
             typeOffline(.delete, [.delete])
@@ -889,21 +945,8 @@ final class KeyboardSession {
         if isLocal {
             local.forEach { localInput($0) }
         } else {
-            typeLiterally(edit)
+            performLocal(edit)
         }
-    }
-
-    private func typeLiterally(_ edit: Edit) {
-        if isRetyping {
-            breakForLiteral()
-            if case .typing = literal {
-                switch edit {
-                case let .text(text): retyped += text
-                case .delete: if !retyped.isEmpty { retyped.removeLast() }
-                }
-            }
-        }
-        performLocal(edit)
     }
 
     private func whenSettled(_ work: @escaping () -> Void) {
@@ -1057,7 +1100,7 @@ final class KeyboardSession {
     }
 
     private func localChanged(_ state: LocalEngine.State) {
-        if state == .failed, usesLocal, visible { onToast("O modelo local não carregou: modo literal", 2.5) }
+        if state == .failed, usesLocal, visible { tell("O modelo local não carregou: modo literal", 2.5) }
         publish()
     }
 }

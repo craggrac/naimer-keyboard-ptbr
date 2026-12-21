@@ -1,12 +1,12 @@
 // The iPhone keyboard: the PC's ten logical columns (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P) as ten tall keys
-// over the height of the three QWERTY rows, each one control with its letters stacked in their rows' places and, under
-// K, L and P, the marks the PC has on those keys (, . ; / '). Online a touch anywhere in a column is that column's PC
-// key, with no preference among its letters and marks; the PC picks the word, its accents and punctuation. Without the
-// PC (or without Full Access), a build that carries tiny/naimer.bin keeps the whole columns and reads them on the
-// iPhone itself (LocalDecoding.swift). With neither, or while a selected word is retyped, the letters become separate
-// keys in the same places and type themselves exactly (the marks are on the 123 plane). Selecting a word in any app
-// shows real PT-BR words with the same keys (viação ↔ viadão) and Redigitar. The logic is KeyboardSession; the views
-// are KeyViews; this wires them to iOS.
+// over the QWERTY rows, each one control with its letters stacked in their rows' places (I K, O L and P over the first
+// two rows), and the ABC key under K, L and P. Online a touch anywhere in a column is that column's PC key, with no
+// preference among its letters; the PC picks the word and its accents. Without the PC (or without Full Access), a
+// build that carries tiny/naimer.bin keeps the whole columns and reads them on the iPhone itself (LocalDecoding.swift).
+// With neither, the letters become separate keys in the same places and type themselves exactly. ABC (or Redigitar on a
+// selected word) brings up the normal keyboard, 26 letters of their own, until "10 colunas". Selecting a word in any
+// app shows real PT-BR words with the same keys (viação ↔ viadão) and Redigitar. The logic is KeyboardSession; the
+// views are KeyViews; this wires them to iOS.
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
@@ -35,6 +35,8 @@ final class KeyboardViewController: UIInputViewController {
     let root = KeyboardRootView()
     private var heightConstraint: NSLayoutConstraint?
     private var toastWork: DispatchWorkItem?
+    /// The bottom row has a globe (the phone has none of its own).
+    private var globe = false
 
     override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
         environment = Environment()
@@ -75,20 +77,50 @@ final class KeyboardViewController: UIInputViewController {
         self.session = session
         session.onStrip = { [weak self] strip in self?.show(strip) }
         session.onLiteral = { [weak self] literally in self?.root.columns.keys.forEach { $0.split = literally } }
+        session.onExact = { [weak self] exactly in self?.showExact(exactly) }
         session.onShift = { [weak self] on in self?.showShift(on) }
         session.onToast = { [weak self] text, seconds in self?.showToast(text, seconds: seconds) }
 
         for key in root.columns.keys {
+            let letters = key.letters
             let column = key.column
-            key.onPress = { [weak self] reading in self?.session.press(.letter(reading, column: column)) }
-            key.onRelease = { [weak self] reading in self?.session.release(.letter(reading, column: column)) }
+            key.onPress = { [weak self] row in self?.session.press(.letter(letters[row], column: column)) }
+            key.onRelease = { [weak self] row in self?.session.release(.letter(letters[row], column: column)) }
         }
+        root.columns.abcKey.onPress = { [weak self] in self?.session.enterExact() }
         root.symbols = SymbolsPanel(keys: SymbolPlane.rows) { [unowned self] key in self.makeSymbolKey(key) }
+        root.exactKeys = ExactPanel { [unowned self] key in self.makeExactKey(key) }
         root.strip.onPick = { [weak self] candidate in self?.session.pick(candidate) }
         root.strip.onRetype = { [weak self] in self?.session.retype() }
-        root.strip.onEnd = { [weak self] in self?.session.endRetyping() }
-        installBottomRow(globe: environment.globe ?? false)
+        globe = environment.globe ?? false
         render()
+    }
+
+    private func makeExactKey(_ key: ExactKey) -> PressableView {
+        switch key {
+        case let .letter(letter):
+            let view = ExactLetterView(letter: letter)
+            view.scheduler = environment.scheduler
+            view.onType = { [weak self] text in
+                self?.session.press(.exact(text))
+                self?.session.release(.exact(text))
+            }
+            return view
+        case .shift:
+            let view = KeyView(title: nil, symbol: "shift", litSymbol: "shift.fill", style: .special, fontSize: 16)
+            view.accessibilityLabel = "Shift"
+            view.accessibilityIdentifier = "exact-shift"
+            view.onPress = { [weak self] in self?.session.shiftDown(PCKey.leftShift) }
+            view.onRelease = { [weak self] in self?.session.shiftUp(PCKey.leftShift) }
+            return view
+        case .delete:
+            let view = KeyView(title: nil, symbol: "delete.left", style: .special, fontSize: 16)
+            view.accessibilityLabel = "Apagar"
+            view.accessibilityIdentifier = "exact-delete"
+            view.onPress = { [weak self] in self?.session.press(.delete) }
+            view.onRelease = { [weak self] in self?.session.release(.delete) }
+            return view
+        }
     }
 
     private func makeSymbolKey(_ key: TypedKey) -> KeyView {
@@ -106,9 +138,13 @@ final class KeyboardViewController: UIInputViewController {
         return view
     }
 
-    private func installBottomRow(globe: Bool) {
+    /// The bottom row of the keys showing (the ten columns', or the normal keyboard's), if it is not up already.
+    private func installBottomRow() {
+        let row = BottomRow(globe: globe, exact: session.typesExactly)
+        if root.bottom?.row.keys == row.keys { return }
         root.bottom?.cancelPresses()
-        root.bottom = BottomRowView(row: BottomRow(globe: globe)) { [unowned self] kind in self.makeBottomKey(kind) }
+        root.bottom = BottomRowView(row: row) { [unowned self] kind in self.makeBottomKey(kind) }
+        showPlane()
         showShift(session.shiftLit)
     }
 
@@ -123,10 +159,14 @@ final class KeyboardViewController: UIInputViewController {
             key.onPress = { [weak self] in self?.session.shiftDown(code) }
             key.onRelease = { [weak self] in self?.session.shiftUp(code) }
         case .plane:
-            key = KeyView(title: root.showsSymbols ? "ABC" : "123", style: .special, fontSize: 16)
-            key.accessibilityLabel = "Números e símbolos"
+            key = KeyView(title: "123", style: .special, fontSize: 16)
             key.accessibilityIdentifier = "key-plane"
             key.onPress = { [weak self] in self?.togglePlane() }
+        case .columns:
+            key = KeyView(title: "10 colunas", style: .special, fontSize: 16)
+            key.accessibilityLabel = "Voltar às 10 colunas"
+            key.accessibilityIdentifier = "key-columns"
+            key.onPress = { [weak self] in self?.session.leaveExact() }
         case .globe:
             key = KeyView(title: nil, symbol: "globe", style: .special, fontSize: 16)
             key.accessibilityLabel = "Mudar de teclado"
@@ -158,8 +198,20 @@ final class KeyboardViewController: UIInputViewController {
 
     private func render() {
         root.columns.keys.forEach { $0.split = session.typesLiterally }
+        showExact(session.typesExactly)
         show(session.strip)
         showShift(session.shiftLit)
+    }
+
+    /// The normal keyboard (with its bottom row) or the ten columns; the 123 plane closes either way.
+    private func showExact(_ on: Bool) {
+        if root.showsExact != on {
+            root.cancelPresses()
+            root.showsSymbols = false
+            root.showsExact = on
+        }
+        installBottomRow()
+        showPlane()
     }
 
     private func show(_ strip: KeyboardStrip) {
@@ -171,6 +223,7 @@ final class KeyboardViewController: UIInputViewController {
         root.bottom?.key(.shiftLeft)?.lit = on
         root.bottom?.key(.shiftRight)?.lit = on
         root.columns.keys.forEach { $0.uppercase = on }
+        root.exactKeys?.uppercase = on
         for key in (root.symbols?.rows ?? []).joined() {
             if let title = key.accessibilityLabel, title.count == 1, title.first?.isLetter == true {
                 key.setTitle(on ? title.uppercased() : title)
@@ -183,10 +236,26 @@ final class KeyboardViewController: UIInputViewController {
             root.symbols?.cancelPresses()
         } else {
             root.columns.cancelPresses()
+            root.exactKeys?.cancelPresses()
         }
         root.showsSymbols.toggle()
-        root.bottom?.key(.plane)?.setTitle(root.showsSymbols ? "ABC" : "123")
-        root.bottom?.key(.plane)?.accessibilityLabel = root.showsSymbols ? "Letras" : "Números e símbolos"
+        showPlane()
+    }
+
+    /// The 123 key says where it goes: the symbols, or back to the letters showing before them (the normal keyboard's
+    /// ABC, or the ten columns: "ABC" there would be the key that opens the normal keyboard).
+    private func showPlane() {
+        guard let key = root.bottom?.key(.plane) else { return }
+        if !root.showsSymbols {
+            key.setTitle("123")
+            key.accessibilityLabel = "Números e símbolos"
+        } else if root.showsExact {
+            key.setTitle("ABC")
+            key.accessibilityLabel = "Letras"
+        } else {
+            key.setTitle("10 col")
+            key.accessibilityLabel = "Voltar às 10 colunas"
+        }
     }
 
     private func showToast(_ text: String, seconds: TimeInterval) {
@@ -203,8 +272,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        let globe = environment.globe ?? needsInputModeSwitchKey
-        if root.bottom?.row.keys.contains(.globe) != globe { installBottomRow(globe: globe) }
+        globe = environment.globe ?? needsInputModeSwitchKey
+        installBottomRow()
         session.fullAccess = environment.fullAccess ?? hasFullAccess
         session.mode = environment.mode ?? .saved
         session.link.host = environment.pcHost ?? Shared.host

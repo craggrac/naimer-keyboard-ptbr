@@ -15,11 +15,7 @@ não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático
 
 No modo local:
 
-- as dez colunas continuam inteiras, e cada toque mostra na hora a letra ou o sinal tocado;
-- sob K, L e P ficam os sinais dessas teclas no PC: `,` `.` `;` e `/` `'` lado a lado (com ⇧, `<` `>` `:` `?` `"`).
-  Como no PC, eles são a mesma tecla da coluna: o modelo escolhe entre letra e sinal, sem preferência pelo lugar
-  tocado. Sinais exatos ficam no 123. Quando as letras viram teclas separadas (sem modelo, ou ao redigitar), os
-  sinais saem da coluna e K, L e P vão até embaixo;
+- as dez colunas continuam inteiras, e cada toque mostra na hora a letra tocada;
 - o modelo (`tiny/*.swift`, o mesmo módulo do PC) relê a frase em andamento numa fila de fundo e reescreve só o que
   mudou;
 - teclas digitadas enquanto ele lê entram na leitura seguinte: nenhuma se perde;
@@ -29,12 +25,31 @@ No modo local:
   antes do cursor;
 - o ⏎ espera a última palavra ser decidida (no máximo 1,5 s) antes de entrar, porque um app de chat pode enviar a
   mensagem na hora. O que você digita depois dele espera junto, na ordem;
-- ⇧ dá maiúscula (num sinal, o de ⇧: `?` em vez de `/`), e ela fica mesmo que o modelo diga outra coisa. Números,
-  pontuação e letras acentuadas do 123 ficam exatamente como foram digitados;
+- ⇧ dá maiúscula, e ela fica mesmo que o modelo diga outra coisa. Números, pontuação e letras acentuadas do 123
+  ficam exatamente como foram digitados;
 - se o modelo não carregar, aparece um aviso e o teclado volta a escrever a letra tocada;
 - o modelo só é carregado na primeira tecla que o iPhone precisa decidir, não quando o teclado aparece: em
   Automático com o PC respondendo, ele nem sai do disco. Se o iOS avisar que falta memória, o teclado solta o
   modelo e o carrega de novo na próxima tecla.
+
+## Teclado normal (ABC)
+
+Embaixo de K, L e P fica uma tecla larga **ABC** ("Corrigir com teclado normal"). Ela abre o teclado normal do
+iPhone: Q a P, A a L meia tecla para dentro, ⇧ Z a M e apagar, cada letra uma tecla que escreve ela mesma. Na fileira
+de baixo ficam 123, 🌐 (quando o iPhone não tem o dele), **10 colunas**, espaço e ⏎.
+
+- nada passa pelo PC ou pelo modelo: as letras saem como tocadas. ⇧ dá maiúscula, apagar repete se segurado,
+  segurar uma letra mostra os acentos (á à â ã, é ê, í, ó ô õ, ú ü, ç, ñ) e o 123 tem números, pontuação e acentos;
+- ele continua aberto depois de espaço, ⏎ e em outro campo, até você tocar em **10 colunas**;
+- as últimas teclas das colunas, se o PC ou o modelo ainda estiver lendo, são decididas antes (no máximo 1,5 s);
+  o que você toca no teclado normal enquanto isso espera e entra depois, na ordem. Depois, nada que o PC ou o modelo
+  responda mexe no texto;
+- **Redigitar** (numa palavra selecionada) e **ABC** com uma palavra selecionada abrem o mesmo teclado sem apagar nada.
+  A primeira letra troca só a palavra: a pontuação e os espaços selecionados junto ficam, e o cursor fica antes
+  deles. As alternativas da palavra continuam na faixa de cima. A palavra digitada assim entra no perfil temporário;
+- sem nada selecionado, as letras entram no cursor, inclusive no meio da frase;
+- ao tocar em **10 colunas**, o PC (ou o modelo) lê o campo de novo a partir do cursor, e o primeiro toque numa
+  coluna já é dele.
 
 **Perfil temporário:** as alternativas que você toca e as palavras que você redigita ficam numa lista na memória do
 teclado, com no máximo 64 itens, e o modelo as prefere. A lista some quando o iOS fecha o teclado. Nada do que você
@@ -94,7 +109,7 @@ Os pesos são opcionais. Se `tiny/naimer.bin` (ou `NAIMER_TINY_MODEL=/caminho/mo
 digitam com o `TinyDecoder` real:
 
 - uma pessoa sem PC e sem rede toca em pontos aleatórios das colunas, e cada linha tem de sair em PT-BR, com acentos;
-- os sinais tocados nos lugares sob K, L e P (sem o 123) voltam como pontuação: `,` `.` `'` `/` e, com ⇧, `?` `:` `"`;
+- uma palavra redigitada no teclado normal (ABC) volta para as mesmas teclas;
 - uma alternativa escolhida à mão volta para as mesmas teclas;
 - com o PC travado, as teclas que ele não respondeu viram PT-BR no iPhone;
 - com o modelo lento, o ⏎ sai depois de 1,5 s e a resposta atrasada não mexe na linha já enviada.

@@ -29,54 +29,6 @@ enum NaimerColumns {
         ("ú", 6), ("ü", 6), ("ç", 2),
     ]
 
-    /// The PC's punctuation on the keys of I K, O L and P (decoder/homerow/keymap.py COLUMNS and SHIFTED, the same as
-    /// tiny/py/cols.py): the column it belongs to and the row whose empty place under K, L or P shows it while the
-    /// columns are whole. Two marks of a row (/ and ') share that place, side by side.
-    struct Mark: Equatable {
-        let plain: Character
-        let shifted: Character
-        let column: Int
-        let row: Int
-    }
-
-    static let marks: [Mark] = [
-        Mark(plain: ",", shifted: "<", column: 7, row: 2),
-        Mark(plain: ".", shifted: ">", column: 8, row: 2),
-        Mark(plain: ";", shifted: ":", column: 9, row: 1),
-        Mark(plain: "/", shifted: "?", column: 9, row: 2),
-        Mark(plain: "'", shifted: "\"", column: 9, row: 2),
-    ]
-
-    /// The marks in the place of row `row` of `column`, left to right (none where a letter is).
-    static func marks(column: Int, row: Int) -> [Mark] {
-        marks.filter { $0.column == column && $0.row == row }
-    }
-
-    /// The column of a mark and whether it takes Shift (: ? " < >); nil for any other character.
-    static func markColumn(for character: Character) -> (column: Int, shifted: Bool)? {
-        for mark in marks {
-            if mark.plain == character { return (mark.column, false) }
-            if mark.shifted == character { return (mark.column, true) }
-        }
-        return nil
-    }
-
-    /// What a key of a column types with Shift: a letter's capital, a mark's shifted mark (, → <, / → ?, ' → ").
-    static func shifted(_ text: String) -> String {
-        if text.count == 1, let first = text.first, let mark = marks.first(where: { $0.plain == first }) {
-            return String(mark.shifted)
-        }
-        return text.uppercased()
-    }
-
-    /// What a key of a column types without Shift: a letter in lower case, a shifted mark's plain one (? → /).
-    static func unshifted(_ text: String) -> String {
-        if text.count == 1, let first = text.first, let mark = marks.first(where: { $0.shifted == first }) {
-            return String(mark.plain)
-        }
-        return text.lowercased()
-    }
-
     static func column(for character: Character) -> Int? {
         switch character {
         case "q", "a", "z", "á", "à", "â", "ã": return 0
@@ -93,8 +45,7 @@ enum NaimerColumns {
         }
     }
 
-    /// The column sequence of a word, as digits 0-9 (hyphen is kept as a separator); nil if it has another character
-    /// (the marks too: they are not part of a word).
+    /// The column sequence of a word, as digits 0-9 (hyphen is kept as a separator); nil if it has another character.
     static func signature(for word: String) -> String? {
         let normalized = word.precomposedStringWithCanonicalMapping.lowercased()
         var out = String()

@@ -131,54 +131,6 @@ if let index = realIndex {
 }
 let alternatives: (String) -> [String] = { realIndex?.alternatives(for: $0, limit: 8) ?? [] }
 
-// ---- the PC's marks on I K, O L and P: the same as the PC's own map (decoder/homerow/keymap.py, QWERTY, both hands)
-
-do {
-    let process = Process()
-    let pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = ["python3", "-c", """
-        import json, sys
-        from homerow import keymap
-        json.dump({'columns': keymap.COLUMNS, 'shifted': keymap.SHIFTED, 'keys': keymap.HOME_KEYS}, sys.stdout)
-        """]
-    process.currentDirectoryURL = repoRoot.appendingPathComponent("decoder")
-    var environment = ProcessInfo.processInfo.environment
-    environment["HOMEROW_LAYOUT"] = "qwerty"
-    environment["HOMEROW_HAND"] = ""
-    environment["NAIMER_SUPPORT"] = tempDir.path
-    process.environment = environment
-    process.standardOutput = pipe
-    try process.run()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    checkEqual(process.terminationStatus, 0, "keymap.py reads")
-    let map = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    let columns = map?["columns"] as? [String: String] ?? [:]
-    let shifted = map?["shifted"] as? [String: String] ?? [:]
-    checkEqual(map?["keys"] as? String, String(LocalRun.columnKeys), "the PC's home keys, one per column")
-    for (column, key) in LocalRun.columnKeys.enumerated() {
-        let pcMarks = (columns[String(key)] ?? "").filter { !$0.isLetter }
-        let mine = NaimerColumns.marks.filter { $0.column == column }
-        checkEqual(String(mine.map(\.plain)), pcMarks, "column \(column): the PC's marks, in its order")
-        let letters = NaimerColumns.columnLetters[column]
-        for (i, mark) in mine.enumerated() {
-            // down the column after its letters, the last two (/ and ') sharing the bottom place
-            checkEqual(mark.row, min(2, letters.count + i), "\(mark.plain): its place under \(letters.joined())")
-            checkEqual(shifted[String(mark.shifted)], String(mark.plain), "\(mark.plain) with Shift is \(mark.shifted)")
-            checkEqual(LocalRun.key(for: mark.plain), key, "\(mark.plain) is the \(key) key for the decoder")
-            checkEqual(LocalRun.key(for: mark.shifted), Character(key.uppercased()), "\(mark.shifted) is \(key) with Shift")
-            checkEqual(NaimerColumns.shifted(String(mark.plain)), String(mark.shifted), "Shift makes \(mark.plain) \(mark.shifted)")
-            checkEqual(NaimerColumns.unshifted(String(mark.shifted)), String(mark.plain), "and back")
-        }
-    }
-    checkEqual(shifted.count, NaimerColumns.marks.count, "every shifted mark of the PC is on a column")
-    checkEqual(NaimerColumns.shifted("ç"), "Ç", "a letter with Shift is its capital")
-    checkEqual(NaimerColumns.unshifted("Ç"), "ç", "and back")
-} catch {
-    check(false, "keymap.py: \(error)")
-}
-
 // ---- the ten columns as ten keys
 
 checkEqual(NaimerColumns.columnLetters, [["q", "a", "z"], ["w", "s", "x"], ["e", "d", "c"], ["r", "f", "v"],
@@ -209,11 +161,21 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
             checkClose(slot.minX, x, "\(name): slot \(column) starts where the previous one ends")
             checkClose(slot.width, width / 10, "\(name): slot \(column) is a tenth of the width")
             x = slot.maxX
-            let face = grid.columnFace(slotWidth: slot.width)
+            let rows = KeyboardLayout.rows(ofColumn: column)
+            checkEqual(rows, column >= 7 ? 2 : 3, "\(name): I K, O L and P over two rows, the others over three")
+            let face = grid.columnFace(slotWidth: slot.width, rows: rows)
             checkClose(face.minX, layout.columnGap / 2, "\(name): face \(column) half a gap into its slot")
             checkClose(face.width, slot.width - layout.columnGap, "\(name): face \(column) width")
             checkClose(face.minY, grid.faceTop, "\(name): face \(column) top")
-            checkClose(face.height, grid.faceHeight, "\(name): face \(column) is one face the whole height")
+            if rows == 3 {
+                checkClose(face.height, grid.faceHeight, "\(name): face \(column) is one face the whole height")
+                checkClose(grid.columnHeight(rows: rows), grid.size.height, "\(name): column \(column) touched to the bottom")
+            } else {
+                checkClose(face.maxY, grid.rowBottom(1), "\(name): face \(column) is one face down to the second row")
+                checkClose(grid.columnHeight(rows: rows), grid.junction(below: 1),
+                           "\(name): column \(column) touched down to halfway into the gap above the ABC key")
+                checkClose(grid.abcFace.minY - face.maxY, grid.splitGap, "\(name): one gap between \(column) and ABC")
+            }
         }
         checkClose(x, width, "\(name): slots reach the right edge")
 
@@ -227,6 +189,45 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
         }
         checkEqual(grid.index(atX: -4), 0, "\(name): left of the screen edge: first column")
         checkEqual(grid.index(atX: width + 4), 9, "\(name): right of the screen edge: last column")
+
+        // the ABC key: one key under K, L and P, its face in the third row's place across the three columns, its touch
+        // area exactly the rest of the keys area there (from halfway into the gap above it, out to the right edge and
+        // down to the bottom row): every point is a column or the ABC key, never both, never neither
+        let abc = grid.abcArea
+        let abcFace = grid.abcFace
+        checkClose(abc.minX, grid.slot(7).minX, "\(name): ABC starts where I K starts")
+        checkClose(abc.maxX, width, "\(name): ABC reaches the right edge")
+        checkClose(abc.minY, grid.junction(below: 1), "\(name): ABC starts halfway into the gap under K, L and P")
+        checkClose(abc.maxY, grid.size.height, "\(name): ABC reaches the bottom row")
+        checkClose(abcFace.minX, grid.slot(7).minX + layout.columnGap / 2, "\(name): ABC face lines up with I K")
+        checkClose(abcFace.maxX, width - layout.columnGap / 2, "\(name): ABC face lines up with P")
+        checkClose(abcFace.minY, grid.rowTop(2), "\(name): ABC face in the third row's place")
+        checkClose(abcFace.maxY, grid.faceBottom, "\(name): ABC face down to Z X C V B N M's bottom")
+        check(abc.contains(CGPoint(x: abcFace.midX, y: abcFace.midY)) && abcFace.minX >= abc.minX && abcFace.maxY <= abc.maxY,
+              "\(name): the ABC face inside its touch area")
+        if !layout.landscape {
+            check(abc.height >= 44, "\(name): ABC touch area at least 44 points tall in portrait (\(abc.height))")
+            if !strip { check(abcFace.height >= 44, "\(name): its face too, without the strip (\(abcFace.height))") }
+        }
+        let ys: [CGFloat] = [0, grid.faceTop, grid.rowCenterY(0), grid.junction(below: 0), grid.rowCenterY(1),
+                             grid.rowBottom(1), grid.junction(below: 1) - 0.01, grid.junction(below: 1),
+                             grid.rowTop(2), grid.rowCenterY(2), grid.faceBottom, grid.size.height - 0.01]
+        for column in 0..<10 {
+            let slot = grid.slot(column)
+            for px in [slot.minX, slot.minX + 0.01, slot.midX, slot.maxX - 0.01] {
+                for py in ys {
+                    let point = CGPoint(x: px, y: py)
+                    let wantABC = column >= 7 && py >= grid.junction(below: 1)
+                    checkEqual(grid.isABC(point), wantABC, "\(name): (\(px), \(py)) is \(wantABC ? "ABC" : "column \(column)")")
+                    checkEqual(abc.contains(point), wantABC, "\(name): (\(px), \(py)) in ABC's area or not")
+                    if !wantABC {
+                        checkEqual(grid.index(atX: px), column, "\(name): (\(px), \(py)) column \(column)")
+                        check(py < grid.columnHeight(rows: KeyboardLayout.rows(ofColumn: column)),
+                              "\(name): (\(px), \(py)) inside column \(column)'s area")
+                    }
+                }
+            }
+        }
 
         // rows (for the letter typed literally): centers, edges and the junctions halfway through the gaps
         for row in 0..<3 { checkEqual(grid.row(atY: grid.rowCenterY(row)), row, "\(name): center of row \(row)") }
@@ -242,59 +243,83 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                 && grid.rowCenterY(1) < grid.rowCenterY(2) && grid.rowCenterY(2) < grid.faceBottom,
               "\(name): letters stacked in the rows' places inside the face")
 
-        // letters as separate keys: one gap apart, the column's last letter down to the bottom (no hole under K, L, P)
-        for letters in NaimerColumns.columnLetters {
+        // letters as separate keys: one gap apart, the column's last letter down to the column's bottom (no hole under
+        // I, O and P; K, L and P stop above the ABC key)
+        for (column, letters) in NaimerColumns.columnLetters.enumerated() {
+            let rows = KeyboardLayout.rows(ofColumn: column)
             var previousBottom: CGFloat?
             for row in 0..<letters.count {
-                let face = grid.letterFace(row: row, count: letters.count, slotWidth: width / 10)
+                let face = grid.letterFace(row: row, count: letters.count, slotWidth: width / 10, rows: rows)
                 if let previousBottom { checkClose(face.minY - previousBottom, grid.splitGap, "\(name): gap above \(letters[row])") }
                 previousBottom = face.maxY
             }
-            checkClose(previousBottom ?? 0, grid.faceBottom, "\(name): \(letters.joined()) reaches the bottom when split")
+            checkClose(previousBottom ?? 0, grid.rowBottom(rows - 1), "\(name): \(letters.joined()) reaches its bottom when split")
+            checkClose(previousBottom ?? 0, grid.columnFace(slotWidth: width / 10, rows: rows).maxY,
+                       "\(name): \(letters.joined()) split ends where it ends whole")
         }
 
-        // what a touch shows: the touched row's letter; while the columns are whole, the PC's mark in the empty places
-        // under K, L and P (the touched side's of / and '); when letters type themselves, K, L and P below them
-        let slotWidth = width / 10
-        for column in 0..<10 {
-            let letters = NaimerColumns.columnLetters[column]
-            for row in 0..<3 {
-                for y in [grid.rowCenterY(row), grid.rowTop(row) + 1, grid.rowTop(row) + grid.rowHeight - 1] {
-                    for x in [1, slotWidth * 0.3, slotWidth / 2 - 0.01, slotWidth / 2, slotWidth * 0.7, slotWidth - 1] {
-                        let point = CGPoint(x: x, y: y)
-                        let marks = NaimerColumns.marks(column: column, row: row)
-                        let whole = grid.reading(column: column, at: point, slotWidth: slotWidth, whole: true)
-                        let split = grid.reading(column: column, at: point, slotWidth: slotWidth, whole: false)
-                        if row < letters.count {
-                            checkEqual(whole, letters[row], "\(name): (\(column), \(row)) is its letter")
-                        } else {
-                            let side = marks.count > 1 && x >= slotWidth / 2 ? 1 : 0
-                            checkEqual(whole, String(marks[side].plain), "\(name): (\(column), \(row)) x \(x) is its mark")
-                        }
-                        checkEqual(split, letters[min(row, letters.count - 1)], "\(name): split, (\(column), \(row)) a letter")
-                    }
+        // the normal keyboard: Q to P across, A to L half a key in, Shift Z to M delete; touch areas tile each row edge
+        // to edge, faces one gap apart inside them, every letter the same width, the middle of each face its key
+        checkEqual(ExactRows.letters.joined().joined(), "qwertyuiopasdfghjklzxcvbnm", "the 26 letters, QWERTY order")
+        let u = width / 10
+        for row in 0..<3 {
+            let slots = ExactRows.slots(row: row, width: width, gap: layout.columnGap)
+            checkEqual(slots.map(\.key), (row == 2 ? [.shift] : []) + ExactRows.letters[row].map { ExactKey.letter($0) }
+                                         + (row == 2 ? [.delete] : []), "\(name): row \(row)'s keys")
+            checkClose(slots.first?.minX ?? -1, 0, "\(name): row \(row) from the left edge")
+            checkClose(slots.last?.maxX ?? -1, width, "\(name): row \(row) to the right edge")
+            for (i, slot) in slots.enumerated() {
+                if i > 0 { checkClose(slot.minX, slots[i - 1].maxX, "\(name): row \(row) key \(i) touches the one before") }
+                check(slot.minX <= slot.faceMinX && slot.faceMaxX <= slot.maxX, "\(name): row \(row) key \(i) face inside its area")
+                checkEqual(ExactRows.index(atX: (slot.faceMinX + slot.faceMaxX) / 2, in: slots), i, "\(name): middle of row \(row) key \(i)")
+                checkEqual(ExactRows.index(atX: slot.minX, in: slots), i, "\(name): row \(row): a junction goes to the right key")
+                if i > 0, case .letter = slot.key, case .letter = slots[i - 1].key {
+                    checkClose(slot.faceMinX - slots[i - 1].faceMaxX, layout.columnGap, "\(name): row \(row) one gap between letters")
+                } else if i > 0 {
+                    check(slot.faceMinX - slots[i - 1].faceMaxX >= layout.columnGap, "\(name): Shift and delete apart from the letters")
+                }
+                switch slot.key {
+                case .letter:
+                    checkClose(slot.faceMaxX - slot.faceMinX, u - layout.columnGap, "\(name): every letter the same width")
+                case .shift, .delete:
+                    check(slot.faceMaxX - slot.faceMinX >= u, "\(name): \(slot.key) wider than a letter")
+                    check(slot.maxX - slot.minX >= 1.5 * u - 0.001, "\(name): \(slot.key) touched a key and a half wide")
                 }
             }
-            checkEqual(grid.reading(column: column, at: CGPoint(x: 1, y: grid.size.height), slotWidth: slotWidth,
-                                    whole: true), column >= 7 ? String(NaimerColumns.marks(column: column, row: 2)[0].plain)
-                                                               : letters[2], "\(name): the bottom edge of column \(column)")
+            checkEqual(ExactRows.index(atX: -3, in: slots), 0, "\(name): row \(row) left of the edge")
+            checkEqual(ExactRows.index(atX: width + 3, in: slots), slots.count - 1, "\(name): row \(row) right of the edge")
+            if row == 1 { checkClose(slots[0].faceMinX, u / 2 + layout.columnGap / 2, "\(name): A half a key in") }
+            if row == 2 { checkClose(slots[1].faceMinX, 1.5 * u + layout.columnGap / 2, "\(name): Z under S's middle") }
         }
 
-        // the bottom row: both Shift keys and delete, ten columns' worth, edge to edge, every point a key
-        for globe in [false, true] {
-            let row = BottomRow(globe: globe)
-            checkClose(row.weights.reduce(0, +), 10, "bottom row weighs ten columns")
-            checkEqual(row.keys.contains(.globe), globe, "globe only when the phone has none")
-            check([.shiftLeft, .shiftRight, .delete, .enter, .space, .plane].allSatisfy(row.keys.contains),
-                  "both Shift keys, delete, return, space and 123 in the bottom row")
-            let slots = row.slots(width: width, height: layout.bottomArea.height)
-            checkClose(slots.first?.minX ?? -1, 0, "\(name): bottom row starts at the left edge")
-            checkClose(slots.last?.maxX ?? -1, width, "\(name): bottom row reaches the right edge")
-            for (i, slot) in slots.enumerated() {
-                checkEqual(row.index(atX: slot.midX, width: width), i, "\(name): middle of \(row.keys[i])")
-                check(slot.width - layout.columnGap >= 26, "\(name): \(row.keys[i]) wide enough (\(slot.width))")
+        // the bottom rows: ten columns' worth, edge to edge, every point a key. The ten columns': both Shift keys,
+        // delete, 123, space, return; the normal keyboard's: 123, "10 colunas", space, return
+        for exact in [false, true] {
+            for globe in [false, true] {
+                let row = BottomRow(globe: globe, exact: exact)
+                checkClose(row.weights.reduce(0, +), 10, "bottom row weighs ten columns")
+                checkEqual(row.keys.count, row.weights.count, "a weight per key")
+                checkEqual(row.keys.contains(.globe), globe, "globe only when the phone has none")
+                if exact {
+                    checkEqual(row.keys, globe ? [.plane, .globe, .columns, .space, .enter] : [.plane, .columns, .space, .enter],
+                               "the normal keyboard's bottom row, as the iPhone's, with 10 colunas")
+                } else {
+                    check([.shiftLeft, .shiftRight, .delete, .enter, .space, .plane].allSatisfy(row.keys.contains),
+                          "both Shift keys, delete, return, space and 123 in the bottom row")
+                    check(!row.keys.contains(.columns), "no 10 colunas on the ten columns")
+                }
+                let slots = row.slots(width: width, height: layout.bottomArea.height)
+                checkClose(slots.first?.minX ?? -1, 0, "\(name): bottom row starts at the left edge")
+                checkClose(slots.last?.maxX ?? -1, width, "\(name): bottom row reaches the right edge")
+                for (i, slot) in slots.enumerated() {
+                    checkEqual(row.index(atX: slot.midX, width: width), i, "\(name): middle of \(row.keys[i])")
+                    check(slot.width - layout.columnGap >= 26, "\(name): \(row.keys[i]) wide enough (\(slot.width))")
+                    if row.keys[i] == .columns {
+                        check(slot.width - layout.columnGap >= 60, "\(name): 10 colunas readable (\(slot.width))")
+                    }
+                }
+                checkEqual(row.index(atX: width + 2, width: width), slots.count - 1, "\(name): past the right edge")
             }
-            checkEqual(row.index(atX: width + 2, width: width), slots.count - 1, "\(name): past the right edge")
         }
     }
 }
@@ -312,7 +337,16 @@ checkEqual(tracker.end("two"), [.release], "the owner lifting releases")
 checkEqual(tracker.end("two"), [], "released once")
 checkEqual(tracker.cancel(), [], "nothing to cancel")
 _ = tracker.begin("three")
-checkEqual(tracker.cancel(), [.release], "a key going away releases its press")
+checkEqual(tracker.cancel(), [.cancel], "a key going away ends its press without a lift")
+_ = tracker.begin("four")
+check(tracker.owns("four") && !tracker.owns("five"), "the touch pressing the key owns it")
+checkEqual(tracker.cancel("five"), [], "the system taking another touch changes nothing")
+checkEqual(tracker.cancel("four"), [.cancel], "taking the one pressing cancels the press")
+checkEqual(tracker.end("four"), [], "and its lift later changes nothing")
+checkEqual(Set(ExactRows.accents.keys), ["a", "e", "i", "o", "u", "c", "n"], "letters with accents held")
+checkEqual(ExactRows.accents["c"], ["c", "ç"], "c held gives ç")
+checkEqual(ExactRows.accents["a"]?.contains("ã"), true, "a held gives ã")
+check(ExactRows.accents.allSatisfy { $0.value.first == $0.key }, "each offers the letter itself first")
 
 // ---- the link: greeting, keys, split lines, stalls, drops
 
@@ -521,39 +555,254 @@ do {
     checkEqual(rig.session.strip, .none, "two words selected: no alternatives")
 }
 
+// ---- the normal keyboard (ABC, Redigitar): every key types itself, nothing goes to the PC or the decoder, until
+// "10 colunas"
+
+extension Rig {
+    /// Types `text` on the normal keyboard: each character its own key (an accent as held on its letter), spaces on
+    /// the space bar, newlines on return.
+    func typeExact(_ text: String) {
+        for character in text {
+            switch character {
+            case " ": tap(.space)
+            case "\n": tap(.enter)
+            default: tap(.exact(String(character)))
+            }
+        }
+    }
+}
+
+// Redigitar: the normal keyboard comes up with the word still selected and nothing deleted; the first letter replaces
+// only the word (the comma selected with it stays, the cursor before it); 10 colunas: the PC reads the field again and
+// takes the first key
 do {
-    let rig = Rig(text: "a viação, ok")
+    let profile = LocalProfile()
+    let rig = Rig(text: "a viação, ok", profile: profile)
     rig.select("viação,")
     rig.session.retype()
-    checkEqual(rig.session.strip, .retyping(armed: true), "Redigitar waits for the first letter")
-    check(rig.session.typesLiterally, "retyping: separate letters")
+    check(rig.session.typesExactly, "Redigitar: the normal keyboard comes up")
+    check(rig.session.typesLiterally, "its letters type themselves")
+    checkEqual(rig.host.text, "a viação, ok", "nothing is deleted before a letter")
+    checkEqual(rig.host.selected, "viação,", "the word stays selected")
+    guard case let .exact(word, candidates) = rig.session.strip else {
+        fatalError("Redigitar keeps the selected word's alternatives (got \(rig.session.strip))")
+    }
+    checkEqual(word.token, "viação", "the selected word")
+    check(candidates.contains("viadão"), "and its alternatives (got \(candidates))")
     checkEqual(rig.sent("break").last?["why"] as? String, "key", "the PC's line ends")
     let keysBefore = rig.pc.keys.count
-    rig.type([("v", 3), ("i", 7), ("a", 0), ("d", 2), ("ã", 0), ("o", 8)])
-    checkEqual(rig.host.text, "a viadão, ok", "the letters exactly as touched, the comma kept after the word")
+    rig.typeExact("viad")
+    checkEqual(rig.host.text, "a viad, ok", "the first letter replaced only the word, the comma kept")
+    checkEqual(rig.session.strip, .none, "the selection gone, the strip goes")
+    rig.typeExact("ão")
+    checkEqual(rig.host.text, "a viadão, ok", "the letters exactly as typed, ã held on a")
     checkEqual(rig.host.cursor, 8, "the cursor stays before the comma")
-    checkEqual(rig.pc.keys.count, keysBefore, "nothing goes to the PC while retyping")
-    checkEqual(rig.session.strip, .retyping(armed: false), "retyping goes on until Concluir, space or return")
-    rig.session.endRetyping()
-    check(!rig.session.typesLiterally, "Concluir: the ten columns again")
-    checkEqual(rig.session.strip, .none, "no strip")
-    checkEqual(rig.sent("above").last?["before"] as? String, "a viadão", "the PC starts after the retyped word")
+    checkEqual(rig.pc.keys.count, keysBefore, "nothing goes to the PC")
     rig.pc.current?.receive(["post": [6, "viação"]])
-    checkEqual(rig.host.text, "a viadão, ok", "the retyped word stays")
-
-    rig.select("viadão")
-    rig.session.retype()
-    rig.session.endRetyping()
-    guard case .alternatives = rig.session.strip else { fatalError("Cancelar brings the alternatives back") }
-    checkEqual(rig.host.text, "a viadão, ok", "Cancelar changes nothing")
-    rig.session.retype()
-    rig.tap(.space)
-    checkEqual(rig.host.text, "a viadão, ok", "a key other than a letter before the first letter cancels too")
-    rig.session.retype()
+    checkEqual(rig.host.text, "a viadão, ok", "a late change from the PC changes nothing")
+    rig.session.leaveExact()
+    check(!rig.session.typesExactly && !rig.session.typesLiterally, "10 colunas: the ten columns, online")
+    checkEqual(profile.phrases, ["viadão"], "the word typed over the selection is kept for the decoder")
+    checkEqual(Array(rig.kinds.suffix(2)), ["break", "above"], "the PC reads the field again")
+    checkEqual(rig.sent("above").last?["before"] as? String, "a viadão", "from the cursor")
+    checkEqual(rig.sent("above").last?["after"] as? String, ", ok", "with what is after it")
+    rig.pc.current?.receive(["post": [6, "viação"]])
+    checkEqual(rig.host.text, "a viadão, ok", "a change from the PC before a key of its new line is not taken")
     rig.tap(.letter("q", column: 0))
-    rig.tap(.space)
-    checkEqual(rig.host.text, "a q , ok", "space after retyping types a space and ends it")
-    check(!rig.session.typesLiterally, "online again")
+    checkEqual(JSONValue.int(rig.lastKey["code"]), 0, "the first touch on the columns is the PC's key")
+    rig.pc.answer(rig.lastKey, way: "edit", text: "s")
+    checkEqual(rig.host.text, "a viadãos, ok", "and its answer applies")
+
+    // 10 colunas before a letter: the word still selected, its alternatives back, nothing changed
+    rig.select("viadãos")
+    rig.session.retype()
+    rig.session.leaveExact()
+    guard case .alternatives = rig.session.strip else { fatalError("10 colunas brings the alternatives back") }
+    checkEqual(rig.host.text, "a viadãos, ok", "nothing changed")
+    checkEqual(rig.host.selected, "viadãos", "still selected")
+    // on the normal keyboard any other key over the selection replaces it whole, as on any keyboard
+    rig.session.retype()
+    rig.tap(.symbol("-", code: 27, shift: false))
+    checkEqual(rig.host.text, "a -, ok", "a mark replaces the selection")
+    checkEqual(rig.pc.keys.count, 1, "still nothing to the PC")
+}
+
+// ABC with no selection, in the middle of a line: keys typed at the cursor, Shift, spaces, return, the 123 plane and
+// a held delete, all at once and never to the PC; the PC's late changes are not taken; 10 colunas starts the PC there
+do {
+    let rig = Rig(text: "bom dia")
+    rig.host.placeCursor(3)
+    rig.scheduler.advance(0.2)
+    rig.session.hostChanged()
+    checkEqual(rig.sent("above").last?["before"] as? String, "bom", "the PC's line starts at the cursor")
+    rig.session.enterExact()
+    check(rig.session.typesExactly, "ABC: the normal keyboard")
+    checkEqual(rig.session.strip, .none, "no strip without a selection")
+    checkEqual(rig.sent.last?["t"] as? String, "break", "the PC's line ends")
+    checkEqual(rig.sent.last?["why"] as? String, "key", "as for a key it has no name for")
+    rig.typeExact(" ")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    check(rig.session.shiftLit, "Shift tapped: the next letter is a capital")
+    rig.typeExact("ana")
+    check(!rig.session.shiftLit, "used once")
+    rig.tap(.symbol(",", code: 43, shift: false))
+    rig.typeExact(" ")
+    rig.tap(.letter("é", column: 2))
+    rig.typeExact(" ")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.typeExact("ok")
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.typeExact("\n")
+    checkEqual(rig.host.text, "bom Ana, é OK\n dia", "every key typed at the cursor, exactly")
+    check(rig.session.typesExactly, "spaces and return keep the normal keyboard")
+    rig.session.press(.delete)
+    rig.scheduler.advance(KeyboardSession.repeatDelay + 2 * KeyboardSession.repeatEvery + 0.001)
+    rig.session.release(.delete)
+    rig.scheduler.advance(1)
+    checkEqual(rig.host.text, "bom Ana, é dia", "a held delete repeats, and stops when lifted")
+    checkEqual(rig.pc.keys.count, 0, "no key went to the PC")
+    check(rig.sent("shift").isEmpty, "not even Shift")
+    rig.pc.current?.receive(["post": [3, "xyz"]])
+    checkEqual(rig.host.text, "bom Ana, é dia", "the PC's late change is not taken")
+    rig.session.leaveExact()
+    checkEqual(rig.sent("above").last?["before"] as? String, "bom Ana, é", "10 colunas: the PC starts at the cursor")
+    checkEqual(rig.sent("above").last?["after"] as? String, " dia", "with the rest of the line after it")
+    rig.type([("w", 1), ("d", 2)])
+    rig.pc.answer(rig.pc.keys[0], way: "edit", text: " s")
+    rig.pc.answer(rig.pc.keys[1], way: "edit", d: 1, text: "se")
+    checkEqual(rig.host.text, "bom Ana, é se dia", "the PC types for the columns again")
+}
+
+// ABC while the PC has not answered the columns' last keys: its answers still apply, and the keys typed on the normal
+// keyboard meanwhile come after them, in order; once they are typed nothing the PC says reaches the field
+do {
+    let rig = Rig()
+    rig.type([("q", 0), ("w", 1)])
+    let keys = rig.pc.keys
+    rig.session.enterExact()
+    check(rig.session.typesExactly, "the normal keyboard comes up at once")
+    rig.typeExact("x")
+    checkEqual(rig.host.text, "", "its key waits for the columns' keys before it")
+    checkEqual(rig.session.exactWaiting, 1, "one key waiting")
+    rig.pc.answer(keys[0], way: "edit", text: "a")
+    checkEqual(rig.host.text, "a", "the PC's answer to a key from before applies")
+    rig.typeExact("y")
+    rig.pc.answer(keys[1], way: "edit", d: 1, text: "as")
+    checkEqual(rig.host.text, "asxy", "then the normal keyboard's keys, in order")
+    checkEqual(rig.session.exactWaiting, 0, "none waiting")
+    checkEqual(rig.sent("break").last?["why"] as? String, "key", "and the PC's line ends there")
+    rig.pc.current?.receive(["post": [2, "XY"]])
+    rig.pc.answer(keys[1], way: "edit", d: 2, text: "zz")
+    checkEqual(rig.host.text, "asxy", "nothing the PC says later is taken")
+    rig.typeExact("z")
+    checkEqual(rig.host.text, "asxyz", "the next key types at once")
+}
+
+// the PC silent: after the wait its keys are typed as touched, then the normal keyboard's
+do {
+    let rig = Rig()
+    rig.type([("v", 3), ("i", 7)])
+    rig.session.enterExact()
+    rig.typeExact(" ok")
+    checkEqual(rig.host.text, "", "waiting for the PC")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "vi ok", "the PC silent: its keys as touched, then the normal keyboard's")
+    rig.pc.answer(rig.pc.keys[0], way: "edit", text: "XX")
+    checkEqual(rig.host.text, "vi ok", "the late answer is not applied")
+    check(rig.session.typesExactly, "the PC heard again: the normal keyboard stays up")
+}
+
+// 10 colunas while keys wait: none is lost, in order
+do {
+    let rig = Rig()
+    rig.type([("q", 0)])
+    rig.session.enterExact()
+    rig.typeExact("x")
+    rig.session.leaveExact()
+    checkEqual(rig.host.text, "qx", "the column's key as touched, then the normal keyboard's")
+    check(!rig.session.typesExactly, "the ten columns")
+    checkEqual(rig.sent("above").last?["before"] as? String, "qx", "the PC reads the field after them")
+    rig.pc.answer(rig.pc.keys[0], way: "edit", text: "a")
+    checkEqual(rig.host.text, "qx", "the late answer is not applied")
+}
+
+// the PC drops and comes back while the normal keyboard is up: no word about it, no line for it, no key to it; in a
+// new field the normal keyboard is still up and types its first key there, until 10 colunas
+do {
+    let rig = Rig(text: "oi")
+    rig.session.enterExact()
+    rig.pc.current?.drop()
+    check(!rig.toasts.contains { $0.hasPrefix("Sem PC") }, "the normal keyboard: no word about who reads the columns")
+    rig.typeExact(" tudo")
+    checkEqual(rig.host.text, "oi tudo", "typed while the PC is gone")
+    rig.scheduler.advance(Link.retryAfter)
+    rig.pc.connect()
+    check(rig.session.typesExactly, "the PC back: the normal keyboard stays up")
+    checkEqual(rig.kinds, ["hello", "break"], "the PC is told the line is over, and gets no line")
+    rig.typeExact(" bem")
+    checkEqual(rig.host.text, "oi tudo bem", "typed at once")
+    checkEqual(rig.pc.keys.count, 0, "no key to the PC")
+
+    rig.session.disappear()
+    rig.host.set("novo")
+    rig.host.document = UUID()
+    rig.session.appear()
+    check(rig.session.typesExactly, "a new field: still the normal keyboard, until 10 colunas")
+    rig.typeExact("s")
+    checkEqual(rig.host.text, "novos", "its first key types there")
+    rig.pc.connect()
+    checkEqual(rig.kinds, ["hello", "break"], "the PC gets no line in the new field either")
+    rig.session.leaveExact()
+    checkEqual(rig.sent("above").last?["before"] as? String, "novos", "10 colunas: the PC reads the new field")
+    rig.tap(.letter("z", column: 0))
+    rig.pc.answer(rig.lastKey, way: "edit", text: "a")
+    checkEqual(rig.host.text, "novosa", "the first key there is the PC's")
+}
+
+// a word selected on the normal keyboard: its alternatives, a pick that keeps the normal keyboard; a selection of
+// two words replaced whole by a letter; delete on a selection deletes only it; ABC on a selected word is Redigitar
+do {
+    let rig = Rig(text: "a viação, ok")
+    rig.session.enterExact()
+    rig.select("viação")
+    guard case let .exact(_, candidates) = rig.session.strip else { fatalError("a word selected on the normal keyboard") }
+    check(candidates.contains("viadão"), "its alternatives (got \(candidates))")
+    rig.session.pick("viadão")
+    checkEqual(rig.host.text, "a viadão, ok", "the alternative replaces the word")
+    check(rig.session.typesExactly, "and the normal keyboard stays up")
+    rig.select("viadão, ok")
+    checkEqual(rig.session.strip, .none, "two words: no alternatives")
+    rig.typeExact("x")
+    checkEqual(rig.host.text, "a x", "a letter replaces a selection of two words whole")
+    rig.typeExact(" yz")
+    rig.select("x")
+    rig.session.press(.delete)
+    rig.scheduler.advance(1)
+    rig.session.release(.delete)
+    checkEqual(rig.host.text, "a  yz", "delete on a selection deletes only it, without repeating")
+
+    let other = Rig(text: "uma casa")
+    other.select("casa")
+    other.session.enterExact()
+    checkEqual(other.host.selected, "casa", "ABC on a selected word: nothing deleted")
+    guard case .exact = other.session.strip else { fatalError("ABC on a selected word keeps its alternatives") }
+    other.typeExact("coisa")
+    checkEqual(other.host.text, "uma coisa", "the letters replace the word")
+}
+
+// no PC, no Full Access: the normal keyboard and back to the letters that type themselves
+do {
+    let rig = Rig(online: false, fullAccess: false)
+    check(rig.session.typesLiterally && !rig.session.typesExactly, "the ten columns, letters typing themselves")
+    rig.session.enterExact()
+    rig.typeExact("ok")
+    checkEqual(rig.host.text, "ok", "the normal keyboard types")
+    rig.session.leaveExact()
+    check(rig.session.typesLiterally && !rig.session.typesExactly, "10 colunas: the ten columns again")
+    rig.tap(.letter("p", column: 9))
+    checkEqual(rig.host.text, "okp", "typing on")
+    checkEqual(rig.pc.connections.count, 0, "never the PC")
 }
 
 do {
@@ -697,35 +946,6 @@ do {
     second.tap(.letter("q", column: 0))
     check(JSONValue.int(first.lastKey["id"]) != JSONValue.int(second.lastKey["id"]),
           "ids start at random: an answer meant for another keyboard is not taken for this one's key")
-}
-
-// the marks under K, L and P online: the column's PC key like its letters (Shift with it), the PC's reading typed as
-// it comes; unanswered, what was touched, with Shift's mark
-do {
-    let rig = Rig()
-    rig.tap(.letter("o", column: 8))
-    rig.tap(.letter("i", column: 7))
-    rig.tap(.letter(",", column: 7))
-    let keys = rig.pc.keys
-    checkEqual(keys.map { JSONValue.int($0["code"]) ?? -1 }, [37, 40, 40], "the comma's place is the IK key, as i is")
-    checkEqual(keys.map { JSONValue.int($0["mods"]) ?? -1 }, [0, 0, 0], "no Shift")
-    rig.pc.answer(keys[0], way: "edit", text: "o")
-    rig.pc.answer(keys[1], way: "edit", d: 1, text: "oi")
-    rig.pc.answer(keys[2], way: "edit", d: 2, text: "ok")
-    checkEqual(rig.host.text, "ok", "the PC reads the column: the comma's place gives no preference")
-    rig.tap(.letter(".", column: 8))
-    rig.pc.answer(rig.lastKey, way: "edit", d: 2, text: "ok.")
-    checkEqual(rig.host.text, "ok.", "and its marks are typed when it reads them")
-    for (mark, column, code) in [(",", 7, 40), (".", 8, 37), (";", 9, 41), ("/", 9, 41), ("'", 9, 41)] {
-        rig.session.shiftDown(PCKey.rightShift)
-        rig.tap(.letter(mark, column: column))
-        rig.session.shiftUp(PCKey.rightShift)
-        checkEqual(JSONValue.int(rig.lastKey["code"]), code, "\(mark) with Shift: its column's PC key")
-        checkEqual(JSONValue.int(rig.lastKey["mods"]), 1, "\(mark) with Shift: Shift goes with it")
-    }
-    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
-    checkEqual(rig.host.text, "ok.<>:?\"", "unanswered: the marks touched, as Shift made them")
-    check(rig.session.typesLiterally, "the PC stalled: letters type themselves")
 }
 
 // ---- the iPhone's decoder: a fake one on a worker run by hand
@@ -874,43 +1094,6 @@ do {
     checkEqual(rig.host.text, "Venda !7é,?", "the capital kept whatever the decoder says; the 123 plane's characters too")
 }
 
-// the marks under K, L and P with the iPhone's decoder: shown as touched, read as their column like a letter (no
-// preference), its reading taken with the case Shift gave it
-do {
-    let (worker, decoder, engine) = localEngine(["oi,", "ok", "bem?"])
-    let rig = Rig(online: false, fullAccess: false, local: engine)
-    rig.tap(.letter("o", column: 8))
-    rig.tap(.letter("i", column: 7))
-    rig.tap(.letter(",", column: 7))
-    checkEqual(rig.host.text, "oi,", "the comma touched shows at once")
-    worker.runAll()
-    checkEqual(decoder.calls.last?.keys, "oii", "the comma's place is the IK column's key, as i is")
-    checkEqual(rig.host.text, "oi,", "the decoder's comma is taken")
-    rig.tap(.space)
-    rig.tap(.letter("o", column: 8))
-    rig.tap(.letter(",", column: 7))
-    checkEqual(rig.host.text, "oi, o,", "shown as touched")
-    worker.runAll()
-    checkEqual(decoder.calls.last?.keys, "oii oi", "the same key wherever the column is touched")
-    checkEqual(rig.host.text, "oi, ok", "and the decoder reads it as a letter: the mark's place is no preference")
-    rig.tap(.space)
-    rig.typeLetters("bem")
-    rig.session.shiftDown(PCKey.leftShift)
-    rig.session.shiftUp(PCKey.leftShift)
-    rig.tap(.letter("/", column: 9))
-    checkEqual(rig.host.text, "oi, ok bem?", "Shift makes / a ?")
-    worker.runAll()
-    checkEqual(decoder.calls.last?.keys, "oii oi genH", "? is the P column with Shift")
-    checkEqual(rig.host.text, "oi, ok bem?", "the question mark read back")
-    rig.tap(.enter)
-    rig.typeLetters("bem")
-    rig.tap(.letter("'", column: 9))
-    worker.runAll()
-    checkEqual(decoder.calls.last?.keys, "genh", "' is the P column without Shift")
-    checkEqual(rig.host.text, "oi, ok bem?\nbem/", "a reading against Shift takes Shift's case: ? without it is /")
-    check(rig.session.localSettled, "settled")
-}
-
 do {
     let (worker, decoder, engine) = localEngine(["sem"])
     let rig = Rig(online: false, fullAccess: false, local: engine)
@@ -1049,12 +1232,58 @@ do {
     rig.select("wdm")
     rig.session.retype()
     rig.typeLetters("sem")
-    rig.session.endRetyping()
+    rig.session.leaveExact()
     checkEqual(rig.host.text, "a viadão sem viadão", "retyped exactly")
     checkEqual(profile.phrases, ["viadão", "sem"], "a retyped word is kept too")
     check(rig.session.isLocal, "and the iPhone reads the columns again")
     for word in (0..<80).map({ "w\($0)" }) { profile.learn(word) }
     checkEqual(profile.phrases.count, LocalProfile.limit, "the profile keeps only the latest corrections")
+}
+
+// ABC while the iPhone's decoder still reads the run: the keys typed on the normal keyboard wait for its reading (a
+// return waiting for it too), then follow it in order; the decoder never reads them; 10 colunas starts a new run
+do {
+    let (worker, decoder, engine) = localEngine(["venda", "sem"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq")
+    rig.session.enterExact()
+    check(rig.session.typesExactly && !rig.session.isLocal, "the normal keyboard comes up at once")
+    rig.typeExact(" X")
+    checkEqual(rig.host.text, "fdhcq", "its keys wait for the decoder's reading")
+    worker.runAll()
+    checkEqual(rig.host.text, "venda X", "the decoder's reading, then the normal keyboard's keys")
+    let calls = decoder.calls.count
+    rig.typeExact("yz")
+    worker.runAll()
+    checkEqual(rig.host.text, "venda Xyz", "typed at once")
+    checkEqual(decoder.calls.count, calls, "the decoder never reads the normal keyboard's keys")
+    rig.session.leaveExact()
+    check(rig.session.isLocal && !rig.session.typesExactly, "10 colunas: the iPhone reads the columns again")
+    rig.typeLetters(" wdm")
+    worker.runAll()
+    checkEqual(rig.host.text, "venda Xyz sem", "a new run, decoded")
+    checkEqual(decoder.calls.last?.context, "venda Xyz", "with the normal keyboard's text as context")
+
+    rig.typeLetters(" wdm")
+    rig.tap(.enter)
+    rig.session.enterExact()
+    rig.typeExact("ok")
+    checkEqual(rig.host.text, "venda Xyz sem wdm", "a return waiting for the decoder: the normal keyboard's keys wait behind it")
+    worker.runAll()
+    checkEqual(rig.host.text, "venda Xyz sem sem\nok", "the run decoded, return, then the normal keyboard's keys")
+}
+
+do {
+    let (worker, _, engine) = localEngine(["venda"])
+    let rig = Rig(online: false, fullAccess: false, local: engine)
+    rig.typeLetters("fdhcq")
+    rig.session.enterExact()
+    rig.typeExact("!")
+    rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(rig.host.text, "fdhcq!", "a decoder too slow: its run stays as touched, the normal keyboard's keys follow")
+    worker.runAll()
+    checkEqual(rig.host.text, "fdhcq!", "its late reading changes nothing")
+    check(!rig.toasts.contains { $0.contains("não carregou") }, "and nothing is said about it")
 }
 
 // ---- the real decoder (tiny/*.swift) with weights, when this PC has them (tiny/naimer.bin or NAIMER_TINY_MODEL, never
@@ -1098,35 +1327,14 @@ struct Hand {
 extension Rig {
     /// Types `text` as a person does on the 390-point keyboard, accents left to the decoder: the left Shift before a
     /// capital, then a touch anywhere in the letter's column (rarely its middle, at any height of the face: the letter
-    /// or mark under the thumb is what the field shows at first), space on the space bar, , and ? on the 123 plane or,
-    /// `marksOnColumns`, every mark of the PC (, . ; / ' and with Shift < > : ? ") touched in its place under K, L or P.
-    /// `after` runs after each touch (the decoder catching up, or not). Returns what the touches showed.
+    /// under the thumb is what the field shows at first), space on the space bar, , and ? on the 123 plane. `after`
+    /// runs after each touch (the decoder catching up, or not). Returns what the touches showed.
     @discardableResult
-    func touch(_ text: String, hand: inout Hand, marksOnColumns: Bool = false, after: () -> Void = {}) -> String {
+    func touch(_ text: String, hand: inout Hand, after: () -> Void = {}) -> String {
         let width: CGFloat = 390
         let grid = KeyboardLayout(width: width, height: KeyboardLayout.preferredHeight(width: width), stripShown: false).keysGrid
-        let slotWidth = width / 10
         var shown = ""
         for character in text {
-            if marksOnColumns, let (column, shifted) = NaimerColumns.markColumn(for: character) {
-                let plain = shifted ? Character(NaimerColumns.unshifted(String(character))) : character
-                let mark = NaimerColumns.marks.first { $0.column == column && $0.plain == plain }!
-                let pair = NaimerColumns.marks(column: column, row: mark.row)
-                let side = CGFloat(pair.firstIndex(of: mark) ?? 0)
-                let x = slotWidth * (side + 0.1 + 0.8 * hand.next()) / CGFloat(pair.count)
-                let y = grid.rowTop(mark.row) + grid.rowHeight * hand.next()
-                let reading = grid.reading(column: column, at: CGPoint(x: x, y: y), slotWidth: slotWidth,
-                                           whole: !session.typesLiterally)
-                checkEqual(reading, String(plain), "touch: \(character) in its place")
-                if shifted {
-                    session.shiftDown(PCKey.leftShift)
-                    session.shiftUp(PCKey.leftShift)
-                }
-                tap(.letter(reading, column: column))
-                shown += shifted ? NaimerColumns.shifted(reading) : reading
-                after()
-                continue
-            }
             switch character {
             case " ":
                 tap(.space)
@@ -1147,15 +1355,14 @@ extension Rig {
                 let x = slot.minX + slot.width * (0.1 + 0.8 * hand.next())
                 let y = grid.faceTop + (grid.faceBottom - grid.faceTop) * hand.next()
                 checkEqual(grid.index(atX: x), column, "touch: \(character) lands in its column")
-                // under K, L and P the thumb may land on a mark: the column all the same
-                let letter = grid.reading(column: column, at: CGPoint(x: x - slot.minX, y: y), slotWidth: slot.width,
-                                          whole: !session.typesLiterally)
+                let letters = NaimerColumns.columnLetters[column]
+                let letter = letters[min(grid.row(atY: y), letters.count - 1)]
                 if character.isUppercase {
                     session.shiftDown(PCKey.leftShift)
                     session.shiftUp(PCKey.leftShift)
                 }
                 tap(.letter(letter, column: column))
-                shown += character.isUppercase ? NaimerColumns.shifted(letter) : letter
+                shown += character.isUppercase ? letter.uppercased() : letter
             }
             after()
         }
@@ -1237,21 +1444,6 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         checkEqual(rig.sent.count, 0, "tiny: nothing went to a PC")
     }
 
-    // the same with the PC's marks touched in their places under K, L and P, not on the 123 plane: the decoder's
-    // punctuation (, . ' / and with Shift ? : ") comes back in the field
-    do {
-        let rig = Rig(online: false, fullAccess: false, local: realEngine(QueueWorker()), mode: .local)
-        let lines = ["olá, você está bem?", "Vou chegar amanhã.", "a caixa d'água", "Atenção: amanhã tem aula.",
-                     "Ele disse \"oi\" e saiu.", "e/ou"]
-        var hand = Hand(seed: 0x51A5)
-        for line in lines {
-            rig.touch(line, hand: &hand, marksOnColumns: true)
-            rig.tap(.enter)
-            check(spin { rig.session.localSettled }, "tiny: \(line) decoded and sent")
-        }
-        checkEqual(rig.host.text, lines.joined(separator: "\n") + "\n", "tiny: punctuation touched on the columns read back")
-    }
-
     // a correction by hand: an alternative picked for a word the decoder read otherwise comes back for the same keys
     do {
         let worker = ManualWorker()
@@ -1277,6 +1469,33 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         rig.touch("a viacao", hand: &hand)
         worker.runAll()
         checkEqual(rig.host.text, "a viadão\na viadão", "tiny: the same keys now read as the word picked")
+    }
+
+    // a word retyped on the normal keyboard (Redigitar): nothing deleted before its first letter, the letters exactly
+    // as typed, never read by the decoder; then the same keys read as the word retyped
+    do {
+        let worker = ManualWorker()
+        let profile = LocalProfile()
+        let rig = Rig(online: false, fullAccess: false, local: realEngine(worker), profile: profile)
+        var hand = Hand(seed: 0xAB0C)
+        rig.touch("a viacao", hand: &hand)
+        worker.runAll()
+        let read = String(rig.host.text.dropFirst(2))
+        check(read != "viadão", "tiny: by itself the decoder does not read viadão")
+        rig.select(read)
+        rig.session.retype()
+        checkEqual(rig.host.selected, read, "tiny: Redigitar deletes nothing")
+        rig.typeExact("viad")
+        worker.runAll()
+        rig.typeExact("ão")
+        worker.runAll()
+        checkEqual(rig.host.text, "a viadão", "tiny: the letters typed on the normal keyboard stay exactly")
+        rig.session.leaveExact()
+        checkEqual(profile.phrases, ["viadão"], "tiny: and the word is kept for the decoder")
+        rig.tap(.enter)
+        rig.touch("a viacao", hand: &hand)
+        worker.runAll()
+        checkEqual(rig.host.text, "a viadão\na viadão", "tiny: the same keys now read as the word retyped")
     }
 
     // Automático, the PC stalls: after the wait, the keys it never answered are read on the iPhone
@@ -1468,11 +1687,30 @@ if let pc = HarnessPC() {
     pc.wait("naimer-core reads the field again") { pc.core("above").last?["before"] as? String == "viadão q" }
     checkEqual(pc.core("key").count, keysSent, "protocol: no key reached naimer-core meanwhile")
 
+    // the normal keyboard: naimer-core's line ends, none of its keys reach naimer-core, and after 10 colunas it reads
+    // the field again and answers the first column touched
+    let breaks = pc.core("break").count
+    session.enterExact()
+    pc.wait("naimer-core's line ends") { pc.core("break").count > breaks && session.typesExactly }
+    for letter in ["o", "k", "!"] {
+        session.press(.exact(letter))
+        session.release(.exact(letter))
+    }
+    checkEqual(host.text, "viadão qok!", "protocol: the normal keyboard types its keys itself")
+    session.leaveExact()
+    pc.wait("naimer-core reads the field after 10 colunas") { pc.core("above").last?["before"] as? String == "viadão qok!" }
+    checkEqual(pc.core("key").count, keysSent, "protocol: none of the normal keyboard's keys reached naimer-core")
+    press("v", 3)
+    checkEqual(pc.core("key").count, keysSent + 1, "protocol: the first column touched after 10 colunas reaches it")
+    checkEqual(host.text.count, "viadão qok!".count + 1, "protocol: and its answer is typed (\(host.text))")
+    check(host.text.hasPrefix("viadão qok!"), "protocol: after the normal keyboard's text")
+    let beforeDrop = host.text
+
     session.press(.letter("p", column: 9))
     pc.control("#close")
     pc.wait("the PC drops the phone") { !link.connected }
     session.release(.letter("p", column: 9))
-    checkEqual(host.text, "viadão qp", "protocol: a key pressed as the PC drops is typed once")
+    checkEqual(host.text, beforeDrop + "p", "protocol: a key pressed as the PC drops is typed once")
     check(session.typesLiterally, "protocol: offline the letters type themselves")
     pc.stop()
 } else {

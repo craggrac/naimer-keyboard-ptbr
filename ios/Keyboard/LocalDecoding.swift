@@ -159,13 +159,13 @@ struct LocalRun {
         columnKeys.contains(Character(key.lowercased()))
     }
 
+    private static let marks: [Character: Character] = [",": "i", ".": "o", ";": "h", "/": "h", "'": "h"]
+    private static let shiftedMarks: [Character: Character] = [":": "H", "?": "H", "\"": "H", "<": "I", ">": "O"]
+
     /// The compact key of a character the columns hold (cols.py `positions`): its column's key, upper case when it
     /// takes Shift (a capital, : ? " < >); nil for one no column holds.
     static func key(for character: Character) -> Character? {
-        if let mark = NaimerColumns.markColumn(for: character) {
-            let key = columnKeys[mark.column]
-            return mark.shifted ? Character(key.uppercased()) : key
-        }
+        if let key = shiftedMarks[character] ?? marks[character] { return key }
         guard let lower = character.lowercased().first,
               let column = NaimerColumns.column(for: lower) else { return nil }
         let key = columnKeys[column]
@@ -198,8 +198,8 @@ struct LocalRun {
     }
 
     /// The decoder's `output` for `asked` (the keys when it was asked) laid over what the run shows: spaces, literals
-    /// and pinned characters stay as typed, every column keeps the case its Shift gave it (a mark too: , or < as
-    /// Shift was), keys typed since keep their letter. A column read as one of its marks is taken like a letter.
+    /// and pinned characters stay as typed, every column keeps the case its Shift gave it, keys typed since keep their
+    /// letter.
     func answer(_ output: String, for asked: [Character]) -> Answer {
         guard asked.count <= keys.count, keys[..<asked.count].elementsEqual(asked) else { return .stale }
         let characters = Array(output.precomposedStringWithCanonicalMapping)
@@ -210,8 +210,7 @@ struct LocalRun {
                 result[i] = key
                 continue
             }
-            let reading = String(characters[i])
-            let cased = key.isUppercase ? NaimerColumns.shifted(reading) : NaimerColumns.unshifted(reading)
+            let cased = key.isUppercase ? String(characters[i]).uppercased() : String(characters[i]).lowercased()
             result[i] = cased.count == 1 ? Character(cased) : characters[i]
         }
         return .shown(result)

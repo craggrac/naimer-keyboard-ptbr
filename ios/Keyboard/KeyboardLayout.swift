@@ -1,7 +1,9 @@
-// Where everything sits on the keyboard, without UIKit (the Linux tests check it): the PC's ten columns as ten tall
-// keys over the height of the three QWERTY letter rows, a bottom row with both Shift keys, 123, space, delete and
-// return, and, only while a word is selected, a strip on top. The touch areas tile the whole keyboard with no dead gap:
-// each key's area reaches halfway into the gaps around its face, and the columns reach the screen edges.
+// Where everything sits on the keyboard, without UIKit (the Linux tests check it): the PC's ten columns as tall keys
+// over the QWERTY letter rows (QAZ … UJM over all three, I K, O L and P over the first two), the ABC key under K, L
+// and P, a bottom row with both Shift keys, 123, space, delete and return, and, only while a word is selected, a strip
+// on top. The ABC key opens the normal keyboard (ExactRows): 26 letters of their own in staggered rows, Shift and
+// delete, and a bottom row with 123, "10 colunas", space and return. The touch areas tile the whole keyboard with no
+// dead gap: each key's area reaches halfway into the gaps around its face, and the edge keys reach the screen edges.
 import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
@@ -9,6 +11,8 @@ import CoreGraphics
 
 struct KeyboardLayout {
     static let columnCount = 10
+    /// The columns over the ABC key: I K, O L and P stop at the second row, the ABC key takes their third.
+    static let abcColumns = 7..<10
     static let topInset: CGFloat = 8
     static let bottomInset: CGFloat = 4
     static let stripTop: CGFloat = 5
@@ -22,6 +26,9 @@ struct KeyboardLayout {
     /// The keyboard's height: tall enough that the columns keep iOS-sized rows while the strip is shown; lower on a
     /// phone held sideways (wider than any phone is in portrait).
     static func preferredHeight(width: CGFloat) -> CGFloat { width >= 500 ? 196 : (width >= 400 ? 244 : 234) }
+
+    /// The letter rows column `column` covers: three, or the first two over the ABC key.
+    static func rows(ofColumn column: Int) -> Int { abcColumns.contains(column) ? 2 : 3 }
 
     var landscape: Bool { width >= 500 }
     var wide: Bool { width >= 400 }
@@ -101,68 +108,89 @@ struct KeyGrid: Equatable {
     }
 
     func rowTop(_ row: Int) -> CGFloat { faceTop + CGFloat(row) * (rowHeight + splitGap) }
+    func rowBottom(_ row: Int) -> CGFloat { rowTop(row) + rowHeight }
     func rowCenterY(_ row: Int) -> CGFloat { rowTop(row) + rowHeight / 2 }
+    /// Where the touch areas of row `row` and the one under it meet: halfway through the gap between them.
+    func junction(below row: Int) -> CGFloat { rowTop(row + 1) - splitGap / 2 }
 
     /// The letter row a touch at `y` means; the boundaries are halfway through the gaps between separate rows.
     func row(atY y: CGFloat) -> Int {
-        if y < rowTop(1) - splitGap / 2 { return 0 }
-        if y < rowTop(2) - splitGap / 2 { return 1 }
+        if y < junction(below: 0) { return 0 }
+        if y < junction(below: 1) { return 1 }
         return 2
     }
 
     /// The touch band of row `row` (for the symbol rows): the first reaches the top, the last the bottom.
     func band(_ row: Int) -> ClosedRange<CGFloat> {
-        let top: CGFloat = row <= 0 ? 0 : rowTop(row) - splitGap / 2
-        let bottom: CGFloat = row >= 2 ? size.height : rowTop(row + 1) - splitGap / 2
+        let top: CGFloat = row <= 0 ? 0 : junction(below: row - 1)
+        let bottom: CGFloat = row >= 2 ? size.height : junction(below: row)
         return top...max(top, bottom)
     }
 
-    /// What a touch at `point` (in the slot's coordinates) of column `column` shows at first, and types if nothing
-    /// reads the column: the letter of the touched row. While the columns are whole (`whole`) the empty places under
-    /// K, L and P are the PC's marks of those keys (, . ; and / ' side by side: the touched side's); when letters type
-    /// themselves the column's last letter takes the rows below it. Either way the PC or the decoder gets the column,
-    /// with no preference among what it reads.
-    func reading(column: Int, at point: CGPoint, slotWidth: CGFloat, whole: Bool) -> String {
-        let letters = NaimerColumns.columnLetters[column]
-        let row = row(atY: point.y)
-        if row < letters.count { return letters[row] }
-        let marks = NaimerColumns.marks(column: column, row: row)
-        guard whole, !marks.isEmpty else { return letters[letters.count - 1] }
-        let side = Int((point.x / max(1, slotWidth) * CGFloat(marks.count)).rounded(.down))
-        return String(marks[min(marks.count - 1, max(0, side))].plain)
+    /// The height of the touch area of a column over `rows` rows, from the top: the whole area, or down to the
+    /// junction above the ABC key.
+    func columnHeight(rows: Int) -> CGFloat { rows >= 3 ? size.height : junction(below: rows - 1) }
+
+    /// A whole column's face over `rows` rows, in its slot's coordinates.
+    func columnFace(slotWidth: CGFloat, rows: Int = 3) -> CGRect {
+        CGRect(x: columnGap / 2, y: faceTop, width: max(0, slotWidth - columnGap),
+               height: max(0, rowBottom(min(3, max(1, rows)) - 1) - faceTop))
     }
 
-    /// A whole column's face, in its slot's coordinates.
-    func columnFace(slotWidth: CGFloat) -> CGRect {
-        CGRect(x: columnGap / 2, y: faceTop, width: max(0, slotWidth - columnGap), height: faceHeight)
-    }
-
-    /// One letter's face when the letters are separate keys: the column's last letter reaches the column's bottom,
-    /// so i k, o l and p leave no hole.
-    func letterFace(row: Int, count: Int, slotWidth: CGFloat) -> CGRect {
+    /// One letter's face when the letters are separate keys: the column's last letter reaches the column's bottom
+    /// (the second row over the ABC key), so i k, o l and p leave no hole.
+    func letterFace(row: Int, count: Int, slotWidth: CGFloat, rows: Int = 3) -> CGRect {
         let top = rowTop(row)
-        let bottom = row >= count - 1 ? faceBottom : top + rowHeight
+        let bottom = row >= count - 1 ? rowBottom(min(3, max(1, rows)) - 1) : rowBottom(row)
         return CGRect(x: columnGap / 2, y: top, width: max(0, slotWidth - columnGap), height: max(0, bottom - top))
+    }
+
+    /// The ABC key's touch area: the third row under K, L and P, out to the right edge and down to the bottom row.
+    var abcArea: CGRect {
+        let x = slot(KeyboardLayout.abcColumns.lowerBound).minX
+        let top = junction(below: 1)
+        return CGRect(x: x, y: top, width: max(0, size.width - x), height: max(0, size.height - top))
+    }
+
+    /// The ABC key's face: one key three columns wide, in the third row's place, one gap from I K, O L and P.
+    var abcFace: CGRect {
+        let x = slot(KeyboardLayout.abcColumns.lowerBound).minX + columnGap / 2
+        return CGRect(x: x, y: rowTop(2), width: max(0, size.width - columnGap / 2 - x), height: rowHeight)
+    }
+
+    /// Whether a touch at `point` is the ABC key's (else it is the column's under it).
+    func isABC(_ point: CGPoint) -> Bool {
+        index(atX: point.x) >= KeyboardLayout.abcColumns.lowerBound && point.y >= junction(below: 1)
     }
 }
 
 enum BottomKey: Equatable {
     case shiftLeft, plane, globe, space, shiftRight, delete, enter
+    /// "10 colunas": back from the normal keyboard to the ten columns.
+    case columns
 }
 
-/// The bottom row: left Shift, 123, the globe when the phone has no globe of its own, space, right Shift, delete,
-/// return. Weights are in columns: they add up to ten.
+/// The bottom row. With the ten columns: left Shift, 123, the globe when the phone has no globe of its own, space,
+/// right Shift, delete, return. With the normal keyboard (`exact`), as on the iPhone's own: 123, the globe, "10
+/// colunas", space, return (Shift and delete are beside Z and M). Weights are in columns: they add up to ten.
 struct BottomRow {
     let keys: [BottomKey]
     let weights: [CGFloat]
 
-    init(globe: Bool) {
-        if globe {
+    init(globe: Bool, exact: Bool = false) {
+        switch (exact, globe) {
+        case (false, true):
             keys = [.shiftLeft, .plane, .globe, .space, .shiftRight, .delete, .enter]
             weights = [1.2, 1.15, 1.0, 2.95, 1.0, 1.2, 1.5]
-        } else {
+        case (false, false):
             keys = [.shiftLeft, .plane, .space, .shiftRight, .delete, .enter]
             weights = [1.25, 1.25, 3.4, 1.1, 1.25, 1.75]
+        case (true, true):
+            keys = [.plane, .globe, .columns, .space, .enter]
+            weights = [1.15, 1.0, 2.1, 3.5, 2.25]
+        case (true, false):
+            keys = [.plane, .columns, .space, .enter]
+            weights = [1.25, 2.25, 4.0, 2.5]
         }
     }
 
@@ -182,6 +210,66 @@ struct BottomRow {
         let slots = slots(width: width, height: 1)
         guard let last = slots.indices.last else { return 0 }
         return slots.firstIndex { x < $0.maxX } ?? last
+    }
+}
+
+/// A key of the normal keyboard: a letter of its own, Shift (beside Z) or delete (beside M).
+enum ExactKey: Equatable {
+    case letter(String)
+    case shift
+    case delete
+}
+
+/// The normal iPhone keyboard the ABC key opens, in the three rows' places: Q to P across, A to L half a key in, then
+/// Shift, Z to M and delete. Every letter is a key of its own and types itself; held, a letter offers its accents.
+enum ExactRows {
+    static let letters: [[String]] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"].map { $0.map(String.init) }
+
+    /// What holding a letter offers, as the iPhone's PT-BR keyboard does (the letter itself first).
+    static let accents: [String: [String]] = [
+        "a": ["a", "á", "à", "â", "ã", "ä"],
+        "e": ["e", "é", "ê", "è", "ë"],
+        "i": ["i", "í", "î", "ì", "ï"],
+        "o": ["o", "ó", "ô", "õ", "ò", "ö"],
+        "u": ["u", "ú", "ü", "ù", "û"],
+        "c": ["c", "ç"],
+        "n": ["n", "ñ"],
+    ]
+
+    /// One key across a row: its touch area (`minX`..<`maxX`; the row's areas tile it edge to edge) and its face.
+    struct Slot: Equatable {
+        let key: ExactKey
+        let minX: CGFloat
+        let maxX: CGFloat
+        let faceMinX: CGFloat
+        let faceMaxX: CGFloat
+    }
+
+    /// The keys of row `row` across `width`, faces `gap` apart (half a gap from the screen edges), in key widths of a
+    /// tenth of the width: the second row is half a key in (its edge keys reach the edges), Shift and delete take a
+    /// key and a half each beside the seven letters of the third.
+    static func slots(row: Int, width: CGFloat, gap: CGFloat) -> [Slot] {
+        let u = width / 10
+        let letters = Self.letters[max(0, min(2, row))]
+        // each key: where its touch area starts (the first at the left edge), and its face
+        var keys: [(key: ExactKey, start: CGFloat, faceMinX: CGFloat, faceMaxX: CGFloat)] = []
+        let first: CGFloat = row == 0 ? 0 : (row == 1 ? u / 2 : 1.5 * u)
+        if row >= 2 { keys.append((.shift, 0, gap / 2, 1.25 * u)) }
+        for (i, text) in letters.enumerated() {
+            let x = first + CGFloat(i) * u
+            keys.append((.letter(text), keys.isEmpty ? 0 : x, x + gap / 2, x + u - gap / 2))
+        }
+        if row >= 2 { keys.append((.delete, 8.5 * u, 8.75 * u, width - gap / 2)) }
+        // one key's area ends exactly where the next one's starts; the last reaches the right edge
+        return keys.indices.map { i in
+            Slot(key: keys[i].key, minX: keys[i].start, maxX: i + 1 < keys.count ? keys[i + 1].start : width,
+                 faceMinX: keys[i].faceMinX, faceMaxX: keys[i].faceMaxX)
+        }
+    }
+
+    /// The key of `slots` a touch at `x` belongs to; points past the edges go to the edge keys.
+    static func index(atX x: CGFloat, in slots: [Slot]) -> Int {
+        slots.firstIndex { x < $0.maxX } ?? max(0, slots.count - 1)
     }
 }
 
@@ -209,11 +297,13 @@ enum SymbolPlane {
 
 /// One key's touches: a press lasts from touch down to lift however the finger moves (a drag is one key); a second
 /// finger on a key already down ends the first press before starting its own; a lift that no longer owns the key
-/// changes nothing.
+/// changes nothing. A press cancelled (the key going away, the system taking the touch) ends without a lift: the keys
+/// that type when lifted (the normal keyboard's) type nothing then.
 struct PressTracker {
     enum Step: Equatable {
         case press
         case release
+        case cancel
     }
 
     private(set) var owner: AnyHashable?
@@ -232,9 +322,19 @@ struct PressTracker {
         return [.release]
     }
 
+    /// Whether `touch` is the one pressing the key (a finger moving on it counts only if it is).
+    func owns(_ touch: AnyHashable) -> Bool { owner == touch }
+
+    /// The key is going away, or the system took the touch: the press ends without counting as a lift.
     mutating func cancel() -> [Step] {
         guard owner != nil else { return [] }
         owner = nil
-        return [.release]
+        return [.cancel]
+    }
+
+    /// The system took `touch` from the key (touchesCancelled): like `cancel`, if it is the one pressing.
+    mutating func cancel(_ touch: AnyHashable) -> [Step] {
+        guard owner == touch else { return [] }
+        return cancel()
     }
 }

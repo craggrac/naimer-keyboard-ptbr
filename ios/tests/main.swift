@@ -22,7 +22,9 @@ func checkEqual<T: Equatable>(_ got: T, _ want: T, _ message: String, file: Stri
 
 checkEqual(NaimerColumns.count, 10, "ten logical columns")
 checkEqual(NaimerColumns.pcCodes, [0, 1, 2, 3, 5, 4, 38, 40, 37, 41], "PC home-row key codes")
-checkEqual(NaimerColumns.homeChars, ["a", "s", "d", "f", "g", "h", "j", "k", "l", ";"], "PC home-row characters")
+checkEqual(NaimerColumns.homeLetters, ["a", "s", "d", "f", "g", "h", "j", "k", "l", "p"],
+           "what a column's key the PC lets through types: its home key's letter, p for the PC's ;")
+checkEqual(NaimerColumns.marks, Set(",.;/'<>:?\""), "the marks on the PC's ten keys")
 checkEqual(NaimerColumns.letterRows.count, 3, "three QWERTY letter rows")
 for row in NaimerColumns.letterRows {
     for pair in row {
@@ -1001,6 +1003,80 @@ do {
     checkEqual(rig.sent("above").last?["before"] as? String, "a:", "and the PC starts after it")
 }
 
+// letters only online: the columns type letters, a mark goes in only from the 123 plane. The p column's own ; and :
+// are p and P; an answer or a later change with a mark nobody typed is not taken: the keys are typed as touched and
+// the PC reads the field again
+do {
+    let rig = Rig()
+    rig.tap(.letter("p", column: 9))
+    rig.pc.answer(rig.lastKey, way: "pass")
+    checkEqual(rig.host.text, "p", "the PC lets the p column's key through: p, not its ;")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.tap(.letter("p", column: 9))
+    rig.pc.answer(rig.lastKey, way: "pass")
+    checkEqual(rig.host.text, "pP", "with Shift: P, not :")
+    rig.tap(.letter("q", column: 0))
+    rig.pc.answer(rig.lastKey, way: "edit", d: 2, text: ";:a")
+    checkEqual(rig.host.text, "pPa", "the PC's own ; and : in an edit are p and P")
+    let aboves = rig.sent("above").count
+    rig.tap(.letter("l", column: 8))
+    rig.pc.answer(rig.lastKey, way: "edit", d: 3, text: "pPa.")
+    checkEqual(rig.host.text, "pPal", "a mark where none was typed: not taken, the letter touched instead")
+    checkEqual(Array(rig.kinds.suffix(2)), ["break", "above"], "and the PC reads the field again")
+    checkEqual(rig.sent("above").count, aboves + 1, "once")
+    checkEqual(rig.sent("above").last?["before"] as? String, "pPal", "from what is typed")
+    rig.tap(.letter("k", column: 7))
+    rig.tap(.letter("o", column: 8))
+    let waiting = rig.pc.keys.suffix(2)
+    rig.pc.answer(waiting.first!, way: "edit", text: ",")
+    checkEqual(rig.host.text, "pPalko", "refused with a key still waiting: both typed as touched, in order")
+    checkEqual(rig.session.pendingCount, 0, "none left waiting")
+    rig.pc.answer(waiting.last!, way: "edit", d: 1, text: "?")
+    checkEqual(rig.host.text, "pPalko", "the later answer is not taken either")
+    rig.pc.current?.receive(["post": [2, "k."]])
+    checkEqual(rig.host.text, "pPalko", "nor a later change before a key of the new line")
+}
+
+do {
+    let rig = Rig()
+    rig.tap(.letter("q", column: 0))
+    rig.pc.answer(rig.lastKey, way: "edit", text: "a")
+    rig.tap(.symbol(",", code: 43, shift: false))
+    checkEqual(JSONValue.int(rig.lastKey["code"]), 43, "a mark of the 123 plane goes to the PC as its key")
+    rig.pc.answer(rig.lastKey, way: "edit", d: 1, text: "o,")
+    checkEqual(rig.host.text, "o,", "the PC's edit with the mark typed is taken")
+    rig.tap(.symbol("?", code: 44, shift: true))
+    rig.pc.answer(rig.lastKey, way: "pass")
+    rig.tap(.letter("w", column: 1))
+    rig.pc.answer(rig.lastKey, way: "edit", text: "s")
+    checkEqual(rig.host.text, "o,?s", "pass types the mark itself")
+    rig.pc.current?.receive(["post": [4, "a,?w"]])
+    checkEqual(rig.host.text, "a,?w", "a later change keeping the marks typed is taken")
+    rig.pc.current?.receive(["post": [4, "a.?w"]])
+    checkEqual(rig.host.text, "a,?w", "one turning the , into . is not")
+    checkEqual(Array(rig.kinds.suffix(2)), ["break", "above"], "the PC reads the field again")
+    checkEqual(rig.sent("above").last?["before"] as? String, "a,?w", "as it is")
+}
+
+// an accented letter of the 123 plane online: the PC has no key that types it exactly, so it is typed here once the
+// keys before it are, ending the PC's line
+do {
+    let rig = Rig()
+    rig.tap(.letter("q", column: 0))
+    rig.tap(.letter("é", column: 2))
+    checkEqual(rig.pc.keys.count, 1, "é does not go to the PC as its column's key")
+    checkEqual(rig.host.text, "", "and waits for the key before it")
+    rig.pc.answer(rig.lastKey, way: "edit", text: "a")
+    checkEqual(rig.host.text, "aé", "then comes after it, exactly")
+    checkEqual(rig.sent("above").last?["before"] as? String, "aé", "and the PC starts after it")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.tap(.letter("ç", column: 2))
+    checkEqual(rig.host.text, "aéÇ", "Shift: its capital")
+    checkEqual(rig.pc.keys.count, 1, "still nothing to the PC")
+}
+
 do {
     let rig = Rig(text: "oi")
     rig.session.appear()
@@ -1029,8 +1105,8 @@ do {
 // ---- the iPhone's decoder: a fake one on a worker run by hand
 
 checkEqual(String(LocalRun.columnKeys), "asetgynioh", "the decoder's keys, one per column (cols.py KEYS)")
-checkEqual(String("Venda sem? 3, é: çá".map { LocalRun.key(for: $0) ?? $0 }), "Teyea senH 3i eH ea",
-           "compact keys as cols.py writes them: capitals and : ? shifted, digits literal")
+checkEqual(String("Venda sem? 3, é: çá".map { LocalRun.key(for: $0) ?? $0 }), "Teyea sen? 3, e: ea",
+           "the keys of touched letters as cols.py writes them, capitals upper case; marks and digits as they are")
 
 func localEngine(_ words: [String] = [], failing: Bool = false) -> (ManualWorker, FakeDecoder, LocalEngine) {
     let worker = ManualWorker()
@@ -1168,8 +1244,27 @@ do {
     rig.tap(.symbol("?", code: 44, shift: true))
     checkEqual(rig.host.text, "Fdhcq !7é,?", "shown as typed")
     worker.runAll()
-    checkEqual(decoder.calls.last?.keys, "Teyea !7eiH", "a capital is its column in upper case; é , ? their columns")
+    checkEqual(decoder.calls.last?.keys, "Teyea !7é,?",
+               "a capital is its column in upper case; the 123 plane's characters go to the decoder as they are")
     checkEqual(rig.host.text, "Venda !7é,?", "the capital kept whatever the decoder says; the 123 plane's characters too")
+}
+
+// letters only on the iPhone too: a decoder that reads a column as a mark (or a letter of another column) leaves the
+// letter touched there
+do {
+    final class MarkDecoder: SentenceDecoder {
+        func decode(_ keys: String, context: String, personal: [String]) -> String {
+            keys == "gneo genH" ? "tud. bxm?" : String(keys.map { _ in Character("#") })
+        }
+    }
+    let worker = ManualWorker()
+    let rig = Rig(online: false, fullAccess: false, local: LocalEngine(worker: worker) { MarkDecoder() })
+    rig.typeLetters("gjel tem")
+    rig.session.shiftDown(PCKey.leftShift)
+    rig.session.shiftUp(PCKey.leftShift)
+    rig.typeLetters("p")
+    worker.runAll()
+    checkEqual(rig.host.text, "tudl bemP", "its letters taken; no mark, no other column's letter: the letters touched stay")
 }
 
 do {
@@ -1594,7 +1689,7 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     func realEngine(_ worker: DecodeWorker) -> LocalEngine {
         LocalEngine(worker: worker) {
             loads += 1
-            return try TinyDecoder(modelURL: modelURL)
+            return try LocalEngine.decoder(at: modelURL)
         }
     }
 
@@ -1605,7 +1700,7 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     let memoryBefore = residentMB()
     let start = Date()
     do {
-        let decoder = try TinyDecoder(modelURL: modelURL)
+        let decoder = try LocalEngine.decoder(at: modelURL)
         let loadMs = Date().timeIntervalSince(start) * 1000
         var times: [Double] = []
         var exact = 0
@@ -1626,7 +1721,7 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         let p95 = times[min(times.count - 1, Int(Double(times.count) * 0.95))]
         print("tiny \(modelURL.lastPathComponent): " + String(
             format: "load %.0f ms, %d keys, %.1f ms/key mean, %.1f p95, %.1f max; +%.1f MB anonymous (%d MB of it "
-                + "weights dequantized), +%.1f MB mapped of a %d MB file; %d/%d sentences exact",
+                + "the decoder's own weights and buffers), +%.1f MB mapped of a %d MB file; %d/%d sentences exact",
             loadMs, times.count, mean, p95, times.last ?? 0, memory.anon - memoryBefore.anon, decoder.residentBytes >> 20,
             memory.file - memoryBefore.file, decoder.fileBytes >> 20, exact, sentences.count))
         if memory.anon > 0 {
@@ -1634,6 +1729,21 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         }
     } catch {
         check(false, "tiny: the weights at \(modelPath) do not load: \(error)")
+    }
+
+    // letters only: keys the model alone reads with marks (a word on o/l, Shift on p) read letters; a mark typed on the
+    // 123 plane stays where it was, the words read around it
+    do {
+        let decoder = try LocalEngine.decoder(at: modelURL)
+        let free = decoder.decode("Gneo genH", context: "", personal: [])
+        check(free.hasPrefix("Tudo bem") && free.last == "P" && !free.contains { NaimerColumns.marks.contains($0) },
+              "tiny: letters only, Shift on p is P (\(free))")
+        let ended = decoder.decode("gneo gen gneo", context: "Oi, ", personal: [])
+        check(ended.allSatisfy { $0.isLetter || $0 == " " }, "tiny: no mark at the end of a line (\(ended))")
+        checkEqual(decoder.decode("Gneo gen?", context: "", personal: []), "Tudo bem?", "tiny: the ? typed exactly stays")
+        checkEqual(decoder.decode("Ii, ", context: "", personal: []).dropFirst(2), ", ", "tiny: the , typed exactly stays")
+    } catch {
+        check(false, "tiny: letters only: \(error)")
     }
 
     // a person with no PC and no network (Só no iPhone, no Full Access), on the decoder's own background queue: lines
@@ -1992,6 +2102,21 @@ if let pc = HarnessPC() {
     checkEqual(host.text, beforeDigits + "12", "protocol: the digit row's keys typed exactly through naimer_linux.py")
     checkEqual(pc.core("key").suffix(2).map { JSONValue.int($0["code"]) ?? -1 }, [18, 19],
                "protocol: naimer-core got the digits' keys")
+
+    // letters only through the real PC side: a mark of the 123 plane reaches naimer-core as its own key and is typed
+    // exactly; a later change with a mark nobody typed is not taken, and naimer-core reads the field again
+    let typedSoFar = host.text
+    session.press(.symbol(",", code: 43, shift: false))
+    session.release(.symbol(",", code: 43, shift: false))
+    pc.wait("the answer to ,") { session.pendingCount == 0 }
+    checkEqual(JSONValue.int(pc.core("key").last?["code"]), 43, "protocol: , reaches naimer-core as the PC's , key")
+    checkEqual(host.text, typedSoFar + ",", "protocol: , typed exactly")
+    let breaksBefore = pc.core("break").count
+    pc.control("#post 2 a.")
+    pc.wait("naimer-core reads the field after a change refused") {
+        pc.core("break").count > breaksBefore && pc.core("above").last?["before"] as? String == typedSoFar + ","
+    }
+    checkEqual(host.text, typedSoFar + ",", "protocol: a later change putting a mark nobody typed is not taken")
     let beforeDrop = host.text
 
     session.press(.letter("p", column: 9))

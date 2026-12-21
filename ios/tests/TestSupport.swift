@@ -3,6 +3,18 @@
 // of the connection, and a decoder for the iPhone's local mode with the worker it runs on, both run by hand.
 import Foundation
 
+extension LocalRun {
+    /// The key the keyboard gives the decoder for a letter touched on the columns (cols.py `positions`): its column's
+    /// key, upper case for a capital; nil for any other character (a mark, a digit), which only the 123 plane types and
+    /// the keyboard gives the decoder as it is.
+    static func key(for character: Character) -> Character? {
+        guard character.isLetter, let lower = character.lowercased().first,
+              let column = NaimerColumns.column(for: lower) else { return nil }
+        let key = columnKeys[column]
+        return character.isUppercase ? Character(key.uppercased()) : key
+    }
+}
+
 /// The decoder's background queue, run by hand: jobs wait, in order, until the test runs them.
 final class ManualWorker: DecodeWorker {
     private var jobs: [() -> Void] = []

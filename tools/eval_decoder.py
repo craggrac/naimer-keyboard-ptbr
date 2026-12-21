@@ -8,7 +8,8 @@ SENTENCES has one line a sentence. Each is turned into the home-row keys that ty
 capital), sent one key at a time, and the reading after the last key is compared with the sentence word by word:
 exactly, and with accents set aside. --context N gives the decoder the N sentences before as the text in front.
 --tiny reads with the tiny model's decoder (linux/tiny/build.sh) on the CPU instead of the language model; --app then
-gives it that app's own lines (apps.json in NAIMER_SUPPORT), and nothing is written there.
+gives it that app's own lines (apps.json in NAIMER_SUPPORT), and nothing is written there. Its ten keys read letters
+only, so with it each mark is typed as it is (its own key, the iPhone's 123 plane) instead of with its column's key.
 """
 import argparse
 import json
@@ -118,7 +119,9 @@ def main():
             elif c in KEY_OF:
                 k = KEY_OF[c]
                 typed.append(k)
-                if c.isupper() or c in shift_of.values():
+                if a.tiny and not c.isalpha():
+                    fixed[str(i)] = c
+                elif c.isupper() or c in shift_of.values():
                     fixed[str(i)] = ''.join(shift_of.get(x) or x.upper() for x in COLUMNS[k])
             else:
                 typed.append(c)

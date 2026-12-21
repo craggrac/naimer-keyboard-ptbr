@@ -9,6 +9,12 @@
 // Character of keys. context is the clear text right before the keys; personal is the phrases the user allows the
 // decoder to learn from (kept in memory, rebuilt only when the list changes).
 //
+// Letters only (the keyboards' ten keys: the iPhone's TinyDecoder(modelURL:lettersOnly: true), the PC's naimer-tiny
+// with decode(..., letters: true)): every key reads only the letters of its column (capitals with Shift), never its
+// punctuation, in the lexicon's words, the encoder's spellings and the fallback alike; a character of a column given as
+// itself in keys (a mark or an accented letter typed exactly, "," "é" "?") stays that character, the encoder reading it
+// as its column's key, as cols.py wrote it. Off by default, as tiny/py/ref.py reads: every reading of the keys.
+//
 // tiny/py/ref.py is the same algorithm in numpy; tiny/tests checks both give the same answers.
 
 import Foundation
@@ -33,6 +39,17 @@ final class TinyDecoder {
         case space
         case key(Int, Bool)
         case lit(Character)
+        /// letters only: a character of column k (Shift s) typed exactly; the encoder reads the key, the text keeps it
+        case fixed(Int, Bool, Character)
+
+        /// what the lexicon takes as written text: a literal, or a mark typed exactly (letters only)
+        var mark: Character? {
+            switch self {
+            case .lit(let c): return c
+            case .fixed(_, _, let c) where !c.isLetter: return c
+            default: return nil
+            }
+        }
     }
 
     /// one reading of a piece from the lexicon side: n-gram tokens, text, the reading index of each character
@@ -78,16 +95,20 @@ final class TinyDecoder {
     private let literals: [Character: UInt8]
     private let other: UInt8
     let noWordAfter: Set<Character>
+    /// whether each reading of each (key, shift) is a letter: the only readings with letters only
+    private let letterReading: [[Bool]]
+    /// what decode(_:context:personal:) reads: letters only, or every reading of the keys
+    let lettersOnly: Bool
 
     private var personalLines: [String] = []
     private var personalCounts = TinyPersonal.Counts()
-    private var personal: TinyPersonal?
+    private(set) var personal: TinyPersonal?
     /// readings of the pieces seen, by their keys; at most lexCacheLimit readings in all (~150 bytes each)
     var lexCache: [String: [LexCand]?] = [:]
     var lexCacheCount = 0
     let lexCacheLimit = 20000
     private var runCache: [RunKey: [Float]] = [:]
-    private var last: (keys: String, context: String, out: String)?
+    private var last: (keys: String, context: String, letters: Bool, out: String)?
 
     /// time spent so far (ms): the encoder, the readings of the pieces, the beam, rebuilding the personal n-gram
     struct Stats { var net = 0.0, cands = 0.0, beam = 0.0, personal = 0.0, calls = 0 }
@@ -98,7 +119,8 @@ final class TinyDecoder {
 
     /// keep the encoder's weights expanded to Float32 in memory (fastest; 4 bytes per weight) or int8 in the mapped
     /// file, expanded per matrix product (about 1/4 of the memory, a little slower). Read when a decoder is made; by
-    /// default expanded everywhere but on iOS, whose keyboard extensions have a tight memory limit.
+    /// default expanded everywhere but on iOS, whose keyboard extensions have a tight memory limit. Accelerate only:
+    /// the SIMD kernels (Linux) always keep them int8, repacked once into panels (TinyNet.swift).
     #if os(iOS)
     static var expandWeights = false
     #else
@@ -111,7 +133,8 @@ final class TinyDecoder {
         set { net.threads = max(1, newValue) }
     }
 
-    init(modelURL: URL) throws {
+    init(modelURL: URL, lettersOnly: Bool = false) throws {
+        self.lettersOnly = lettersOnly
         file = try TinyFile(url: modelURL)
         lm = try TinyLM(file: file)
         params = TinyParams(file.meta["decode"] as? [String: Any] ?? [:])
@@ -120,6 +143,7 @@ final class TinyDecoder {
               let ko = file.meta["key_of"] as? [String: [NSNumber]], let up = file.meta["upper"] as? [String: String]
         else { throw TinyError.badFormat("column tables") }
         reads = rs.map(Array.init)
+        letterReading = reads.map { r in r.map(\.isLetter) }
         readIndex = reads.map { r in
             var m: [Character: UInt8] = [:]
             for (i, c) in r.enumerated() where m[c] == nil { m[c] = UInt8(i) }
@@ -162,10 +186,15 @@ final class TinyDecoder {
     // MARK: - decode
 
     func decode(_ keys: String, context: String, personal: [String]) -> String {
+        decode(keys, context: context, personal: personal, letters: lettersOnly)
+    }
+
+    /// decode, letters only (or not) for this reading alone, whatever the decoder's own policy
+    func decode(_ keys: String, context: String, personal: [String], letters: Bool) -> String {
         setPersonal(personal)
-        if let l = last, l.keys == keys, l.context == context { return l.out }
-        let out = run(keys, context: context)
-        last = (keys, context, out)
+        if let l = last, l.keys == keys, l.context == context, l.letters == letters { return l.out }
+        let out = run(keys, context: context, letters: letters)
+        last = (keys, context, letters, out)
         return out
     }
 
@@ -195,13 +224,14 @@ final class TinyDecoder {
         last = nil
     }
 
-    private func keyPositions(_ keys: [Character]) -> [Pos] {
+    private func keyPositions(_ keys: [Character], letters: Bool = false) -> [Pos] {
         keys.map { ch in
             if ch == " " { return .space }
             if let i = keyLetters.firstIndex(of: ch) { return .key(i, false) }
             if ch.isUppercase, ch.lowercased().count == 1, let i = keyLetters.firstIndex(of: Character(ch.lowercased())) {
                 return .key(i, true)
             }
+            if letters, let k = keyOf[ch] { return .fixed(k.0, k.1, ch) }
             return .lit(ch)
         }
     }
@@ -218,7 +248,7 @@ final class TinyDecoder {
     func inputId(_ p: Pos) -> UInt8 {
         switch p {
         case .space: return 1
-        case .key(let k, let s): return UInt8(2 + 2 * k + (s ? 1 : 0))
+        case .key(let k, let s), .fixed(let k, let s, _): return UInt8(2 + 2 * k + (s ? 1 : 0))
         case .lit(let c): return literals[c] ?? other
         }
     }
@@ -255,9 +285,9 @@ final class TinyDecoder {
         return netLogp(S.map(inputId), isSpace: S.map { $0 == .space }, c0: c0)
     }
 
-    private func run(_ keys: String, context: String) -> String {
+    private func run(_ keys: String, context: String, letters: Bool) -> String {
         let kc = Array(keys)
-        let kp = keyPositions(kc)
+        let kp = keyPositions(kc, letters: letters)
         if !kp.contains(where: { if case .key = $0 { return true }; return false }) { return keys }
         let line = lastLine(context)
         let (S, c0) = encoderInput(kp, line)
@@ -274,7 +304,9 @@ final class TinyDecoder {
         }
         pieces.append((o, kp[o..<kp.count]))
         t = ms()
-        let all = pieces.map { pieceCands(String(kc[$0.off..<($0.off + $0.pos.count)]), $0.pos, lp, $0.off) }
+        let all = pieces.map {
+            pieceCands(String(kc[$0.off..<($0.off + $0.pos.count)]), $0.pos, lp, $0.off, letters: letters)
+        }
         stats.cands += ms() - t
         return best(all, line: line)
     }
@@ -291,52 +323,137 @@ final class TinyDecoder {
         var B: [Int32] = [ht.last ?? TinyLM.BOS]
         var S0: [Double] = [0]
         var back: [[(parent: Int, cand: Int)]] = []
-        let lam = p.lam
+        let lam = p.lam, oov = p.oov
         let P = personal
+        /// the log of P(w | a b), public and personal, given the history's contexts and b (w not UNK)
+        @inline(__always)
+        func logp(_ ctx: Int, _ pc: TinyPersonal.Context?, _ b: Int32, _ w: Int32) -> Double {
+            var pr = lm.prob(ctx: ctx, b, w)
+            if let P = P {
+                pr = (1 - lam) * pr + lam * P.prob(pc!, w, p1: P.p1(w, pub: lm.p1(w)))
+            }
+            return log(max(pr, 1e-30))
+        }
+        // A reading's tokens 2.. have their history within the reading: their terms are the same for every hypothesis,
+        // taken once per piece. Token 0 depends on the hypothesis (a, b) and the token alone, token 1 on b and the
+        // reading's first two tokens: taken once per distinct token (pair) and hypothesis (b). Each score is still the
+        // same sum, term by term in the same order, so it is the same Double.
+        struct Reading {
+            var n = 0, first = 0, pair = 0, tail = 0, tailEnd = 0
+            var a: Int32 = 0, b: Int32 = 0
+            var extra = 0.0
+        }
+        /// a kept hypothesis: score, last two tokens (key), its parent and reading
+        struct Kept {
+            var s: Double
+            var key: UInt64
+            var a: Int32, b: Int32
+            var h: Int, c: Int
+        }
+        let limit = p.beam > 0 ? p.beam : Int.max
+        var reading: [Reading] = []
+        var firsts: [Int32] = [], firstAt: [Int32: Int] = [:]
+        var pairs: [(Int32, Int32)] = [], pairAt: [UInt64: Int] = [:]
+        var tail: [Double] = []
+        var t0: [Double] = [], t1: [Double] = [], t1Of: [Int32] = []
+        var kept: [Kept] = []
         for cs in all {
             let H = A.count, C = cs.count
-            var sc = [Double](repeating: 0, count: H * C)
-            var na = [Int32](repeating: 0, count: H * C), nb = na
+            reading.removeAll(keepingCapacity: true)
+            firsts.removeAll(keepingCapacity: true)
+            firstAt.removeAll(keepingCapacity: true)
+            pairs.removeAll(keepingCapacity: true)
+            pairAt.removeAll(keepingCapacity: true)
+            tail.removeAll(keepingCapacity: true)
+            for c in cs {
+                let toks = c.toks
+                var r = Reading()
+                r.n = toks.count
+                r.extra = c.extra
+                if r.n >= 1 {
+                    let w = toks[0]
+                    if let u = firstAt[w] { r.first = u } else {
+                        r.first = firsts.count
+                        firstAt[w] = r.first
+                        firsts.append(w)
+                    }
+                    r.b = w
+                }
+                if r.n >= 2 {
+                    let key = UInt64(UInt32(toks[0])) << 32 | UInt64(UInt32(toks[1]))
+                    if let u = pairAt[key] { r.pair = u } else {
+                        r.pair = pairs.count
+                        pairAt[key] = r.pair
+                        pairs.append((toks[0], toks[1]))
+                    }
+                    r.a = toks[r.n - 2]
+                    r.b = toks[r.n - 1]
+                }
+                r.tail = tail.count
+                if r.n >= 3 {
+                    for t in 2..<r.n {
+                        let a = toks[t - 2], b = toks[t - 1], w = toks[t]
+                        tail.append(w == TinyLM.UNK ? oov : logp(lm.triContext(a, b), P?.context(a, b), b, w))
+                    }
+                }
+                r.tailEnd = tail.count
+                reading.append(r)
+            }
+            // token 1's terms by hypothesis b: t1[slot * pairs.count + pair]
+            t1.removeAll(keepingCapacity: true)
+            t1Of.removeAll(keepingCapacity: true)
+            kept.removeAll(keepingCapacity: true)
             for h in 0..<H {
-                let a0 = A[h], b0 = B[h]
+                let a0 = A[h], b0 = B[h], s0 = S0[h]
                 let ctx0 = lm.triContext(a0, b0)
                 let pc0 = P?.context(a0, b0)
-                for c in 0..<C {
-                    var s = S0[h] + cs[c].extra
-                    var a = a0, b = b0
-                    for (t, w) in cs[c].toks.enumerated() {
-                        if w == TinyLM.UNK {
-                            s += p.oov
-                        } else {
-                            var pr = lm.prob(ctx: t == 0 ? ctx0 : lm.triContext(a, b), b, w)
-                            if let P = P {
-                                let pp = P.prob(t == 0 ? pc0! : P.context(a, b), w, p1: P.p1(w, pub: lm.p1(w)))
-                                pr = (1 - lam) * pr + lam * pp
-                            }
-                            s += log(max(pr, 1e-30))
+                t0.removeAll(keepingCapacity: true)
+                for w in firsts { t0.append(w == TinyLM.UNK ? oov : logp(ctx0, pc0, b0, w)) }
+                var o1 = 0
+                if !pairs.isEmpty {
+                    if let slot = t1Of.firstIndex(of: b0) {
+                        o1 = slot * pairs.count
+                    } else {
+                        o1 = t1.count
+                        t1Of.append(b0)
+                        for (w0, w1) in pairs {
+                            t1.append(w1 == TinyLM.UNK ? oov : logp(lm.triContext(b0, w0), P?.context(b0, w0), w0, w1))
                         }
-                        a = b
-                        b = w
                     }
-                    let i = h * C + c
-                    sc[i] = s
-                    na[i] = a
-                    nb[i] = b
+                }
+                for c in 0..<C {
+                    let r = reading[c]
+                    var s = s0 + r.extra
+                    var a = a0, b = b0
+                    if r.n >= 1 {
+                        s += t0[r.first]
+                        a = b0
+                        b = r.b
+                        if r.n >= 2 {
+                            s += t1[o1 + r.pair]
+                            a = r.a
+                            for i in r.tail..<r.tailEnd { s += tail[i] }
+                        }
+                    }
+                    // the beam best first (ties: the earlier h * C + c), one per (a, b): only beam are kept, the rest
+                    // can never come in
+                    if kept.count == limit && !(s > kept[limit - 1].s) { continue }
+                    let key = UInt64(UInt32(a)) << 32 | UInt64(UInt32(b))
+                    if let j = kept.firstIndex(where: { $0.key == key }) {
+                        if !(s > kept[j].s) { continue }
+                        kept.remove(at: j)
+                    } else if kept.count == limit {
+                        kept.removeLast()
+                    }
+                    var at = kept.count
+                    while at > 0 && kept[at - 1].s < s { at -= 1 }
+                    kept.insert(Kept(s: s, key: key, a: a, b: b, h: h, c: c), at: at)
                 }
             }
-            let order = (0..<(H * C)).sorted { sc[$0] != sc[$1] ? sc[$0] > sc[$1] : $0 < $1 }
-            var seen = Set<UInt64>()
-            var keep: [Int] = []
-            for i in order {
-                if seen.insert(UInt64(UInt32(na[i])) << 32 | UInt64(UInt32(nb[i]))).inserted {
-                    keep.append(i)
-                    if keep.count == p.beam { break }
-                }
-            }
-            A = keep.map { na[$0] }
-            B = keep.map { nb[$0] }
-            S0 = keep.map { sc[$0] }
-            back.append(keep.map { ($0 / C, $0 % C) })
+            A = kept.map { $0.a }
+            B = kept.map { $0.b }
+            S0 = kept.map { $0.s }
+            back.append(kept.map { ($0.h, $0.c) })
         }
         var best = 0
         var bestS = -Double.infinity
@@ -438,9 +555,25 @@ final class TinyDecoder {
         return out
     }
 
+    /// a word's character c at position p, as Shift has it, and its reading index (255: none); nil if p cannot read it
+    @inline(__always)
+    private func wordChar(_ c: Character, _ p: Pos, _ letters: Bool) -> (Character, UInt8)? {
+        switch p {
+        case .key(let k, let s):
+            let cc = s ? (upper[c] ?? c) : c
+            if letters && !cc.isLetter { return nil }
+            return (cc, readIndex[2 * k + (s ? 1 : 0)][cc] ?? 255)
+        case .fixed(_, let s, let f):
+            let cc = s ? (upper[c] ?? c) : c
+            return cc == f ? (cc, 255) : nil
+        default:
+            return nil
+        }
+    }
+
     /// decode.candidates: the readings of a piece by words, punctuation and literals, the cap likeliest by unigram;
-    /// nil if none
-    private func lexCands(_ pos: [Pos]) -> [LexCand]? {
+    /// nil if none. Letters only: no punctuation of a key, no word with a character other than a letter.
+    private func lexCands(_ pos: [Pos], letters: Bool) -> [LexCand]? {
         let L = pos.count, p = params
         var out: [(score: Double, c: LexCand)] = []
         var budget = p.recBudget
@@ -452,10 +585,10 @@ final class TinyDecoder {
                 out.append((score, LexCand(toks: toks, text: text, ridx: ridx)))
                 return
             }
-            if case .lit = pos[i] {
+            if pos[i].mark != nil {
                 var j = i
                 var lit = ""
-                while j < L, case .lit(let c) = pos[j] { lit.append(c); j += 1 }
+                while j < L, let c = pos[j].mark { lit.append(c); j += 1 }
                 var t2 = toks
                 for (n, t) in TinyText.findall(lit).enumerated() {
                     t2.append(tokId(TinyText.lmToken(t, glued: i > 0 || n > 0)))
@@ -463,11 +596,18 @@ final class TinyDecoder {
                 rec(j, .lit, t2, text + lit, ridx + [UInt8](repeating: 255, count: j - i), score)
                 return
             }
-            guard case .key(let k, let sh) = pos[i] else { return }
-            let ks = 2 * k + (sh ? 1 : 0)
-            for q in punct[ks] {
-                let tk = i > 0 ? q.glued : q.plain
-                rec(i + 1, .punct(q.ch), toks + [tk], text + String(q.ch), ridx + [q.r], score + logp1(tk))
+            switch pos[i] {
+            case .key(let k, let sh):
+                if !letters {
+                    for q in punct[2 * k + (sh ? 1 : 0)] {
+                        let tk = i > 0 ? q.glued : q.plain
+                        rec(i + 1, .punct(q.ch), toks + [tk], text + String(q.ch), ridx + [q.r], score + logp1(tk))
+                    }
+                }
+            case .fixed:
+                break // a letter typed exactly: only words with it
+            default:
+                return
             }
             switch prev {
             case .word: return
@@ -476,7 +616,12 @@ final class TinyDecoder {
             }
             var h = TinyText.fnvStart
             for j in (i + 1)...L {
-                guard case .key(let kj, _) = pos[j - 1] else { break }
+                let kj: Int
+                switch pos[j - 1] {
+                case .key(let k, _): kj = k
+                case .fixed(let k, _, let c) where c.isLetter: kj = k
+                default: return
+                }
                 h = TinyText.fnv(h, keyLetters[kj].asciiValue!)
                 for w in lookup(h) {
                     let wt = Array(wordText(w))
@@ -485,10 +630,9 @@ final class TinyDecoder {
                     var ri = ridx
                     var ok = true
                     for (n, c) in wt.enumerated() {
-                        guard case .key(let kk, let ss) = pos[i + n] else { ok = false; break }
-                        let cc = ss ? (upper[c] ?? c) : c
-                        cased.append(cc)
-                        ri.append(readIndex[2 * kk + (ss ? 1 : 0)][cc] ?? 255)
+                        guard let x = wordChar(c, pos[i + n], letters) else { ok = false; break }
+                        cased.append(x.0)
+                        ri.append(x.1)
                     }
                     if ok { rec(j, .word, toks + [w], text + cased, ri, score + logp1(w)) }
                 }
@@ -516,19 +660,24 @@ final class TinyDecoder {
         return s
     }
 
-    /// the k likeliest spellings by the encoder alone, as reading indices (255 for literals)
-    private func spellings(_ pos: ArraySlice<Pos>, _ lp: [Float], _ off: Int, _ k: Int) -> [[UInt8]] {
+    /// the k likeliest spellings by the encoder alone, as reading indices (255 for literals and characters typed
+    /// exactly); letters only: of each key's letters
+    private func spellings(_ pos: ArraySlice<Pos>, _ lp: [Float], _ off: Int, _ k: Int, letters: Bool) -> [[UInt8]] {
         var beams: [(r: [UInt8], s: Double)] = [([], 0)]
         for (j, q) in pos.enumerated() {
             guard case .key(let kk, let sh) = q else {
                 for b in beams.indices { beams[b].r.append(255) }
                 continue
             }
-            let n = reads[2 * kk + (sh ? 1 : 0)].count
+            let ks = 2 * kk + (sh ? 1 : 0)
+            let n = reads[ks].count
+            let isLetter = letterReading[ks]
             var next: [(r: [UInt8], s: Double)] = []
             next.reserveCapacity(beams.count * n)
             for b in beams {
-                for r in 0..<n { next.append((b.r + [UInt8(r)], b.s + Double(lp[(off + j) * 8 + r]))) }
+                for r in 0..<n where !letters || isLetter[r] {
+                    next.append((b.r + [UInt8(r)], b.s + Double(lp[(off + j) * 8 + r])))
+                }
             }
             let order = next.indices.sorted { next[$0].s != next[$1].s ? next[$0].s > next[$1].s : $0 < $1 }
             beams = order.prefix(k).map { next[$0] }
@@ -541,7 +690,7 @@ final class TinyDecoder {
         for (q, ri) in zip(pos, r) {
             switch q {
             case .key(let k, let sh): s.append(reads[2 * k + (sh ? 1 : 0)][Int(ri)])
-            case .lit(let c): s.append(c)
+            case .lit(let c), .fixed(_, _, let c): s.append(c)
             case .space: s.append(" ")
             }
         }
@@ -550,13 +699,15 @@ final class TinyDecoder {
 
     /// phase1.piece_cands: the lexicon readings and the encoder's spellings, each with alpha * encoder score
     /// (+ gamma * doubt for spellings with words the lexicon lacks)
-    private func pieceCands(_ key: String, _ pos: ArraySlice<Pos>, _ lp: [Float], _ off: Int) -> [Cand] {
+    private func pieceCands(_ keys: String, _ pos: ArraySlice<Pos>, _ lp: [Float], _ off: Int, letters: Bool) -> [Cand] {
         let p = params
+        // letters only reads the same keys otherwise: its readings are kept apart
+        let key = letters ? "\u{3}" + keys : keys
         let lex: [LexCand]
         if let c = lexCache[key] {
             lex = c ?? []
         } else {
-            let c = lexCands(Array(pos))
+            let c = lexCands(Array(pos), letters: letters)
             if lexCacheCount + (c?.count ?? 0) > lexCacheLimit {
                 lexCache.removeAll()
                 lexCacheCount = 0
@@ -576,7 +727,7 @@ final class TinyDecoder {
             seen.insert(c.text)
         }
         let doubt = lex.isEmpty ? 0.0 : -best
-        for r in spellings(pos, lp, off, p.k) {
+        for r in spellings(pos, lp, off, p.k, letters: letters) {
             let x = spelled(pos, r)
             if seen.contains(x) { continue }
             let pcs = TinyText.findall(x)
@@ -600,7 +751,7 @@ final class TinyDecoder {
             seen.insert(x)
         }
         if out.isEmpty {
-            let r = spellings(pos, lp, off, 1)[0]
+            let r = spellings(pos, lp, off, 1, letters: letters)[0]
             out = [Cand(toks: [TinyLM.UNK], text: spelled(pos, r), extra: p.alpha * nnScore(r, lp, off))]
         }
         return out

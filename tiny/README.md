@@ -37,7 +37,8 @@ previsto. O resultado depende só de (keys, context, personal); os caches só ac
 | `py/parity.py` | paridade Swift × numpy × torch, só texto público |
 | `py/eval_private.py` | acerto nos seus prompts, latência por tecla; só totais, dados fora do repositório |
 | `tools/tinybench/` | CLI usada por esses scripts (`decode`, `logp`, `mem`, `personal`) |
-| `tests/` | testes em Swift (`TinyChecks.swift` serve também a um XCTest) e o stub do Accelerate |
+| `tests/` | testes em Swift (`TinyChecks.swift` serve também a um XCTest; `TinyBeamChecks.swift` compara o beam com o algoritmo direto) e o stub do Accelerate |
+| `tests/beam/ab.sh` | A/B do beam contra outra revisão (`BASE`, padrão `HEAD`): respostas idênticas e `stats.beam` |
 | `build.sh`, `check.sh` | compila; roda testes e paridade |
 
 `*.swift` na raiz de `tiny/` não tem `main` e não importa nada além de Foundation e Dispatch (Accelerate no iOS).
@@ -68,8 +69,10 @@ Tudo é lido no lugar via `mmap`: o n-grama não ocupa memória suja.
 ## Compilar e testar (Linux)
 
 ```
-tiny/build.sh                 # build/tinybench, build/tinytests (swiftc -O -swift-version 5)
+tiny/build.sh                 # build/tinybench, build/tinytests, build/kerneltests (swiftc -O -swift-version 5)
 tiny/check.sh [MODELO.bin]    # testes + paridade nos dois ramos de matriz e nos dois modos de pesos
+LOCK=ARQ tiny/tests/beam/ab.sh [MODELO.bin] [REPETIÇÕES]   # beam atual × BASE em texto público; falha se mudar resposta
+python3 tiny/tests/kernel/serve_compare.py MODELO.bin A=naimer-tiny B=outro-naimer-tiny   # respostas e ms lado a lado
 ```
 
 - **`build.sh stub`:** compila contra `tests/AccelerateStub`, um `cblas_sgemm` com a assinatura do SDK do iOS. Assim o
@@ -79,10 +82,17 @@ tiny/check.sh [MODELO.bin]    # testes + paridade nos dois ramos de matriz e nos
 ## Integração
 
 ### PC (Linux)
-- **Pesos:** expandidos para Float32 (30 MB de RAM).
+- **Pesos:** ficam em int8, reempacotados uma vez em painéis de 8 colunas (8,2 MB com os buffers, contra 29,3 MB
+  expandidos para Float32). Cada painel vira Float32 uma vez por produto, num bloco de até 64 KB que cabe no L2, e a
+  escala da linha entra no fim: `s[n]·Σ x·q + b[n]`. Vale com ou sem `expandWeights`.
 - **Threads:** 4 por padrão; `decoder.threads` muda.
-- **Compilação:** `-Xcc -march=x86-64-v3` (AVX2/FMA, que o i5-10400F tem) deixa a rede 1,4–1,7× mais rápida. Sem
-  isso, o kernel usa só SSE2.
+- **Compilação:** `tiny/build.sh` e `linux/tiny/build.sh` compilam também os kernels para x86-64-v3 (AVX2 com FMA) e
+  os ligam quando o loader desta máquina tem esse nível. `TINY_X86_64_V3=1` liga sempre; `0` nunca.
+  - **Na execução,** esses kernels só rodam se o loader da glibc disser que a CPU tem x86-64-v3. Senão, rodam os
+    portáteis (SSE2). `TINY_SIMD=portable` força os portáteis.
+  - **Resultado:** o FMA arredonda uma vez por passo, então os log p mudam até 5e-5. As leituras são as mesmas.
+  - **Medido no i5-10400F,** com `TinyNet.forward` na janela inteira e 4 threads, p95 em L16/32/64: 6,2/12,3/24,4 ms
+    antes (SSE2, pesos Float32); 3,4/6,4/12,7 ms agora.
 - **26 teclas e uma mão:** `linux/tiny/Allowed.swift` acrescenta, só no Linux, `decode(allowed:context:personal:)`: o
   que cada posição pode ler em vez das colunas. Por isso as tabelas, os caches e os passos de `TinyDecoder` que ele usa
   não são `private`, e o feixe é `best(_:line:)`; `decode` lê exatamente o que lia (paridade conferida tecla a tecla).
@@ -108,6 +118,11 @@ tiny/check.sh [MODELO.bin]    # testes + paridade nos dois ramos de matriz e nos
    - as 4 melhores grafias da própria rede, que é como saem siglas e palavras fora do léxico (uma palavra desconhecida
      custa `oov`).
    - A caixa vem do shift. Os literais ficam como estão.
+   - **Só letras** (`TinyDecoder(modelURL:lettersOnly: true)` no iPhone, `decode(..., letters: true)` no
+     `naimer-tiny`, para as dez teclas do PC e do iPhone): sem a pontuação das colunas, nem nas palavras, nem nas
+     grafias da rede, nem no fallback. Um caractere de coluna dado como ele mesmo (`,` `?` `é` digitados exatamente)
+     fica como está; o encoder o lê como a tecla da coluna, como o `cols.py` escreve. Sem a opção, o decoder lê como
+     o `ref.py`.
 3. **Feixe de 32 estados:** pontua `α · rede + log[(1 − λ) P_público + λ P_pessoal]` (trigrama), com o histórico
    inicial vindo do contexto.
    - **Pesos:** α 0,2, λ 0,85, oov −25 e γ 0,5, escolhidos por validação cruzada aninhada nos seus folds.
@@ -177,7 +192,7 @@ no i5-10400F.
 | 1 thread, `-O` | 22,3 / 41,6 | 10,5 / 20,1 |
 | 4 threads, `-O` (padrão) | **12,3 / 23,7** | 6,3 / 12,3 |
 | 4 threads, `-O -Xcc -march=x86-64-v3` | **9,1 / 16,8** | 4,7 / 9,3 |
-| 4 threads, pesos int8 (modo iPhone, mas com o kernel SIMD) | 16,1 / 27,6 | 7,8 / 14,0 |
+| 4 threads, pesos int8 expandidos por produto (antes dos painéis int8) | 16,1 / 27,6 | 7,8 / 14,0 |
 | 4 threads, `full=32` (−0,1 ponto nos folds) | 11,4 / 20,9 | |
 | 6 threads | 10,8 / 19,9 | |
 
@@ -240,7 +255,7 @@ Os testes em Swift cobrem:
   - A medição de latência e de memória no aparelho continua pendente.
 - **Latência no PC:** sem AVX2, a média do f8m é 12 ms e o p95 24 ms. As linhas longas são as mais caras.
   - Se for preciso, `full=32` corta tempo por 0,1 ponto.
-  - Outra opção é compilar o PC com `-march=x86-64-v3`.
+  - Com AVX2, os kernels x86-64-v3 entram sozinhos: veja "PC (Linux)".
 - **Tamanho:** o n-grama e o léxico ocupam 22,8 MB do arquivo.
   - Isso pode cair: ids em 24 bits (~1,4 MB), hash de 32 bits no léxico (~1,1 MB), poda de trigramas vistos uma vez.
     O efeito da poda no acerto não foi medido.

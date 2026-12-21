@@ -6,6 +6,9 @@
 # TINY_SRC: another folder with the module's *.swift (no main): this repository's tiny/ as it is now (Allowed.swift
 # reads some of TinyDecoder's insides), or a stand-in with its own decode(allowed:context:personal:). Needs swiftc
 # (SWIFTC, else on PATH, else ~/.local/share/swift/*/usr/bin/swiftc). SWIFT_FLAGS: more flags for swiftc.
+# TINY_X86_64_V3 (x86-64): auto (default) links in the module's SIMD kernels compiled again for x86-64-v3 (AVX2) when
+# this machine's loader has that level, 1 always (a build for other machines: they run only where the loader has
+# it), 0 never (a build with the portable kernels alone).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -27,8 +30,25 @@ if ! ldconfig -p 2>/dev/null | grep -q 'libncurses\.so\.6 ' && [ -e /usr/lib/lib
   export LD_LIBRARY_PATH=$COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 fi
 mkdir -p "$(dirname "$OUT")"
+# the x86-64-v3 kernels (TinyNet.swift's TinyKernels as the module TinyNetV3); without them (no nm, a compiler that does
+# not build them, or symbols that are not their own: a weak copy of generic code the linker could also take for the
+# portable kernels) the portable kernels alone
+V3=${TINY_X86_64_V3:-auto} V3FLAGS=()
+if [ "$V3" != 0 ] && [ "$(uname -m)" = x86_64 ] && grep -q TINY_KERNEL_ONLY "$SRC/TinyNet.swift" 2>/dev/null && {
+        [ "$V3" = 1 ] || /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q 'x86-64-v3 (supported'; }; then
+    V3DIR=$(mktemp -d "${TMPDIR:-/tmp}/naimer-tiny-v3.XXXXXX")
+    trap 'rm -rf "$V3DIR"' EXIT
+    if command -v nm >/dev/null && "$SWIFTC" -O -swift-version 5 -parse-as-library -module-name TinyNetV3 \
+            -D TINY_KERNEL_ONLY -Xcc -march=x86-64-v3 -emit-module -emit-module-path "$V3DIR/TinyNetV3.swiftmodule" \
+            -c "$SRC/TinyNet.swift" -o "$V3DIR/TinyNetV3.o" && [ -z "$(nm --defined-only "$V3DIR/TinyNetV3.o" |
+            awk '$2 ~ /^[A-Z]$/ && $0 !~ /9TinyNetV3/ && $3 != "__swift_reflection_version"')" ]; then
+        V3FLAGS=(-D TINY_X86_64_V3 -I "$V3DIR" "$V3DIR/TinyNetV3.o")
+    else
+        echo "warning: no x86-64-v3 kernels (TINY_X86_64_V3): the portable ones alone" >&2
+    fi
+fi
 # shellcheck disable=SC2086
-"$SWIFTC" -O -swift-version 5 -module-name NaimerTiny -static-stdlib ${SWIFT_FLAGS:-} \
+"$SWIFTC" -O -swift-version 5 -module-name NaimerTiny -static-stdlib ${SWIFT_FLAGS:-} "${V3FLAGS[@]}" \
     "${MODULE[@]}" "$ROOT"/app/Sources/Core/Keys.swift "$ROOT"/linux/core/KeyMaps.swift \
     "$HERE"/Columns.swift "$HERE"/Bridge.swift "$HERE"/Personal.swift "$HERE"/Lexicon.swift \
     "$HERE"/Serve.swift "$HERE"/main.swift -o "$OUT"

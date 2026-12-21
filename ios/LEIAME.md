@@ -13,6 +13,35 @@ O app Naimer tem a opção **Quem escolhe as palavras**:
 Se o build não traz o modelo local, Automático e Só no iPhone funcionam como Anterior. Sem Acesso Total, o iOS pode
 não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático, que sem Acesso Total já é o modo local.
 
+## Layout: colunas e fileira de números
+
+- **Uma tecla por coluna** (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P): a letra da fileira do meio fica grande
+  (A S D F G H J K L, e o P na mesma linha) e as de cima e de baixo ficam pequenas, em cinza. Não há separador entre
+  as letras: um toque em qualquer altura da coluna vale o mesmo.
+- **Fileira de números 1…0** sobre as colunas, cada número sobre a sua coluna. Ela aparece quando o PC ou o modelo
+  do iPhone está lendo as colunas. Os números são as mesmas teclas do 123: vão ao PC como as teclas 1…0, nunca viram
+  letra nem sinal e saem exatamente como tocados, mesmo com ⇧ (um ⇧ de um toque é gasto pelo número, como no 123).
+  Sem PC, o modelo local os recebe como foram digitados.
+- **Palavra selecionada:** as alternativas ocupam o lugar dos números, sem mexer nas colunas; um número pressionado
+  nesse momento é solto.
+- **Sem a fileira de números:** no modo literal (sem PC e sem modelo, quando as letras viram teclas separadas), no
+  ABC, no 123 e com o iPhone deitado. Os números continuam no 123, e a altura do teclado é a mesma em todos os modos.
+
+## Só letras nas colunas
+
+Em todos os modos, as colunas só viram letras, com ou sem acento (⇧ dá maiúscula). Vírgula, ponto, ?, ;, : e os
+outros sinais nunca saem de uma coluna, nem quando o modelo acha que a frase terminou: eles entram só pelo 123,
+exatamente onde foram tocados. Os números também nunca saem de uma coluna: só da fileira de números ou do 123.
+
+- **Com o PC:** o PC lê as dez teclas do iPhone, e também as do teclado dele, só como letras. Um sinal do 123 vai ao
+  PC como a tecla própria dele (`,` `.` `?` `/` `'` `"` `-`…) e fica como foi digitado. `;`, `:` e as letras
+  acentuadas do 123 não têm tecla no PC: saem no iPhone mesmo, depois das teclas anteriores, e o PC recomeça a frase
+  dali. A tecla P solta pelo PC sai `p` (não `;`). Se uma resposta do PC, ou uma correção que ele mande depois,
+  trouxer um sinal que você não digitou, o teclado não aceita: escreve as teclas como foram tocadas e o PC lê o campo
+  de novo.
+- **Só no iPhone:** o modelo local lê as colunas só como letras, e o que vem do 123 vai para ele como foi digitado.
+  Se ainda assim ele devolver um sinal (ou a letra de outra coluna) numa coluna, fica a letra tocada.
+
 No modo local:
 
 - as dez colunas continuam inteiras, e cada toque mostra na hora a letra tocada;
@@ -25,8 +54,8 @@ No modo local:
   antes do cursor;
 - o ⏎ espera a última palavra ser decidida (no máximo 1,5 s) antes de entrar, porque um app de chat pode enviar a
   mensagem na hora. O que você digita depois dele espera junto, na ordem;
-- ⇧ dá maiúscula, e ela fica mesmo que o modelo diga outra coisa. Números, pontuação e letras acentuadas do 123
-  ficam exatamente como foram digitados;
+- ⇧ dá maiúscula, e ela fica mesmo que o modelo diga outra coisa. Números (da fileira de cima ou do 123),
+  pontuação e letras acentuadas do 123 ficam exatamente como foram digitados;
 - se o modelo não carregar, aparece um aviso e o teclado volta a escrever a letra tocada;
 - o modelo só é carregado na primeira tecla que o iPhone precisa decidir, não quando o teclado aparece: em
   Automático com o PC respondendo, ele nem sai do disco. Se o iOS avisar que falta memória, o teclado solta o

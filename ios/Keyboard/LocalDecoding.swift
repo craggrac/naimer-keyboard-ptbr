@@ -2,11 +2,13 @@
 // ten columns of a run of keys as the best PT-BR line, on the phone, with no Full Access and no network. The weights
 // (tiny/naimer.bin) are not in git: a build that has them carries them in the keyboard extension; one without them
 // keeps the PC-or-literal keyboard. Decoding runs on one background queue, one run at a time; the session (main
-// thread) keeps every key and applies an answer only to the keys it was asked for.
+// thread) keeps every key and applies an answer only to the keys it was asked for. The columns read only letters
+// (TinyDecoder's letters only): a mark goes in only from the 123 plane, as touched.
 import Foundation
 
 /// Reads a run of compact keys (ios/../research/tiny/cols.py: a s e t g y n i o h for the ten columns, upper case when
-/// shifted, spaces and literal characters as they are) as text with the same number of characters.
+/// shifted, spaces and the characters typed exactly as they are) as text with the same number of characters, a letter
+/// of its column for each column's key.
 protocol SentenceDecoder: AnyObject {
     func decode(_ keys: String, context: String, personal: [String]) -> String
 }
@@ -58,7 +60,12 @@ final class LocalEngine {
     /// The engine for the weights in `bundle` (tiny/naimer.bin packed into the extension), nil when the build has none.
     static func bundled(in bundle: Bundle) -> LocalEngine? {
         guard let url = bundle.url(forResource: "naimer", withExtension: "bin") else { return nil }
-        return LocalEngine(worker: QueueWorker()) { try TinyDecoder(modelURL: url) }
+        return LocalEngine(worker: QueueWorker()) { try decoder(at: url) }
+    }
+
+    /// The keyboard's decoder for the weights at `url`: letters only, so a column never reads as a mark.
+    static func decoder(at url: URL) throws -> TinyDecoder {
+        try TinyDecoder(modelURL: url, lettersOnly: true)
     }
 
     /// Starts loading the weights, if nothing did yet.
@@ -122,10 +129,10 @@ enum LocalInput: Equatable {
     case delete
     case enter
 
-    /// Characters typed exactly (the 123 plane): each one on a column is that column's key, as cols.py writes it and
-    /// the decoder learned it, and stays what it is; the others (digits, ! - @ …) are literals.
+    /// Characters typed exactly (the 123 plane), each given to the decoder as itself: one a column holds (, ? é …) it
+    /// reads as that column's key, as cols.py writes it, and keeps; the others (digits, ! - @ …) are literals.
     static func pinned(_ text: String) -> [LocalInput] {
-        text.map { .key(LocalRun.key(for: $0) ?? $0, shown: $0, pinned: true) }
+        text.map { .key($0, shown: $0, pinned: true) }
     }
 }
 
@@ -154,22 +161,9 @@ struct LocalRun {
         self.serial = serial
     }
 
-    /// Whether `key` is a column (the decoder picks its character) rather than a space or a literal.
-    static func isColumn(_ key: Character) -> Bool {
-        columnKeys.contains(Character(key.lowercased()))
-    }
-
-    private static let marks: [Character: Character] = [",": "i", ".": "o", ";": "h", "/": "h", "'": "h"]
-    private static let shiftedMarks: [Character: Character] = [":": "H", "?": "H", "\"": "H", "<": "I", ">": "O"]
-
-    /// The compact key of a character the columns hold (cols.py `positions`): its column's key, upper case when it
-    /// takes Shift (a capital, : ? " < >); nil for one no column holds.
-    static func key(for character: Character) -> Character? {
-        if let key = shiftedMarks[character] ?? marks[character] { return key }
-        guard let lower = character.lowercased().first,
-              let column = NaimerColumns.column(for: lower) else { return nil }
-        let key = columnKeys[column]
-        return character.isUppercase ? Character(key.uppercased()) : key
+    /// The column of a column's key (the decoder picks its letter), nil for a space or a character typed exactly.
+    static func column(of key: Character) -> Int? {
+        columnKeys.firstIndex(of: Character(key.lowercased()))
     }
 
     mutating func append(_ key: Character, shown character: Character, pinned exact: Bool) {
@@ -198,18 +192,20 @@ struct LocalRun {
     }
 
     /// The decoder's `output` for `asked` (the keys when it was asked) laid over what the run shows: spaces, literals
-    /// and pinned characters stay as typed, every column keeps the case its Shift gave it, keys typed since keep their
-    /// letter.
+    /// and pinned characters stay as typed, every column keeps the case its Shift gave it and only a letter of its own
+    /// (anything else leaves the letter touched), keys typed since keep their letter.
     func answer(_ output: String, for asked: [Character]) -> Answer {
         guard asked.count <= keys.count, keys[..<asked.count].elementsEqual(asked) else { return .stale }
         let characters = Array(output.precomposedStringWithCanonicalMapping)
         guard characters.count == asked.count else { return .unusable }
         var result = shown
         for (i, key) in asked.enumerated() where !pinned[i] {
-            guard Self.isColumn(key) else {
+            guard let column = Self.column(of: key) else {
                 result[i] = key
                 continue
             }
+            guard characters[i].isLetter, let lower = characters[i].lowercased().first,
+                  NaimerColumns.column(for: lower) == column else { continue }
             let cased = key.isUppercase ? String(characters[i]).uppercased() : String(characters[i]).lowercased()
             result[i] = cased.count == 1 ? Character(cased) : characters[i]
         }

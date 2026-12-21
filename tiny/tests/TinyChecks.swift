@@ -99,7 +99,56 @@ func tinyChecks(modelURL: URL) -> [String] {
     let words = zip(lo.split(separator: " "), long.split(separator: " ")).filter { $0 == $1 }.count
     check(words * 10 >= long.split(separator: " ").count * 9, "long line: \(words) words right")
 
-    // 7. a file that is not a model
+    // 7. letters only (the iPhone keyboard): every key one of its letters, Shift a capital, never a mark; a character
+    // of a column typed as itself stays; the same keys still read marks without it, whichever was read first
+    guard let ld = try? TinyDecoder(modelURL: modelURL, lettersOnly: true) else { return fails + ["load letters only"] }
+    for keys in inputs + ["Gneo genH", "gneo", "gneo  genH", "Oi tudo bem", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaao"] {
+        let out = ld.decode(keys, context: "", personal: [])
+        let a = Array(keys), b = Array(out)
+        check(a.count == b.count, "letters: \(a.count) keys -> \(b.count) characters for \(keys.debugDescription)")
+        guard a.count == b.count else { continue }
+        for (k, o) in zip(a, b) {
+            if let rs = readsOf[k] {
+                check(rs.contains(o) && o.isLetter && (o.isUppercase == k.isUppercase),
+                      "letters: \(k) read as \(o) in \(keys.debugDescription)")
+            } else {
+                check(k == o, "letters: \(k.debugDescription) typed exactly became \(o.debugDescription)")
+            }
+        }
+    }
+    let marked = d.decode("Gneo genH", context: "", personal: [])
+    let lettered = d.decode("Gneo genH", context: "", personal: [], letters: true)
+    check(marked == "Tudo bem?", "marks without letters only: \(marked)")
+    check(lettered.hasPrefix("Tudo bem") && lettered.last == "P", "letters only, the same keys: \(lettered)")
+    check(d.decode("Gneo genH", context: "", personal: []) == marked, "letters only left its readings behind")
+    check(ld.decode("Gneo genH", context: "", personal: []) == lettered, "per reading or per decoder: the same")
+    check(ld.decode("Gneo genH", context: "", personal: [], letters: false) == marked, "a reading with marks: \(marked)")
+    // marks typed exactly stay where they were, and the words around them are read with them ("Oi" or "Ok": the model's)
+    let typed8 = compact("Oi") + ", " + compact("tudo bem") + "?"
+    let read8 = ld.decode(typed8, context: "", personal: [])
+    check(read8.count == 13 && read8.first?.isUppercase == true && read8.hasSuffix(", tudo bem?"),
+          "marks typed exactly stay: \(read8)")
+    check(read8 == d.decode(compact("Oi, tudo bem?"), context: "", personal: []),
+          "the marks typed where the model would read them: as without letters only (\(read8))")
+    let cafe = compact("caf") + "é " + compact("com leite")
+    check(ld.decode(cafe, context: "", personal: []) == "café com leite", "an accent typed exactly: \(ld.decode(cafe, context: "", personal: []))")
+    let capital = "É " + compact("bom")
+    check(ld.decode(capital, context: "", personal: []) == "É bom", "a capital accent typed exactly: \(ld.decode(capital, context: "", personal: []))")
+    check(ld.decode(compact("de novo"), context: "Vou tentar.", personal: []) == "de novo", "letters only, with context")
+    // key by key, both policies interleaved on one decoder: the answers of a fresh decoder of each
+    var both = ""
+    var plain8 = "", letters8 = ""
+    for c in keys {
+        both.append(c)
+        letters8 = d.decode(both, context: "", personal: pers, letters: true)
+        plain8 = d.decode(both, context: "", personal: pers)
+    }
+    check(plain8 == fresh, "interleaved, marks: \(plain8) != \(fresh ?? "nil")")
+    let freshLetters = (try? TinyDecoder(modelURL: modelURL, lettersOnly: true))?.decode(keys, context: "", personal: pers)
+    check(letters8 == freshLetters && letters8.allSatisfy { $0.isLetter || $0 == " " },
+          "interleaved, letters: \(letters8) != \(freshLetters ?? "nil")")
+
+    // 8. a file that is not a model
     let bad = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("tiny-bad-\(getpid()).bin")
     try? Data("NAIMRTNY\u{1}\0\0\0\u{9}\0\0\0".utf8).write(to: bad)
     check((try? TinyDecoder(modelURL: bad)) == nil, "a broken file loaded")

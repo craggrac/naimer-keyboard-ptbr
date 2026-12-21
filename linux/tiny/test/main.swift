@@ -32,9 +32,11 @@ func newSupport(_ name: String) -> URL {
 // a decode function that says what it was asked and answers what the test sets
 final class Said {
     var calls: [(keys: String, context: String, personal: [String])] = []
+    var letters: [Bool] = []
     var answer: (String) -> String = { $0 }
-    lazy var decode: NKReader.Decode = { [unowned self] k, c, p in
+    lazy var decode: NKReader.Decode = { [unowned self] k, c, p, l in
         self.calls.append((k, c, p))
+        self.letters.append(l)
         return self.answer(k)
     }
 }
@@ -52,13 +54,37 @@ do {
     let r = NKRequest(typed: "ai 3", fixed: [0: shiftA, 3: "3"], exactShift: true)
     let l = NKLine(r)
     eq(String(l.compact), "Ai 3", "shifted key upper case, literal as it is")
-    eq(l.allowed[1], Array("ik,í"), "unshifted key reads only its own characters")
+    eq(l.allowed[1], Array("ikí"), "the ten keys: a key reads only its letters, never its mark")
     eq(l.allowed[3], ["3"], "a literal stands")
     let caps = NKLine(NKRequest(typed: "oh", caps: [0, 1], exactShift: true))
     eq(String(caps.compact), "OH", "caps lock is shifted for the model")
-    eq(caps.allowed[1], Array("p;/'".map { $0.isLetter ? NKKeys.upper($0) : $0 }), "caps lock keeps punctuation unshifted")
+    eq(caps.allowed[1], ["P"], "caps lock on p: only its capital")
     let bad = NKRequest(typed: "a", fixed: [0: "QW"], exactShift: true)
     eq(bad.fixed[0] ?? [], ["Q"], "a set keeps only what the key reads")
+
+    // the ten keys, the PC's and the iPhone's (naimer-core's place "iphone") alike: letters only; what was fixed as it
+    // is (a mark typed with its own key, the 123 plane) goes to the model as it is
+    for app in ["iphone", "kitty", nil] {
+        let line = NKLine(NKRequest(typed: "aih ie h", fixed: [0: shiftA, 2: "P:?\"", 3: " ", 4: ",", 5: "é", 7: "?"],
+                                    caps: [], exactShift: true, app: app))
+        let who = app ?? "no app"
+        expect(line.letters, "\(who): the ten keys are letters only")
+        eq(String(line.compact), "AiH ,é ?", "\(who): Shift as before; a mark or accent fixed as it is given as itself")
+        eq(line.allowed[1], Array("ikí"), "\(who): a key reads only its letters")
+        eq(line.allowed[2], ["P"], "\(who): Shift on p: only its capital")
+        eq(line.allowed[0], Array(shiftA), "\(who): capitals with accents stay")
+        eq(line.allowed[4], [","], "\(who): a mark typed as it is stays")
+        eq(line.allowed[7], ["?"], "\(who): a shifted mark typed as it is stays")
+    }
+    let loose = NKLine(NKRequest(typed: "ih", exactShift: false, app: "kitty"))
+    eq(loose.allowed[0], Array("ikíIKÍ"), "Shift not told exactly: either case of the letters, no mark")
+    eq(loose.allowed[1], ["p", "P"], "and p only p")
+    // one hand within the ten keys: its mirror's letter, not its mirror's mark
+    let hand = NKLine(try! NKRequest(["typed": "casa gen", "hands": [[0, 4, "left"]], "exact_shift": true]))
+    expect(hand.letters && hand.allowed[0] == ["c"], "one hand within the ten keys: c, not its mirror , (\(hand.allowed[0]))")
+    // the PC's other keys keep their own sets: one hand for good reads its mirror's marks as naimer-core's map has them
+    let left = NKLine(NKRequest(typed: "c", exactShift: true, app: "kitty", map: NKMap.forHand("left")))
+    expect(!left.letters && left.allowed[0].contains(","), "one hand for good: as before (\(left.allowed[0]))")
 }
 
 // ---- reading: the model's characters kept within each key, what you fixed kept
@@ -102,10 +128,37 @@ do {
     _ = reader.read(NKLine(NKRequest(typed: "oi", exactShift: true)), context: "z", personal: [], personalVersion: 2)
     _ = reader.read(NKLine(NKRequest(typed: "oi", exactShift: true)), context: "z", personal: [], personalVersion: 2)
     eq(s.calls.count, 1, "the same request is read once")
-    // caps lock: a shifted symbol from the model is its key's own character
+    // caps lock on p: its capital, the only letter it has; nothing left to ask
+    s.calls = []
     s.answer = { _ in "?" }
     out = reader.read(NKLine(NKRequest(typed: "h", caps: [0], exactShift: true)), context: "", personal: [], personalVersion: 3)
-    eq(out, "/", "caps lock does not shift punctuation")
+    eq(out, "P", "caps lock on p: P")
+    eq(s.calls.count, 0, "one letter: no model")
+
+    // the ten keys: the model is asked for letters only, the PC's and the iPhone's alike; a mark it gives anyway becomes
+    // its key's letter
+    s.calls = []
+    s.letters = []
+    s.answer = { k in k == "gneo" ? "tud." : k == "gneo  gneo" ? "tud.  tud." : k == "Gneo genH" ? "Tudo bem?" : "x" }
+    out = reader.read(NKLine(NKRequest(typed: "gneo", exactShift: true, app: "kitty")), context: "", personal: [],
+                      personalVersion: 4)
+    eq(out, "tudo", "the PC's keys: a mark the model gives anyway becomes its key's letter, the word as long")
+    out = reader.read(NKLine(NKRequest(typed: "gneo", exactShift: true, app: "iphone")), context: "", personal: [],
+                      personalVersion: 4)
+    eq(out, "tudo", "the iPhone's: the same")
+    eq(s.letters, [true], "asked once, letters only")
+    out = reader.read(NKLine(NKRequest(typed: "gneo  gneo\n", fixed: [10: "\n"], exactShift: true, app: "iphone")),
+                      context: "", personal: [], personalVersion: 4)
+    eq(out, "tudo  tudo\n", "two spaces and a Return as typed, no mark")
+    out = reader.read(NKLine(NKRequest(typed: "gneo genh", fixed: [0: "TGB", 8: "P:?\""], exactShift: true, app: "kitty")),
+                      context: "", personal: [], personalVersion: 4)
+    eq(out, "Tudo bemP", "Shift on p: P, not ?")
+    // a mark typed with its own key (fixed as it is) reaches the model as itself and stays
+    s.answer = { k in k == "gneo gen?" ? "tud. bem?" : "x" }
+    out = reader.read(NKLine(NKRequest(typed: "gneo genh", fixed: [8: "?"], exactShift: true, app: "kitty")),
+                      context: "", personal: [], personalVersion: 4)
+    eq(s.calls.last?.keys ?? "", "gneo gen?", "the mark typed goes to the model as it is")
+    eq(out, "tudo bem?", "the mark typed stays; the model's other mark becomes its key's letter")
 }
 
 // ---- other keys than the ten: naimer-core's maps, read by what each position may read
@@ -158,7 +211,7 @@ do {
     if let h {
         let l = NKLine(h)
         expect(l.allowedOnly, "a line with one hand in it is read by allowed characters")
-        eq(l.allowed[0], Array("c,<"), "left hand c: c or its mirror ,")
+        eq(l.allowed[0], ["c"], "left hand c: c, not its mirror's mark")
         eq(l.allowed[5], NKKeys.plainReads["g"]!, "after the run: the ten keys' column")
     }
     let bad: [Any] = [[[0, 9, "left"]], [[0, 2, "left"], [1, 3, "right"]], [[0, 2, "all"]], [[2, 1, "left"]], "left"]
@@ -329,9 +382,20 @@ do {
     let pinned = b.handle(["op": "alternatives", "id": 5, "typed": "ai", "fixed": ["1": "í"], "exact_shift": true,
                            "context_app": "kitty", "start": 0, "end": 2, "n": 6])["alternatives"] as? [String] ?? []
     eq(pinned, ["aí"], "a letter fixed by hand stays in every alternative")
-    let marked = b.handle(["op": "alternatives", "id": 16, "typed": "genh", "fixed": ["3": "P:?\""], "exact_shift": true,
-                           "context_app": "kitty", "start": 0, "end": 4, "n": 6])["alternatives"] as? [String] ?? []
-    eq(marked, ["bem?", "tem?"], "a word read with its punctuation: the other words, the same punctuation")
+    // the ten keys, the PC's and the iPhone's: no mark the person did not type; the marks they typed stay
+    for app in ["kitty", "iphone"] {
+        s.answer = { k in k == "genH" ? "bem?" : k == "oa" ? "lá" : String(repeating: "x", count: k.count) }
+        let shifted = b.handle(["op": "alternatives", "id": 16, "typed": "genh", "fixed": ["3": "P:?\""], "exact_shift": true,
+                                "context_app": app, "start": 0, "end": 4, "n": 6])["alternatives"] as? [String] ?? []
+        expect(!shifted.isEmpty && shifted.allSatisfy { $0.count == 4 && $0.allSatisfy(\.isLetter) },
+               "\(app): alternatives of letters only, as long as the keys: \(shifted)")
+        s.answer = { k in k == "gen?" ? "bem?" : k == "oa" ? "lá" : String(repeating: "x", count: k.count) }
+        let typedMark = b.handle(["op": "alternatives", "id": 18, "typed": "genh", "fixed": ["3": "?"], "exact_shift": true,
+                                  "context_app": app, "start": 0, "end": 4, "n": 6])["alternatives"] as? [String] ?? []
+        eq(typedMark, ["bem?", "tem?"], "\(app): a mark typed as it is stays in every alternative")
+        eq(s.letters.last ?? false, true, "\(app): its line is read letters only")
+    }
+    s.answer = { k in k == "oa" ? "lá" : k == "ai" ? "ai" : String(repeating: "x", count: k.count) }
     eq(b.handle(["op": "decode", "id": 6, "typed": 3])["error"] as? String ?? "", "TypeError", "bad decode")
     eq(b.handle(["op": "case", "id": 7])["error"] as? String ?? "", "UnknownOp", "cases are not kept")
     eq(b.handle(["op": "learn", "id": 8, "text": "a\nb"])["error"] as? String ?? "", "BadLearn", "a learned line has no Return")

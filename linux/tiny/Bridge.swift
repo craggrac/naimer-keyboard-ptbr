@@ -62,6 +62,13 @@ struct NKRequest {
     /// what is read other than by the ten keys as they are: all 26 keys, one hand
     var allowedOnly: Bool { !map.ten || !hands.isEmpty }
 
+    /// the place naimer-core gives the iPhone keyboard's keys (linux/core/LinuxEngine.swift phoneApp)
+    static let phoneApp = "iphone"
+    /// letters only: the ten keys (the PC's and the iPhone's) read only their columns' letters, never a mark; a mark goes
+    /// in only as typed (its own key, the iPhone's 123 plane), fixed as it is. The PC's other keys (all 26, one hand for
+    /// good) keep their own sets.
+    var letters: Bool { map.ten || app == Self.phoneApp }
+
     // as handrun.py's runs: [[start, end, "left"|"right"]...], within the keys typed, none over another; taken with the ten
     // keys only (the hello says so: "hands": 1)
     static func parseHands(_ v: Any?, count: Int, map: NKMap) throws -> [Int: Hand] {
@@ -101,15 +108,19 @@ struct NKRequest {
 
 /// A line as the model reads it: the compact keys, and what each position may read (nil: anything the key reads).
 /// A line with other keys than the ten (all 26, one hand) is read by what each position may read alone (allowedOnly).
+/// Letters only (the ten keys): a key reads only its letters, and a character fixed as it is is given to the model as
+/// itself (TinyDecoder holds it and reads its column).
 struct NKLine {
     var compact: [Character]
     var allowed: [[Character]]
     var allowedOnly = false
+    var letters = false
 
     init(_ r: NKRequest) {
         compact = []
         allowed = []
         allowedOnly = r.allowedOnly
+        letters = r.letters
         compact.reserveCapacity(r.typed.count)
         allowed.reserveCapacity(r.typed.count)
         for (i, c) in r.typed.enumerated() {
@@ -122,7 +133,7 @@ struct NKLine {
             }
             let f = r.fixed[i]
             let shifted: Bool
-            let can: [Character]
+            var can: [Character]
             if let f, f.count == 1 {
                 can = f
                 shifted = NKKeys.isShifted(f[0])
@@ -136,6 +147,19 @@ struct NKLine {
             } else {
                 can = r.exactShift ? plain : plain + m.shifted[c]!
                 shifted = false
+            }
+            if r.letters {
+                if let f, f.count == 1 {
+                    // fixed as it is (a mark, an accented letter): the model reads it as it stands
+                    if NKKeys.keyOf[f[0]] != nil && !NKKeys.homeSet.contains(NKKeys.lower(f[0])) {
+                        compact.append(f[0])
+                        allowed.append(can)
+                        continue
+                    }
+                } else {
+                    let only = can.filter(\.isLetter)
+                    if !only.isEmpty { can = only }
+                }
             }
             compact.append(shifted ? NKKeys.upper(c) : c)
             allowed.append(can)
@@ -154,7 +178,8 @@ struct NKLine {
 
 /// The model's reading of whole lines, kept within what each key may read; the last few kept for the same request.
 final class NKReader {
-    typealias Decode = (_ keys: String, _ context: String, _ personal: [String]) -> String
+    /// TinyDecoder.decode: letters only, or every reading of the keys
+    typealias Decode = (_ keys: String, _ context: String, _ personal: [String], _ letters: Bool) -> String
     /// TinyDecoder.decode(allowed:) (linux/tiny/Allowed.swift): what each position may read, not keys
     typealias DecodeAllowed = (_ allowed: [[Character]], _ context: String, _ personal: [String]) -> String
     private let decode: Decode
@@ -197,7 +222,7 @@ final class NKReader {
         guard (a..<b).contains(where: { line.allowed[$0].count > 1 }) else { return (a..<b).map { line.allowed[$0][0] } }
         let keys = String(line.compact[a..<b])
         let only = line.allowedOnly ? (a..<b).map { String(line.allowed[$0]) }.joined(separator: "\u{2}") : ""
-        let id = "\(version)\u{1}\(ctx)\u{1}\(keys)\u{1}\(only)"
+        let id = "\(version)\u{1}\(line.letters ? "L" : "")\u{1}\(ctx)\u{1}\(keys)\u{1}\(only)"
         let said: String
         if let k = kept[id] {
             said = k
@@ -209,7 +234,7 @@ final class NKReader {
             if keptOrder.count > Self.keep { kept[keptOrder.removeFirst()] = nil }
         } else {
             modelCalls += 1
-            said = decode(keys, ctx, personal)
+            said = decode(keys, ctx, personal, line.letters)
             kept[id] = said
             keptOrder.append(id)
             if keptOrder.count > Self.keep { kept[keptOrder.removeFirst()] = nil }
@@ -374,7 +399,7 @@ final class NKBridge {
     }
 
     /// the word typed at start..<end as read now, then the other words its keys may read: yours first (from the lines
-    /// of this app's place), then the commonest
+    /// of this app's place), then the commonest. Letters only (the ten keys), the word's marks are only those typed.
     func alternatives(_ r: NKRequest, start: Int, end: Int, n: Int) -> [String] {
         let a = max(0, start), b = min(r.typed.count, end)
         guard b > a, n > 0 else { return [] }

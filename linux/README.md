@@ -58,7 +58,11 @@ decoder is started again. `naimer-keyboard restart` tries again.
 
 With the tiny model:
 
-- **Ten keys:** the model reads each key's column as on the iPhone (`TinyDecoder.decode`, unchanged).
+- **Ten keys:** the model reads each key's column as on the iPhone, letters only (`TinyDecoder.decode(..., letters:
+  true)`): a key is one of its column's letters, with its accents, a capital with Shift (Shift+; reads P), never the
+  column's mark. A mark goes in only as typed with its own key (`,` `.` `/` `'` and their shifted `<` `>` `?` `"`),
+  which naimer-core fixes as it is: the model reads the words around it. `;` and `:` are on the p column's home key, so
+  the ten keys do not type them.
 - **All 26 keys** (`naimer-keyboard teclas 26`, or three taps of the right Alt key): each key is its own letter, and only
   its accented forms may take its place ("nao" reads "não", "voce" "você"); slips are not put right (the language model
   did). The model reads the letters' columns, kept to those characters.
@@ -149,7 +153,9 @@ The iPhone keyboard (`ios/`) sends each key to this PC over Tailscale and applie
 phone uses the same decoder, app profiles and prompts. The service listens on the PC's Tailscale address only
 (port 47811), and only devices of the same Tailscale user may connect. The keyboard needs the PC on and Tailscale up
 on both. The phone types with ten keys: while the PC types with all 26 or one hand for good, or nobody reads, its keys
-are typed as they are.
+are typed as they are. Its columns read letters only, as the PC's ten keys; its marks come from its 123 plane, sent as
+the PC's own keys (or typed on the phone for `;`, `:` and accented letters, which have none), and the phone takes no
+change from the PC with a mark it did not type (`ios/LEIAME.md`).
 
 Installing it costs nothing: GitHub Actions builds `Naimer.ipa` (Actions › iOS › Run workflow, with the PC's Tailscale
 address) onto the `ios-latest` release, and SideStore installs it with a free Apple Account. Put SideStore on the phone

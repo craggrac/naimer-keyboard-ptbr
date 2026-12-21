@@ -1,17 +1,26 @@
 // The column encoder of naimer.bin: a pre-LN transformer over the typed positions (research/tiny/net.py), int8 weights
 // with one scale per output row, computed in Float32. Matrix products go to Accelerate on Apple platforms and to a
 // packed SIMD kernel elsewhere (or with TINY_NO_ACCELERATE), split over a few threads when they are large.
-// The weights are expanded to Float32 once (fast, 4 bytes per weight in memory) or, with expand false, left int8 in
-// the mapped file and expanded per matrix product into one scratch buffer (for the iPhone's memory limit).
+// Accelerate: the weights are expanded to Float32 once (fast, 4 bytes per weight in memory) or, with expand false, left
+// int8 in the mapped file and expanded per matrix product into one scratch buffer (for the iPhone's memory limit).
+// SIMD kernels: the weights are repacked once into int8 panels (1 byte per weight) whatever expand says; each panel is
+// converted to Float32 once per product, and each output is s[n] * sum_k x[k] q[n][k] + b[n].
+// x86-64 Linux: build.sh also compiles the SIMD kernels (TinyKernels, at the end) alone with TINY_KERNEL_ONLY as module
+// TinyNetV3 for x86-64-v3 (AVX2, sums by fused multiply-add), linked in with TINY_X86_64_V3; they run only where
+// TinyMath.simd says the loader found every x86-64-v3 feature usable, else the portable ones (SSE2).
 
+#if !TINY_KERNEL_ONLY
 import Foundation
 import Dispatch
 #if canImport(Accelerate) && !TINY_NO_ACCELERATE
 import Accelerate
 #endif
+#if TINY_X86_64_V3
+import TinyNetV3
+#endif
 
 /// y = x W^T + b for a torch Linear: q int8 [N][K] (in the mapped file) times one scale per row n; w the Float32
-/// weights in the backend's layout (Accelerate: [N][K]; the SIMD kernel: panels [N/8][K][8]), nil when not expanded
+/// weights [N][K] for Accelerate, nil when not expanded; p the int8 panels [N/8][K][8] of the SIMD kernels
 struct TinyLinear {
     let K: Int
     let N: Int
@@ -19,6 +28,7 @@ struct TinyLinear {
     let s: UnsafePointer<Float>
     let w: UnsafeMutablePointer<Float>?
     let b: UnsafePointer<Float>?
+    var p: UnsafeMutablePointer<Int8>? = nil
 }
 
 enum TinyMath {
@@ -31,32 +41,69 @@ enum TinyMath {
     /// width of the weight panels of the SIMD kernel (8 floats: one AVX or two SSE / NEON registers)
     static let W = 8
 
-    /// the Float32 weights of l in the backend's layout, written to w (N * K floats)
+    /// the SIMD kernels that run: "x86-64-v3" (TinyNetV3) or "portable"; TINY_SIMD=portable forces the portable ones
+    static let simd: String = {
+        #if TINY_X86_64_V3
+        if ProcessInfo.processInfo.environment["TINY_SIMD"] != "portable" && loaderHasX86_64V3() { return "x86-64-v3" }
+        #endif
+        return "portable"
+    }()
+    static let v3 = simd == "x86-64-v3"
+
+    #if TINY_X86_64_V3
+    /// every feature of x86-64-v2 and -v3 usable, in the CPU features of glibc's loader (the ones it chooses its
+    /// glibc-hwcaps/x86-64-v3 libraries by: CPUID, what the kernel enabled in XCR0, GLIBC_TUNABLES); false without them
+    /// (glibc before 2.33, another libc)
+    static func loaderHasX86_64V3() -> Bool {
+        typealias Leaf = @convention(c) (UInt32) -> UnsafeRawPointer?
+        guard let h = dlopen(nil, RTLD_NOW) else { return false }
+        defer { dlclose(h) }
+        guard let f = dlsym(h, "__x86_get_cpuid_feature_leaf") else { return false }
+        let leaf = unsafeBitCast(f, to: Leaf.self)
+        // (CPUID_INDEX_*, register 0 eax 1 ebx 2 ecx 3 edx, bit) as in glibc's <bits/platform/x86.h>
+        let need: [(UInt32, Int, Int)] = [
+            (0, 2, 0), (0, 2, 9), (0, 2, 13), (0, 2, 19), (0, 2, 20), (0, 2, 23),  // SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT
+            (2, 2, 0),                                                             // LAHF/SAHF
+            (0, 2, 12), (0, 2, 22), (0, 2, 28), (0, 2, 29),                        // FMA MOVBE AVX F16C
+            (1, 1, 3), (1, 1, 5), (1, 1, 8), (2, 2, 5),                            // BMI1 AVX2 BMI2 LZCNT
+        ]
+        return need.allSatisfy { l, r, b in
+            // struct cpuid_feature { unsigned int cpuid_array[4]; unsigned int active_array[4]; }
+            guard let p = leaf(l) else { return false }
+            return p.load(fromByteOffset: 16 + 4 * r, as: UInt32.self) & (1 << UInt32(b)) != 0
+        }
+    }
+    #endif
+
+    /// the Float32 weights of l for Accelerate, written to w (N * K floats, [N][K])
     static func expand(_ l: TinyLinear, into w: UnsafeMutablePointer<Float>) {
         let N = l.N, K = l.K
-        if accelerate {
-            for n in 0..<N {
-                let s = l.s[n], src = l.q + n * K, dst = w + n * K
-                var k = 0
-                while k + 16 <= K {
-                    let v = UnsafeRawPointer(src + k).loadUnaligned(as: SIMD16<Int8>.self)
-                    UnsafeMutableRawPointer(dst + k).storeBytes(of: SIMD16<Float>(v) * s, as: SIMD16<Float>.self)
-                    k += 16
-                }
-                while k < K { dst[k] = Float(src[k]) * s; k += 1 }
+        for n in 0..<N {
+            let s = l.s[n], src = l.q + n * K, dst = w + n * K
+            var k = 0
+            while k + 16 <= K {
+                let v = UnsafeRawPointer(src + k).loadUnaligned(as: SIMD16<Int8>.self)
+                UnsafeMutableRawPointer(dst + k).storeBytes(of: SIMD16<Float>(v) * s, as: SIMD16<Float>.self)
+                k += 16
             }
-        } else {
-            precondition(N % W == 0)
-            for n in 0..<N {
-                let s = l.s[n], p = n / W, j = n % W, src = l.q + n * K, dst = w + p * K * W + j
-                for k in 0..<K { dst[k * W] = Float(src[k]) * s }
-            }
+            while k < K { dst[k] = Float(src[k]) * s; k += 1 }
         }
     }
 
-    /// y[M][N] = x[M][K] W^T + b; scratch (N * K floats) holds the weights when l is not expanded
+    /// the int8 panels [N/W][K][W] of l for the SIMD kernels, written to p (N * K bytes)
+    static func pack(_ l: TinyLinear, into p: UnsafeMutablePointer<Int8>) {
+        let N = l.N, K = l.K
+        precondition(N % W == 0)
+        for n in 0..<N {
+            let src = l.q + n * K, dst = p + (n / W) * K * W + n % W
+            for k in 0..<K { dst[k * W] = src[k] }
+        }
+    }
+
+    /// y[M][N] = x[M][K] W^T + b; scratch (N * K floats) holds the weights when l is not expanded (Accelerate)
     static func linear(_ x: UnsafePointer<Float>, ldx: Int, M: Int, _ l: TinyLinear, _ y: UnsafeMutablePointer<Float>,
                        ldy: Int, threads: Int, scratch: UnsafeMutablePointer<Float>?) {
+        #if canImport(Accelerate) && !TINY_NO_ACCELERATE
         let w: UnsafeMutablePointer<Float>
         if let e = l.w {
             w = e
@@ -64,15 +111,42 @@ enum TinyMath {
             w = scratch!
             expand(l, into: w)
         }
-        #if canImport(Accelerate) && !TINY_NO_ACCELERATE
         if let b = l.b {
             for i in 0..<M { (y + i * ldy).initialize(from: b, count: l.N) }
         }
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, Int32(M), Int32(l.N), Int32(l.K), 1, x, Int32(ldx),
                     w, Int32(l.K), l.b == nil ? 0 : 1, y, Int32(ldy))
         #else
-        packed(x, ldx: ldx, M: M, K: l.K, panels: UnsafePointer(w), N: l.N, y, ldy: ldy, bias: l.b, threads: threads)
+        packedI8(x, ldx: ldx, M: M, l, y, ldy: ldy, threads: threads)
         #endif
+    }
+
+    /// y[M][N] = s * (x[M][K] Q) + b, Q the int8 panels of l
+    static func packedI8(_ x: UnsafePointer<Float>, ldx: Int, M: Int, _ l: TinyLinear, _ y: UnsafeMutablePointer<Float>,
+                         ldy: Int, threads: Int) {
+        let K = l.K, np = l.N / W, q = UnsafePointer(l.p!)
+        let run = { (lo: Int, hi: Int) in
+            // the Float32 copy of the panels being read (two at a time in the x86-64-v3 kernel)
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: 2 * K * W) { tile in
+                #if TINY_X86_64_V3
+                if v3 {
+                    TinyNetV3.TinyKernels.i8(x, ldx, M, K, q, lo, hi, y, ldy, l.s, l.b, tile.baseAddress!)
+                    return
+                }
+                #endif
+                TinyKernels.i8(x, ldx, M, K, q, lo, hi, y, ldy, l.s, l.b, tile.baseAddress!)
+            }
+        }
+        let nt = (threads > 1 && M * K * l.N >= 1 << 19) ? min(threads, np) : 1
+        if nt == 1 {
+            run(0, np)
+            return
+        }
+        let per = ((np + nt - 1) / nt + 1) & ~1
+        DispatchQueue.concurrentPerform(iterations: nt) { t in
+            let lo = t * per, hi = min(np, lo + per)
+            if lo < hi { run(lo, hi) }
+        }
     }
 
     /// y[M][N] = x[M][K] * P + bias, P in panels [N/W][K][W]
@@ -84,7 +158,8 @@ enum TinyMath {
             panelRange(x, ldx, M, K, panels, 0, np, y, ldy, bias)
             return
         }
-        let per = (np + nt - 1) / nt
+        // an even number of panels each: the x86-64-v3 kernel takes them two at a time
+        let per = ((np + nt - 1) / nt + 1) & ~1
         DispatchQueue.concurrentPerform(iterations: nt) { t in
             let lo = t * per, hi = min(np, lo + per)
             if lo < hi { panelRange(x, ldx, M, K, panels, lo, hi, y, ldy, bias) }
@@ -95,36 +170,13 @@ enum TinyMath {
     private static func panelRange(_ x: UnsafePointer<Float>, _ ldx: Int, _ M: Int, _ K: Int, _ panels: UnsafePointer<Float>,
                                    _ lo: Int, _ hi: Int, _ y: UnsafeMutablePointer<Float>, _ ldy: Int,
                                    _ bias: UnsafePointer<Float>?) {
-        for p in lo..<hi {
-            let wp0 = UnsafeRawPointer(panels + p * K * W)
-            let b8 = bias.map { UnsafeRawPointer($0 + p * W).loadUnaligned(as: SIMD8<Float>.self) } ?? SIMD8<Float>()
-            var i = 0
-            while i < M {
-                let rows = min(4, M - i)
-                let x0 = x + i * ldx
-                let x1 = rows > 1 ? x0 + ldx : x0
-                let x2 = rows > 2 ? x0 + 2 * ldx : x0
-                let x3 = rows > 3 ? x0 + 3 * ldx : x0
-                var c0 = b8, c1 = b8, c2 = b8, c3 = b8
-                var wp = wp0
-                var k = 0
-                while k < K {
-                    let wv = wp.load(as: SIMD8<Float>.self)
-                    c0 += x0[k] * wv
-                    c1 += x1[k] * wv
-                    c2 += x2[k] * wv
-                    c3 += x3[k] * wv
-                    k &+= 1
-                    wp += 32
-                }
-                let yp = UnsafeMutableRawPointer(y + i * ldy + p * W)
-                yp.storeBytes(of: c0, as: SIMD8<Float>.self)
-                if rows > 1 { (yp + 4 * ldy).storeBytes(of: c1, as: SIMD8<Float>.self) }
-                if rows > 2 { (yp + 8 * ldy).storeBytes(of: c2, as: SIMD8<Float>.self) }
-                if rows > 3 { (yp + 12 * ldy).storeBytes(of: c3, as: SIMD8<Float>.self) }
-                i += 4
-            }
+        #if TINY_X86_64_V3
+        if v3 {
+            TinyNetV3.TinyKernels.f32(x, ldx, M, K, panels, lo, hi, y, ldy, bias)
+            return
         }
+        #endif
+        TinyKernels.f32(x, ldx, M, K, panels, lo, hi, y, ldy, bias)
     }
 
     // erf to ~4e-7 (Eigen's rational approximation), the reference's fast_erf
@@ -166,9 +218,10 @@ final class TinyNet {
     private let lnG: UnsafePointer<Float>, lnB: UnsafePointer<Float>
     private let outW: UnsafeMutablePointer<Float>, outB: UnsafePointer<Float>
     private var owned: [UnsafeMutablePointer<Float>] = []
-    /// the weights of one matrix product when they are not expanded
+    private var ownedPanels: [UnsafeMutablePointer<Int8>] = []
+    /// the weights of one matrix product when they are not expanded (Accelerate)
     private let scratch: UnsafeMutablePointer<Float>?
-    private let ownedFloats: Int
+    private let ownedFloats: Int, ownedInt8: Int
     private var cap = 0
     private var bx, bh, bqkv, batt, bf, bs, bk, bv: UnsafeMutablePointer<Float>
 
@@ -197,11 +250,18 @@ final class TinyNet {
             try raw(name, n, 1).assumingMemoryBound(to: Int8.self)
         }
         var owned: [UnsafeMutablePointer<Float>] = []
-        var floats = 0
+        var panels: [UnsafeMutablePointer<Int8>] = []
+        var floats = 0, int8 = 0
         func lin(_ name: String, _ N: Int, _ K: Int) throws -> TinyLinear {
             var l = TinyLinear(K: K, N: N, q: try i8(name + ".w", N * K), s: try f32(name + ".s", N), w: nil,
                                b: try f32(name + ".b", N))
-            if expand {
+            if !TinyMath.accelerate {
+                let p = UnsafeMutablePointer<Int8>.allocate(capacity: N * K)
+                TinyMath.pack(l, into: p)
+                panels.append(p)
+                int8 += N * K
+                l.p = p
+            } else if expand {
                 let w = UnsafeMutablePointer<Float>.allocate(capacity: N * K)
                 TinyMath.expand(l, into: w)
                 owned.append(w)
@@ -232,9 +292,12 @@ final class TinyNet {
         outB = try f32("out.b", nOut)
         owned.append(outW)
         floats += nOut * d
-        scratch = expand ? nil : UnsafeMutablePointer<Float>.allocate(capacity: 4 * d * d)
-        ownedFloats = floats + (expand ? 0 : 4 * d * d)
+        let expanding = expand || !TinyMath.accelerate
+        scratch = expanding ? nil : UnsafeMutablePointer<Float>.allocate(capacity: 4 * d * d)
+        ownedFloats = floats + (expanding ? 0 : 4 * d * d)
+        ownedInt8 = int8
         self.owned = owned
+        ownedPanels = panels
         bx = .allocate(capacity: 1); bh = .allocate(capacity: 1); bqkv = .allocate(capacity: 1)
         batt = .allocate(capacity: 1); bf = .allocate(capacity: 1); bs = .allocate(capacity: 1)
         bk = .allocate(capacity: 1); bv = .allocate(capacity: 1)
@@ -243,13 +306,14 @@ final class TinyNet {
 
     deinit {
         for p in owned { p.deallocate() }
+        for p in ownedPanels { p.deallocate() }
         scratch?.deallocate()
         for p in [bx, bh, bqkv, batt, bf, bs, bk, bv] { p.deallocate() }
     }
 
-    /// bytes of the expanded weights and the scratch buffers this object holds
+    /// bytes of the expanded or repacked weights and the scratch buffers this object holds
     var residentBytes: Int {
-        4 * ownedFloats + 4 * cap * (12 * d + heads * cap)
+        4 * ownedFloats + ownedInt8 + 4 * cap * (12 * d + heads * cap)
     }
 
     private func reserve(_ L: Int) {
@@ -392,5 +456,181 @@ final class TinyNet {
             for j in 0..<L { r[j] *= inv }
             for j in L..<Lp { r[j] = 0 }
         }
+    }
+}
+#endif
+
+#if TINY_KERNEL_ONLY
+/// the SIMD kernels alone, as module TinyNetV3 for x86-64-v3 (build.sh)
+public enum TinyKernels {}
+#else
+/// the SIMD kernels of TinyMath on panels of 8 columns (portable: SSE2 on x86-64, NEON on arm64)
+enum TinyKernels {}
+#endif
+
+// No generic code, closures or Optional.map below: what is compiled for x86-64-v3 has to stay in TinyNetV3's own
+// symbols (build.sh refuses a TinyNetV3 with weak ones, which the linker could pick for the portable code too)
+extension TinyKernels {
+    /// y[i][8p ..< 8p + 8] = bias + x[i] P_p for the rows i < M and the panels lo..<hi of P [N/8][K][8]
+    @inline(never)
+    public static func f32(_ x: UnsafePointer<Float>, _ ldx: Int, _ M: Int, _ K: Int, _ panels: UnsafePointer<Float>,
+                           _ lo: Int, _ hi: Int, _ y: UnsafeMutablePointer<Float>, _ ldy: Int,
+                           _ bias: UnsafePointer<Float>?) {
+        var p = lo
+        #if TINY_KERNEL_ONLY
+        // two panels at a time: 8 independent sums in 16 AVX registers
+        while p + 2 <= hi {
+            let w = UnsafeRawPointer(panels + p * K * 8)
+            let b0 = row(bias, p), b1 = row(bias, p + 1)
+            var i = 0
+            while i < M {
+                let n = min(4, M - i)
+                let c = sum4x16(x + i * ldx, ldx, n, K, w, w + K * 32, b0, b1)
+                let yp = y + i * ldy + p * 8
+                store4(yp, ldy, n, c.0, c.1, c.2, c.3)
+                store4(yp + 8, ldy, n, c.4, c.5, c.6, c.7)
+                i += 4
+            }
+            p += 2
+        }
+        #endif
+        while p < hi {
+            let w = UnsafeRawPointer(panels + p * K * 8)
+            let b = row(bias, p)
+            var i = 0
+            while i < M {
+                let n = min(4, M - i)
+                let c = sum4x8(x + i * ldx, ldx, n, K, w, b)
+                store4(y + i * ldy + p * 8, ldy, n, c.0, c.1, c.2, c.3)
+                i += 4
+            }
+            p += 1
+        }
+    }
+
+    /// y[i][8p ..< 8p + 8] = s_p * (x[i] Q_p) + bias_p for the rows i < M and the int8 panels lo..<hi of Q [N/8][K][8]:
+    /// each panel converted to Float32 once (no scale) into tile (2 K 8 floats), then read as f32 reads its panels
+    @inline(never)
+    public static func i8(_ x: UnsafePointer<Float>, _ ldx: Int, _ M: Int, _ K: Int, _ q: UnsafePointer<Int8>,
+                          _ lo: Int, _ hi: Int, _ y: UnsafeMutablePointer<Float>, _ ldy: Int, _ scale: UnsafePointer<Float>,
+                          _ bias: UnsafePointer<Float>?, _ tile: UnsafeMutablePointer<Float>) {
+        let w = UnsafeRawPointer(tile), zero = SIMD8<Float>()
+        var p = lo
+        #if TINY_KERNEL_ONLY
+        while p + 2 <= hi {
+            toFloat(q + p * K * 8, 2 * K * 8, tile)
+            let s0 = row(scale, p), s1 = row(scale, p + 1), b0 = row(bias, p), b1 = row(bias, p + 1)
+            var i = 0
+            while i < M {
+                let n = min(4, M - i)
+                let c = sum4x16(x + i * ldx, ldx, n, K, w, w + K * 32, zero, zero)
+                let yp = y + i * ldy + p * 8
+                store4(yp, ldy, n, c.0 * s0 + b0, c.1 * s0 + b0, c.2 * s0 + b0, c.3 * s0 + b0)
+                store4(yp + 8, ldy, n, c.4 * s1 + b1, c.5 * s1 + b1, c.6 * s1 + b1, c.7 * s1 + b1)
+                i += 4
+            }
+            p += 2
+        }
+        #endif
+        while p < hi {
+            toFloat(q + p * K * 8, K * 8, tile)
+            let s = row(scale, p), b = row(bias, p)
+            var i = 0
+            while i < M {
+                let n = min(4, M - i)
+                let c = sum4x8(x + i * ldx, ldx, n, K, w, zero)
+                store4(y + i * ldy + p * 8, ldy, n, c.0 * s + b, c.1 * s + b, c.2 * s + b, c.3 * s + b)
+                i += 4
+            }
+            p += 1
+        }
+    }
+
+    /// f[j] = Float(q[j]) for j < n (a multiple of 8)
+    @inline(__always)
+    private static func toFloat(_ q: UnsafePointer<Int8>, _ n: Int, _ f: UnsafeMutablePointer<Float>) {
+        let src = UnsafeRawPointer(q), dst = UnsafeMutableRawPointer(f)
+        var j = 0
+        while j < n {
+            dst.storeBytes(of: SIMD8<Float>(src.loadUnaligned(fromByteOffset: j, as: SIMD8<Int8>.self)),
+                           toByteOffset: 4 * j, as: SIMD8<Float>.self)
+            j &+= 8
+        }
+    }
+
+    @inline(__always)
+    private static func row(_ v: UnsafePointer<Float>?, _ p: Int) -> SIMD8<Float> {
+        if let v = v { return UnsafeRawPointer(v + p * 8).loadUnaligned(as: SIMD8<Float>.self) }
+        return SIMD8<Float>()
+    }
+
+    /// c + x[r] P for the n <= 4 rows from x0 (the missing rows read row 0) and one panel w [K][8]
+    @inline(__always)
+    private static func sum4x8(_ x0: UnsafePointer<Float>, _ ldx: Int, _ n: Int, _ K: Int, _ w: UnsafeRawPointer,
+                               _ c: SIMD8<Float>) -> (SIMD8<Float>, SIMD8<Float>, SIMD8<Float>, SIMD8<Float>) {
+        let x1 = n > 1 ? x0 + ldx : x0
+        let x2 = n > 2 ? x0 + 2 * ldx : x0
+        let x3 = n > 3 ? x0 + 3 * ldx : x0
+        var c0 = c, c1 = c, c2 = c, c3 = c
+        var wp = w
+        var k = 0
+        while k < K {
+            let wv = wp.load(as: SIMD8<Float>.self)
+            #if TINY_KERNEL_ONLY
+            // x86-64-v3: one rounding per step (FMA), so not bit-identical to the portable kernels
+            c0.addProduct(x0[k], wv)
+            c1.addProduct(x1[k], wv)
+            c2.addProduct(x2[k], wv)
+            c3.addProduct(x3[k], wv)
+            #else
+            c0 += x0[k] * wv
+            c1 += x1[k] * wv
+            c2 += x2[k] * wv
+            c3 += x3[k] * wv
+            #endif
+            k &+= 1
+            wp += 32
+        }
+        return (c0, c1, c2, c3)
+    }
+
+    /// sum4x8 over two panels at once, each sum in the same order
+    @inline(__always)
+    private static func sum4x16(_ x0: UnsafePointer<Float>, _ ldx: Int, _ n: Int, _ K: Int, _ wa: UnsafeRawPointer,
+                                _ wb: UnsafeRawPointer, _ ca: SIMD8<Float>, _ cb: SIMD8<Float>)
+        -> (SIMD8<Float>, SIMD8<Float>, SIMD8<Float>, SIMD8<Float>, SIMD8<Float>, SIMD8<Float>, SIMD8<Float>, SIMD8<Float>) {
+        let x1 = n > 1 ? x0 + ldx : x0
+        let x2 = n > 2 ? x0 + 2 * ldx : x0
+        let x3 = n > 3 ? x0 + 3 * ldx : x0
+        var c0 = ca, c1 = ca, c2 = ca, c3 = ca, d0 = cb, d1 = cb, d2 = cb, d3 = cb
+        var k = 0
+        while k < K {
+            let a = wa.load(fromByteOffset: k &* 32, as: SIMD8<Float>.self)
+            let b = wb.load(fromByteOffset: k &* 32, as: SIMD8<Float>.self)
+            let v0 = x0[k], v1 = x1[k], v2 = x2[k], v3 = x3[k]
+            #if TINY_KERNEL_ONLY
+            c0.addProduct(v0, a); d0.addProduct(v0, b)
+            c1.addProduct(v1, a); d1.addProduct(v1, b)
+            c2.addProduct(v2, a); d2.addProduct(v2, b)
+            c3.addProduct(v3, a); d3.addProduct(v3, b)
+            #else
+            c0 += v0 * a; d0 += v0 * b
+            c1 += v1 * a; d1 += v1 * b
+            c2 += v2 * a; d2 += v2 * b
+            c3 += v3 * a; d3 += v3 * b
+            #endif
+            k &+= 1
+        }
+        return (c0, c1, c2, c3, d0, d1, d2, d3)
+    }
+
+    @inline(__always)
+    private static func store4(_ y: UnsafeMutablePointer<Float>, _ ldy: Int, _ n: Int, _ c0: SIMD8<Float>,
+                               _ c1: SIMD8<Float>, _ c2: SIMD8<Float>, _ c3: SIMD8<Float>) {
+        let yp = UnsafeMutableRawPointer(y)
+        yp.storeBytes(of: c0, as: SIMD8<Float>.self)
+        if n > 1 { (yp + 4 * ldy).storeBytes(of: c1, as: SIMD8<Float>.self) }
+        if n > 2 { (yp + 8 * ldy).storeBytes(of: c2, as: SIMD8<Float>.self) }
+        if n > 3 { (yp + 12 * ldy).storeBytes(of: c3, as: SIMD8<Float>.self) }
     }
 }

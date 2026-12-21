@@ -3,7 +3,8 @@
 #   1. the bridge's own tests (linux/tiny/test/main.swift), no model;
 #   2. naimer-tiny built with TinyDecoder (tiny/ at the top of the repository, else TINY_SRC, else the stand-in in
 #      linux/tiny/test/double) and spoken to over its JSON lines (protocol_test.py);
-#   3. naimer-core built from this repository: which decoder it starts (select_test.py) and lines typed through it
+#   3. naimer-core built from this repository: which decoder it starts (select_test.py), the PC's and the iPhone's ten
+#      keys read as letters only, marks only as typed with their own keys (phone_test.py), and lines typed through it
 #      with the tiny decoder (tools/core_sim.py --decoder tiny).
 #   linux/tiny/test/run.sh [--quick]     --quick: only 1 and 2
 # NAIMER_TINY_MODEL: a real model for steps 2 and 3 (with TINY_SRC or tiny/ holding the real module).
@@ -49,6 +50,7 @@ printf 'damaged\n' > "$OUT/bad.bin"
 echo "== 3. naimer-core"
 quiet "$ROOT"/linux/core/build.sh "$OUT/naimer-core"
 python3 "$HERE"/select_test.py "$OUT/naimer-core" "$OUT/naimer-tiny" "$MODEL" "${DOUBLE[@]}"
+python3 "$HERE"/phone_test.py "$OUT/naimer-core" "$OUT/naimer-tiny" "$MODEL" "${DOUBLE[@]}"
 if [ ${#DOUBLE[@]} -gt 0 ]; then
     # the stand-in reads these words; a real model is measured on your own lines instead (linux/README.md)
     printf 'olá tudo bem\nvamos testar o teclado novo hoje\nOi, tudo bem?\n' > "$OUT/lines.txt"

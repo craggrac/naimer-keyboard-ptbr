@@ -6,8 +6,12 @@ enum NaimerColumns {
     static let count = 10
     // Mac key codes of the PC home row, one per column: a s d f g h j k l ;
     static let pcCodes: [UInt16] = [0, 1, 2, 3, 5, 4, 38, 40, 37, 41]
-    // What the PC types when it lets a ten-key home-row key through unchanged.
-    static let homeChars: [String] = ["a", "s", "d", "f", "g", "h", "j", "k", "l", ";"]
+    // What the phone types for a column's key the PC lets through unchanged: its home-row key's letter, and p for the
+    // PC's ; key (a column types only letters).
+    static let homeLetters: [String] = ["a", "s", "d", "f", "g", "h", "j", "k", "l", "p"]
+    /// The marks on the PC's ten keys (, . on I K and O L; ; / ' on P; with Shift < > : ? "): a column never types one,
+    /// only the 123 plane does, exactly.
+    static let marks: Set<Character> = [",", ".", ";", "/", "'", "<", ">", ":", "?", "\""]
 
     // The three familiar QWERTY rows, with the logical column of each letter.
     static let letterRows: [[(letter: String, column: Int)]] = [

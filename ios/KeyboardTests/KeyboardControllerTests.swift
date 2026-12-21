@@ -1120,7 +1120,7 @@ final class KeyboardControllerTests: XCTestCase {
         let before = footprintMB()
         var timed: TimedDecoder?
         let engine = LocalEngine(worker: QueueWorker()) {
-            let decoder = TimedDecoder(try TinyDecoder(modelURL: url))
+            let decoder = TimedDecoder(try LocalEngine.decoder(at: url))
             timed = decoder
             return decoder
         }
@@ -1151,7 +1151,7 @@ final class KeyboardControllerTests: XCTestCase {
             XCTAssertTrue(spin(timeout: first ? 30 : 5) { rig.session.localSettled }, "decoded after \(character)")
             if first {
                 first = false
-                XCTAssertEqual(engine.state, .ready, "TinyDecoder(modelURL:) reads tiny/naimer.bin")
+                XCTAssertEqual(engine.state, .ready, "LocalEngine.decoder(at:) reads tiny/naimer.bin")
                 loadMs = Date().timeIntervalSince(start) * 1000
                 loaded = footprintMB()
             } else {
@@ -1315,11 +1315,18 @@ final class KeyboardControllerTests: XCTestCase {
                 guard let bitmap = Bitmap(image) else { return XCTFail("\(item.name): no pixels") }
                 // P with the main letters: its ink on A's line (the same x-height; with Shift the same cap height and
                 // baseline), centered across its face, and nothing above it
+                // (measured only inside the main letter's typographic bounds: across the width of its text, from the
+                // ascent to the baseline (the descent too for lower case), so never the face's rounded base or its
+                // shadow: P's face ends with that row)
                 let mainBand: (ColumnKeyView) -> CGRect = { key in
-                    let face = key.convert(key.caps[0].frame, to: rig.view)
-                    let top = key.convert(CGPoint(x: 0, y: key.grid.junction(below: 0)), to: rig.view).y
-                    let bottom = key.convert(CGPoint(x: 0, y: key.grid.rowBottom(1)), to: rig.view).y
-                    return CGRect(x: face.minX + 1.5, y: top, width: face.width - 3, height: bottom - top)
+                    let home = key.labels[key.labels.indices.first(where: { key.isHome($0) }) ?? 0]
+                    let font = home.font ?? .systemFont(ofSize: key.homeFontSize)
+                    let label = key.convert(home.frame, to: rig.view)
+                    let baseline = label.midY + font.ascender - font.lineHeight / 2
+                    let top = baseline - (key.uppercase ? font.capHeight : font.ascender) - 1
+                    let bottom = baseline + (key.uppercase ? 1 : -font.descender + 1)
+                    let width = home.intrinsicContentSize.width + 2
+                    return CGRect(x: label.midX - width / 2, y: top, width: width, height: bottom - top)
                 }
                 let keyColor = components(Palette.key, traits)
                 if let pInk = bitmap.ink(in: mainBand(p), background: keyColor),

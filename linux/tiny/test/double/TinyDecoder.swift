@@ -40,7 +40,9 @@ final class TinyDecoder {
         return s
     }
 
-    func decode(_ keys: String, context: String, personal: [String]) -> String {
+    /// letters: no mark read from a key after a word (the ten keys), as the real decoder's letters only; a mark typed as
+    /// it is stays
+    func decode(_ keys: String, context: String, personal: [String], letters: Bool = false) -> String {
         var score: [String: Int] = [:]
         for (i, w) in Self.common.enumerated() { score[w, default: 0] += Self.common.count - i }
         for l in personal { for w in l.split(separator: " ") { score[String(w).lowercased(), default: 0] += 100 } }
@@ -57,7 +59,7 @@ final class TinyDecoder {
         var out = ""
         for (n, token) in keys.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
             if n > 0 { out.append(" ") }
-            out += read(Array(token), byCode)
+            out += read(Array(token), byCode, letters: letters)
         }
         return out
     }
@@ -88,23 +90,28 @@ final class TinyDecoder {
         return String(out)
     }
 
-    private func read(_ t: [Character], _ byCode: [String: (String, Int)]) -> String {
+    private func read(_ t: [Character], _ byCode: [String: (String, Int)], letters: Bool) -> String {
         func cased(_ w: String, _ keys: ArraySlice<Character>) -> String {
             String(zip(w, keys).map { c, k in k.isUppercase ? Self.up(c) : c })
         }
         let low = String(t.map { Character($0.lowercased()) })
         if let w = byCode[low] { return cased(w.0, t[...]) }
-        // a word, then a punctuation key
+        // a word, then a mark typed as it is, or (not letters only) a punctuation key
         if t.count > 1, let w = byCode[String(low.dropLast())] {
-            let last: Character
-            switch t[t.count - 1] {
-            case "i": last = ","
-            case "o": last = "."
-            case "H": last = "?"
-            case "h": last = ";"
-            default: last = t[t.count - 1]
+            let k = t[t.count - 1]
+            var last: Character?
+            if Self.columns[Character(k.lowercased())] == nil {
+                last = k
+            } else if !letters {
+                switch k {
+                case "i": last = ","
+                case "o": last = "."
+                case "H": last = "?"
+                case "h": last = ";"
+                default: last = k
+                }
             }
-            return cased(w.0, t.dropLast()) + String(last)
+            if let last { return cased(w.0, t.dropLast()) + String(last) }
         }
         return String(t.map { k -> Character in
             guard Self.columns[Character(k.lowercased())] != nil else { return k }

@@ -81,7 +81,7 @@ func nkMain() -> Never {
         lexicon?.load(URL(fileURLWithPath: wordsPath))
     }
     let personal = NKPersonal(support: support, records: env["HOMEROW_RECORD"] != "0")
-    let bridge = NKBridge(decode: { decoder.decode($0, context: $1, personal: $2) },
+    let bridge = NKBridge(decode: { decoder.decode($0, context: $1, personal: $2, letters: $3) },
                           decodeAllowed: { decoder.decode(allowed: $0, context: $1, personal: $2) },
                           personal: personal, lexicon: lexicon, hand: hand)
     var hello = bridge.helloLine

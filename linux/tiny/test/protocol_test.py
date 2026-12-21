@@ -167,13 +167,30 @@ def run(exe, model, double, tmp):
     check(h.get('alternatives') is True and h.get('learn_file') is True and h.get('fixed') is True, 'what it takes')
     check(t.ask(op='ping').get('ok') is True, 'ping')
 
+    # the ten keys, the PC's and the iPhone's (naimer-core's place 'iphone'): letters only, Shift a capital; a mark only
+    # where it was typed as it is (its own key, the 123 plane: fixed to that one character)
+    def letters_only(text, want):
+        return len(text) == len(want) and all(
+            g == w if not (w.isalpha() or w in KEY_OF) else g.isalpha() and g.isupper() == (w.isupper() or w in SHIFTED)
+            for g, w in zip(text, want))
     want = 'Oi, tudo bem?'
     r = t.decode(want, context_app='kitty')
     check(isinstance(r.get('text'), str) and len(r['text']) == len(want), 'a reading as long as the keys: %r' % r.get('text'))
     check(r.get('by') == 'tiny' and isinstance(r.get('ms'), (int, float)), 'decode says who read it and how long it took')
-    check(r['text'][0].isupper() and r['text'][-1] in '?:"P', 'Shift kept: capital and shifted symbol')
-    if double:
-        check(r['text'] == want, 'the stand-in reads %r' % want)
+    check(letters_only(r['text'], want), "the PC's ten keys: letters only, Shift a capital: %r" % r['text'])
+    for app in ('kitty', 'iphone'):
+        for line in ('tud.', 'ok tudo bem.', 'vamos.  amanha', 'oi,\ntudo', 'Oi; tudo: bem? "sim" <x>'):
+            typed, fixed = keys(line)
+            got = t.ask(op='decode', typed=typed, fixed=fixed, exact_shift=True, context_app=app).get('text', '')
+            check(letters_only(got, line) and all(g == w for g, w in zip(got, line) if w in ' \n'),
+                  '%s %r: no mark, Shift a capital, spaces and Return kept: %r' % (app, line, got))
+        typed, fixed = keys(want)
+        fixed.update({'2': ',', '12': '?'})
+        got = t.ask(op='decode', typed=typed, fixed=fixed, exact_shift=True, context_app=app).get('text', '')
+        check(len(got) == 13 and got[2] == ',' and got[12] == '?' and got[0].isupper()
+              and all(c.isalpha() for i, c in enumerate(got) if i not in (2, 3, 8, 12)),
+              '%s: marks typed as they are stay: %r' % (app, got))
+        check(got.endswith(', tudo bem?'), '%s: the line read around its marks: %r' % (app, got))
 
     # what you fixed by hand stays as fixed
     typed, fixed = keys('oi tudo')

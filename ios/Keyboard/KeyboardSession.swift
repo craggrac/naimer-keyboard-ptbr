@@ -8,6 +8,10 @@
 // selection. A key the PC does not answer in time is typed here, and the PC counts as stalled until it is heard again,
 // so the next keys do not wait as well. The PC's later changes ("post") are taken only after it answered a key of the
 // current run, and its edits never reach before the run: a word corrected by hand stays as it is.
+// The columns type only letters (with their accents), online and offline: a mark (, . ? …) goes in only from the 123
+// plane, exactly as touched. An answer or a later change of the PC with a mark where none was typed is not taken: the
+// keys are typed as touched and the PC reads the field again. A character the PC has no key for (; : and the 123
+// plane's accented letters) is typed here, ending the PC's line.
 // Without the PC (no Full Access, no Tailscale, or the mode "Só no iPhone"), a build that carries the decoder's weights
 // reads the columns on the phone (LocalDecoding.swift): each key shows the letter touched at once and the decoder,
 // off the main thread, rewrites the run since the field was last read. Its answers apply only to the keys they were
@@ -128,8 +132,9 @@ final class KeyboardSession {
     private var afterPending: [() -> Void] = []
     private var epoch = 0
     private var expected: Snapshot?
-    /// Characters this keyboard typed since the PC's run began (the last "above"): its edits stay within them.
-    private var runLength = 0
+    /// Characters this keyboard typed since the PC's run began (the last "above"): its edits stay within them, and its
+    /// marks are the 123 plane's.
+    private var runText: [Character] = []
     private var acceptPosts = false
     private var selection: Selection?
     private var exact: Exact = .off
@@ -244,7 +249,7 @@ final class KeyboardSession {
         corrected = nil
         acceptPosts = false
         expected = snapshot()
-        runLength = 0
+        runText = []
         phase = .offline
         failureToasted = false
         // the weights load with the first key the iPhone decodes, not here: the PC may answer them all
@@ -394,6 +399,10 @@ final class KeyboardSession {
             acceptPosts = true
             performLocal(item.own)
         case "edit":
+            guard let text = pcText(text, replacing: d, typing: then ? nil : item.own) else {
+                refused(typing: item.literal)
+                return
+            }
             guard replaceLocal(d, text) else {
                 externalChange()
                 return
@@ -412,10 +421,41 @@ final class KeyboardSession {
             return
         }
         if d <= 0 && text.isEmpty { return }
+        guard let text = pcText(text, replacing: d) else {
+            refused(typing: nil)
+            return
+        }
         guard replaceLocal(d, text) else {
             externalChange()
             return
         }
+    }
+
+    /// The PC's `text` for the last `d` characters of its run (and the key answered, `typing` what it types), as the
+    /// phone types it: the ; and : of the PC's p key (what it types before the key is read) are p and P, and a mark is
+    /// taken only for one typed exactly that it replaces; nil if the text holds any other mark.
+    private func pcText(_ text: String, replacing d: Int, typing own: Edit? = nil) -> String? {
+        var typed: [Character: Int] = [:]
+        var replaced = Array(runText.suffix(max(0, d)))
+        if case let .text(t)? = own { replaced += t }
+        for c in replaced where NaimerColumns.marks.contains(c) { typed[c, default: 0] += 1 }
+        var out = ""
+        for c in text {
+            let c: Character = c == ";" ? "p" : c == ":" ? "P" : c
+            if NaimerColumns.marks.contains(c) {
+                guard let n = typed[c], n > 0 else { return nil }
+                typed[c] = n - 1
+            }
+            out.append(c)
+        }
+        return out
+    }
+
+    /// The PC put a mark where none was typed: its change is not taken. The key answered (if any) and the keys still
+    /// waiting are typed as touched, and the PC reads the field again from there.
+    private func refused(typing literal: Edit?) {
+        if let literal { performLocal(literal) }
+        flushPendingLocally(resync: true)
     }
 
     private func timedOut(_ id: Int) {
@@ -440,7 +480,7 @@ final class KeyboardSession {
     private func sendAbove() {
         let now = snapshot()
         expected = now
-        runLength = 0
+        runText = []
         link.send(["t": "above", "before": now.before, "after": now.after])
     }
 
@@ -452,7 +492,7 @@ final class KeyboardSession {
             sendAbove()
         } else {
             expected = snapshot()
-            runLength = 0
+            runText = []
         }
     }
 
@@ -530,10 +570,10 @@ final class KeyboardSession {
         switch edit {
         case let .text(text):
             if !text.isEmpty { host.insert(text) }
-            runLength += text.count
+            runText += text
         case .delete:
             host.deleteBackward()
-            runLength = max(0, runLength - 1)
+            if !runText.isEmpty { runText.removeLast() }
         }
         applying = false
         noteLocalEdit()
@@ -541,12 +581,13 @@ final class KeyboardSession {
 
     /// The PC's change: delete `d` characters before the cursor, type `text`. Never past the start of its run.
     private func replaceLocal(_ d: Int, _ text: String) -> Bool {
-        guard d >= 0, d <= runLength else { return false }
+        guard d >= 0, d <= runText.count else { return false }
         applying = true
         for _ in 0..<d { host.deleteBackward() }
         if !text.isEmpty { host.insert(text) }
         applying = false
-        runLength += text.count - d
+        runText.removeLast(d)
+        runText += text
         noteLocalEdit()
         return true
     }
@@ -684,7 +725,7 @@ final class KeyboardSession {
         epoch += 1
         acceptPosts = false
         expected = snapshot()
-        runLength = 0
+        runText = []
         let backlog = exactBacklog
         exactBacklog.removeAll()
         backlog.forEach(typeExact)
@@ -726,7 +767,7 @@ final class KeyboardSession {
             host.deleteBackward()
         }
         applying = false
-        runLength = 0
+        runText = []
         noteLocalEdit()
     }
 
@@ -855,10 +896,14 @@ final class KeyboardSession {
             typeOffline(.text(typed), inputs)
             return
         }
-        let home = NaimerColumns.homeChars[column]
-        let own = shifted ? (home == ";" ? ":" : home.uppercased()) : home
-        sendKey(code: NaimerColumns.pcCodes[column], mods: shifted ? 1 : 0, own: .text(own), literal: .text(typed),
-                local: inputs)
+        guard NaimerColumns.columnLetters[column].contains(letter) else {
+            // an accented letter of the 123 plane: the PC has no key that types it exactly
+            typeHere(typed)
+            return
+        }
+        let home = NaimerColumns.homeLetters[column]
+        sendKey(code: NaimerColumns.pcCodes[column], mods: shifted ? 1 : 0, own: .text(shifted ? home.uppercased() : home),
+                literal: .text(typed), local: inputs)
     }
 
     /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter touched, or, for an
@@ -883,23 +928,29 @@ final class KeyboardSession {
             return
         }
         guard let code else {
-            // the PC has no key for it (it is on one of its ten): typed here once the keys before it are, ending the line
-            whenSettled { [weak self] in
-                guard let self else { return }
-                guard self.online else {
-                    self.typeOffline(.text(text), LocalInput.pinned(text))
-                    return
-                }
-                self.epoch += 1
-                self.acceptPosts = false
-                self.link.send(["t": "break", "why": "key"])
-                self.performLocal(.text(text))
-                self.sendAbove()
-            }
+            // the PC has no key for it (it is on one of its ten)
+            typeHere(text)
             return
         }
         sendKey(code: code, mods: (shift || shifted) ? 1 : 0, own: .text(text), literal: .text(text),
                 local: LocalInput.pinned(text))
+    }
+
+    /// A character of the 123 plane the PC has no key for: typed here exactly once the keys before it are, ending the
+    /// PC's line (it reads the field again from there).
+    private func typeHere(_ text: String) {
+        whenSettled { [weak self] in
+            guard let self else { return }
+            guard self.online else {
+                self.typeOffline(.text(text), LocalInput.pinned(text))
+                return
+            }
+            self.epoch += 1
+            self.acceptPosts = false
+            self.link.send(["t": "break", "why": "key"])
+            self.performLocal(.text(text))
+            self.sendAbove()
+        }
     }
 
     private func whitespaceDown(_ text: String, code: UInt16) {

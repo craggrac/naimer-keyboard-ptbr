@@ -77,7 +77,9 @@ def _open():
             extra = LANG.mode_path('memory.txt') if LANG.PT else None
             if extra:
                 own_prompts = PR.memory_file()
-                os.environ['HOMEROW_SENT_TEXT'] = ':'.join(x for x in (extra, own_prompts, earlier) if x)
+                # The generic chat corpus is a cold start, not personal usage.
+                # Once there is a prompt history, don't let its counts swamp the user's.
+                os.environ['HOMEROW_SENT_TEXT'] = ':'.join(x for x in (own_prompts or extra, earlier) if x)
             own = PR.places()
             if own:
                 os.environ['HOMEROW_SENT_PLACES'] = ','.join([os.environ['HOMEROW_SENT_PLACES']] + ['%s=%s' % (k, p) for k, p, _ in own])
@@ -1181,6 +1183,13 @@ def set_waiting(fn):
     except Exception:
         return
     LV.WAITING = fn
+
+def after_sleep():
+    if _engine is None or os.environ.get('HOMEROW_SENT_WARM', '1') in ('', '0'):
+        return
+    warm = getattr(_engine, 'warm', None)
+    if warm is not None:
+        warm()
 
 def idle():
     global _sc_idle

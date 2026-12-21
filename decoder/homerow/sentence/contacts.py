@@ -104,6 +104,7 @@ def named(live, S, ids, pre=None):
     while c < m and all((s[c] == seqs[0][c] for s in seqs)):
         c += 1
     cache, LP = (Cache.after(live.w, live.fr) if pre is None else pre[0].copy(), None)
+    cache.names = tuple(ids)
     a = cache.plen[0]
     while a < c:
         x = more(cache, seqs[0][a:min(a + CHUNK, c)], live.give_way())
@@ -150,11 +151,11 @@ def named(live, S, ids, pre=None):
     return T
 
 class Read:
-    __slots__ = ('i', 'key', 'S0', 'fr', 'names', 'keys', 'gen', 'S1', 'after', 'had')
+    __slots__ = ('i', 'key', 'S0', 'fr', 'names', 'keys', 'gen', 'S1', 'after', 'had', 'kept')
 
     def __init__(self, i, key, S0, fr, names, keys, had):
         self.i, self.key, self.S0, self.fr, self.names, self.keys, self.had = (i, key, S0, fr, names, keys, had)
-        self.gen, self.S1, self.after = (None, None, [])
+        self.gen, self.S1, self.after, self.kept = (None, None, [], ())
 
 class People:
     HEAD = HEAD
@@ -167,6 +168,7 @@ class People:
 
     def line(self):
         self.have = ()
+        self.stood = []
         self.J = self.on = None
         self.at = self.old = None
         self.pre = {}
@@ -266,7 +268,21 @@ class People:
                         live._keep(k[:J.i + 1 + m], S)
                     self.count(J)
                     self.stay(J, done[J.i][1])
+        self.gone(live, done)
         self.at = (list(codes), done, sep, cur)
+
+    def gone(self, live, done):
+        k, back = (live._k(done), False)
+        while self.stood:
+            J = self.stood[-1]
+            if k[:len(J.key)] == J.key and len(done) > J.i and self.fits(done[J.i][1], J.keys):
+                break
+            self.stood.pop()
+            if (live.states.get(J.key) if J.key else live.root) is J.S1:
+                back = self.put(live, J, J.S0) or back
+        if back:
+            self.J = self.on = None
+        self.have = self.stood[-1].kept if self.stood else ()
 
     def open(self, live, done, cur):
         if cur is not None and live._seen is not None:
@@ -295,7 +311,9 @@ class People:
 
     def stay(self, J, w):
         ks = self.keys(w)
-        self.have = J.names[:J.had] + tuple((x for x in J.names[J.had:] if any((keys_of(y) in ks for y in x.split()))))
+        self.have = J.kept = J.names[:J.had] + tuple((x for x in J.names[J.had:] if any((keys_of(y) in ks for y in x.split()))))
+        if J not in self.stood:
+            self.stood.append(J)
 
     def count(self, J):
         self.n['contact_words'] += 1
@@ -320,20 +338,42 @@ class People:
                 continue
             names = self.have + tuple(new)
             J = Read(i, key, S0, live.fr, names, {k for x in new for y in x.split() for k in [keys_of(y)] if k}, len(self.have))
-            J.gen = named(live, S0, *self.text(live, names, w))
+            J.gen = named(live, S0, *self.text(live, names, w, S0))
             return J
         return None
 
-    def text(self, live, names, w):
+    def standing(self, live, S0):
+        c = getattr(S0, 'cache', None)
+        names = tuple(getattr(c, 'names', ()) or ())
+        if not names:
+            return ()
+        who = tuple(live.tok.encode(getattr(live.fr, 'who', ''), add_special_tokens=False).ids)
+        if who and names[-len(who):] == who:
+            names = names[:-len(who)]
+        before = tuple(getattr(c, 'lines', ()) or ())
+        n = sum((len(p) for _, p in before))
+        if tuple((x for _, p in before for x in p)) != names[:n]:
+            before, n = ((), 0)
+        return tuple(((h, p) for h, p in before + ((getattr(c, 'head', None), names[n:]),) if h != self.HEAD and p))
+
+    def text(self, live, names, w, S0=None):
         enc = lambda s: list(live.tok.encode(s, add_special_tokens=False).ids)
         end = enc(getattr(live.fr, 'who', ''))
         own = ('' if self.lead is None else self.lead) + JOIN.join(names) + TAIL
-        if not self.first:
-            return (enc((self.HEAD if self.lead is None else '') + own) + end, None)
-        up = self.form('a', w) == 'A'
-        P = self.pre.get(up)
+        other = self.standing(live, S0)
+        up = self.form('a', w) == 'A' if self.first else None
+        P = self.pre.get((other, up))
         if P is None or P[2] is not live.fr or P[3] != live.fr.P:
-            P = self.pre[up] = (Cache.after(live.w, live.fr), enc(self.HEAD + JOIN.join(dict.fromkeys((self.form(x, w) for x in self.first)))), live.fr, live.fr.P)
+            C = Cache.after(live.w, live.fr)
+            C.lines, C.head = (other, self.HEAD)
+            start = [x for _, p in other for x in p]
+            if self.first:
+                start += enc(self.HEAD + JOIN.join(dict.fromkeys((self.form(x, w) for x in self.first))))
+            P = (C, start, live.fr, live.fr.P)
+            self.pre = {k: v for k, v in self.pre.items() if k[0] == other}
+            self.pre[other, up] = P
+        if not self.first:
+            return (enc((self.HEAD if self.lead is None else '') + own) + end, P[:2])
         return (enc((JOIN if self.lead is None else TAIL) + own) + end, P[:2])
 
     def idle(self, e, first):

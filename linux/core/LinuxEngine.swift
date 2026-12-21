@@ -8,7 +8,7 @@ struct LinuxKey {
     var modifiers: Modifiers
     var isRepeat: Bool
     var time: TimeInterval
-    // the hand typing alone when the key went down (three taps of its Shift), nil with both hands
+    // the hand typing alone when the key went down (three taps of its Shift, or recognised), nil with both hands
     var hand: Hand? = nil
 }
 
@@ -27,11 +27,18 @@ final class LinuxEngine {
     private var timer: DispatchSourceTimer?
     private(set) var isOn = false
     private let config: ServerDecoder.Config
-    // one hand typing alone (three quick taps of its Shift key), as in the Mac app
+    // one hand typing alone (three quick taps of its Shift key, or recognised by itself), as in the Mac app
     private var alone = HandAlone()
+    private var recognised: Hand?
+    private var handCountsKept: HandOdds.Counts?
+    // a mark typed before a line (the typist's lead), when and where: one from another place, or too long ago, is
+    // forgotten (the Mac app's markAt)
+    private var markAt: (at: TimeInterval, app: String?, window: String?)?
+    private var markBefore: (at: TimeInterval, app: String?, window: String?)?
     private var shiftsDown: Set<UInt16> = []
     private var spaceHeld = false
-    // the key a key went down as (the left hand's key left of 1 is Return), for its release and the host
+    // the key a key went down as (with the left hand alone, Tab is Return and the key left of 1 is Tab), for its release
+    // and the host
     private var remapped: [UInt16: UInt16] = [:]
     private(set) var passAs: UInt16?
     private var lastKeyAt: TimeInterval = 0
@@ -49,12 +56,19 @@ final class LinuxEngine {
     var onReady: (Bool) -> Void = { _ in }
     // the keyboard switched itself off (the left Option key tapped twice while the left hand types alone)
     var onSelfOff: () -> Void = {}
+    // the Mac app's setting autoHand, read at each switch-on: one hand recognised by itself unless it is off (main.swift
+    // reads it from the support folder's apps.json); its four counts, read once and kept as they change
+    var autoHand: () -> Bool = { true }
+    var keptHandCounts: () -> [Int]? = { nil }
+    var keepHandCounts: ([Int]) -> Void = { _ in }
+
+    // the place naimer_linux.py gives while the iPhone keyboard types (to_phone): no hand of the PC's keyboard there
+    static let phoneApp = "iphone"
 
     static let holdTime: TimeInterval = 0.2
     static let pauseHold: TimeInterval = 0.1
     static let idleEnd: TimeInterval = 20
     static let selectReachLong = 400
-    static let tildeKey: UInt16 = 50
 
     init(config: ServerDecoder.Config) {
         self.config = config
@@ -117,6 +131,11 @@ final class LinuxEngine {
             holds.reset()
             typist.endRun()
             isOn = true
+            alone.odds.on = autoHand()
+            if alone.odds.on && handCountsKept == nil {
+                alone.odds.counts = HandOdds.Counts(kept: keptHandCounts()) ?? .start
+                handCountsKept = alone.odds.counts
+            }
             aloneEvent(alone.homeRow(on: true))
             let t = DispatchSource.makeTimerSource(queue: .main)
             t.schedule(deadline: .now() + 0.25, repeating: 0.25)
@@ -126,6 +145,7 @@ final class LinuxEngine {
             Log.event("on")
         } else {
             aloneEvent(alone.homeRow(on: false))
+            markAt = nil
             shiftsDown = []
             spaceHeld = false
             remapped = [:]
@@ -166,6 +186,11 @@ final class LinuxEngine {
     // ---- the window in front, told by the host
 
     func front(app: String?, window: String?, kind: String?, terminal: Bool) {
+        // the phone types with ten keys of its own: a hand the PC's keys typed alone ends there
+        if isOn && app == Self.phoneApp && self.app != Self.phoneApp {
+            aloneEvent(alone.homeRow(on: false))
+            _ = alone.homeRow(on: true)
+        }
         if window != self.window || app != self.app {
             if typist.isComposing { count("run-ended-window") }
             edit.end("run-ended")
@@ -222,11 +247,14 @@ final class LinuxEngine {
         if guarded { return .pass }
         var k = key
         alone.anyKey()
+        markBefore = markAt
+        markAt = nil
         if let a = spaceAsShift(k) {
             alone.held(Keys.space, at: k.time)
             return a
         }
-        if let to = remapped[k.keyCode] ?? leftReturn(k) {
+        // a key already held when the left hand began typing alone repeats as itself
+        if let to = remapped[k.keyCode] ?? (k.isRepeat ? nil : leftKey(k)) {
             remapped[k.keyCode] = to
             k.keyCode = to
             passAs = to
@@ -242,9 +270,11 @@ final class LinuxEngine {
         if let a = selectionKey(k, gesture: gesture) { return a }
         if k.isRepeat && holds.isHeld(k.keyCode) { return .swallow }
         let before = (run: typist.runsEnded, stamp: typist.stamps.last)
+        recognised = nil
         let answer = keyDown(k)
         if !k.isRepeat {
-            let took = HandAlone.map(k.hand).home[k.keyCode] != nil && k.modifiers.intersection([.command, .control, .option]).isEmpty
+            let took = HandAlone.map(recognised ?? k.hand).home[k.keyCode] != nil
+                && k.modifiers.intersection([.command, .control, .option]).isEmpty
                 && typist.isComposing && typist.stamps.last != nil
                 && (typist.runsEnded != before.run || typist.stamps.last != before.stamp)
             holds.keyDown(k.keyCode, stamp: took ? typist.stamps.last : nil, at: k.time)
@@ -268,20 +298,63 @@ final class LinuxEngine {
 
     // ---- one hand alone
 
-    // in the left hand's own mode the key left of 1 is Return
-    private func leftReturn(_ k: LinuxKey) -> UInt16? {
-        guard k.keyCode == Self.tildeKey, alone.now == .left, k.modifiers.intersection([.command, .control, .option]).isEmpty
+    // in the left hand's own mode (set, tapped or recognised) Tab is Return and the key left of 1 is Tab
+    private func leftKey(_ k: LinuxKey) -> UInt16? {
+        guard alone.now == .left,
+              let to = Keys.leftAlone(k.keyCode, shortcut: !k.modifiers.intersection([.command, .control, .option]).isEmpty)
         else { return nil }
-        count("left-tilde-return")
-        return Keys.returnKey
+        count(to == Keys.returnKey ? "left-tab-return" : "left-tilde-tab")
+        return to
     }
 
     private func aloneKey(_ k: LinuxKey) -> Hand? {
-        if alone.ended != nil { alone.endTold() }
+        if let s = alone.ended { recognisedOver(s, back: false) }
         let r = alone.key(k.keyCode, shortcut: !k.modifiers.intersection([.command, .control]).isEmpty, at: k.time,
                           takes: self.decoder.takesHands)
         aloneEvent(r.event)
         return r.mark
+    }
+
+    // one hand recognised by itself from the keys typed since the last key of the other half (the Mac app's autoHand):
+    // the keys of the line it typed are read again as that hand's. Not for the phone's keys, nor with a decoder that
+    // takes no hands (alone.goesIn asks it)
+    private func recognise(_ k: LinuxKey, _ input: inout KeyInput) {
+        guard alone.odds.on, app != Self.phoneApp else { return }
+        if let s = alone.ended { recognisedOver(s) }
+        if !k.isRepeat, case let .recognised(h)? = alone.goesIn(
+            k.keyCode, shortcut: !k.modifiers.intersection([.command, .control]).isEmpty, takes: self.decoder.takesHands,
+            standing: self.typist.standing(ofRun:), ofOneHand: self.typist.wordIsOf) {
+            // a mark the typist takes in (typist.tookIn) is on the screen already: Linux has no copy of the field to mend
+            let again = typist.handAlone(h, run: alone.odds.run)
+            count("hand-recognised-\(h.rawValue)")
+            Log.event("hand-recognised", [("left", h == .left ? 1 : 0), ("keys", Double(alone.odds.keys)),
+                                          ("off_row", Double(alone.odds.offRow)), ("log_odds", alone.odds.logOdds),
+                                          ("typed_again", Double(again))])
+            input.hand = h
+            recognised = h
+        }
+        input.run = alone.run
+    }
+
+    // a hand recognised by itself is over (a key of the other half): its line is read again with both hands unless it
+    // still looks like that hand's
+    private func recognisedOver(_ s: HandAlone.Stretch, back: Bool = true) {
+        alone.endTold()
+        let keys = typist.standing(ofRun: s.run), odds = alone.odds
+        let again = back ? typist.bothHands(run: s.run) { odds.stays(s.hand, whole: $0, begun: $1) } : 0
+        if again > 0 && s.lines == 0 { alone.odds.over(both: keys) }
+        count("hand-recognised-over-\(again > 0 ? "taken-back" : "held")")
+        Log.event("hand-recognised-over", [("left", s.hand == .left ? 1 : 0), ("lasted", Double(s.lasted)), ("keys", Double(s.keys)),
+                                           ("off_row", Double(s.offRow)), ("returns", Double(s.lines)), ("typed_again", Double(again))])
+    }
+
+    private func keepCounts() {
+        let c = alone.odds.counts
+        guard alone.odds.on, c != handCountsKept else { return }
+        handCountsKept = c
+        keepHandCounts(c.kept)
+        Log.event("hand-odds", [("runs", Double(c.runs)), ("tapped", Double(c.tapped)), ("keys", Double(c.keys)),
+                                ("off_row", Double(c.offRow))])
     }
 
     private func aloneDecoder() { aloneEvent(alone.decoder(takes: decoder.takesHands)) }
@@ -298,7 +371,7 @@ final class LinuxEngine {
             count("hand-alone-off-\(why.rawValue)")
             Log.event("hand-alone-off", [("other_half_key", why == .otherHalfKey ? 1 : 0),
                                          ("home_row_off", why == .homeRowOff ? 1 : 0), ("decoder", why == .decoder ? 1 : 0)])
-            if alone.ended != nil { alone.endTold() }
+            if why != .otherHalfKey, let s = alone.ended { recognisedOver(s, back: false) }
         case .same:
             count("triple-tap-same-hand")
         case .notTaken:
@@ -349,7 +422,13 @@ final class LinuxEngine {
         typist.splits = true
         typist.keyTime = k.time
         typist.pauseHolds = decoder.contextKind != "address"
-        let outcome = typist.key(input(k))
+        if typist.leads, markBefore.map({ now - $0.at > Self.idleEnd || $0.app != app || $0.window != window }) ?? true {
+            typist.forgetLead()
+        }
+        var ki = input(k)
+        recognise(k, &ki)
+        let outcome = typist.key(ki)
+        markAt = typist.leads ? (now, app, window) : nil
         keys += 1
         if keys % 200 == 0 { flushCounts() }
         switch outcome {
@@ -514,6 +593,7 @@ final class LinuxEngine {
     private func count(_ name: String) { counts[name, default: 0] += 1 }
 
     private func flushCounts() {
+        keepCounts()
         guard !counts.isEmpty else { return }
         Log.event("counts", counts.sorted { $0.key < $1.key }.map { ($0.key, Double($0.value)) })
         counts = [:]

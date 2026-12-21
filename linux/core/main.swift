@@ -5,7 +5,7 @@
 //   {"t":"key","id":N,"code":C,"mods":M,"rep":false,"time":T}  a key went down (Mac key code, Modifiers bits)
 //       -> {"id":N,"way":"pass"|"swallow"|"edit","d":D,"text":S,"then":B,"as":A}: let it through, drop it, or delete D
 //          characters before the cursor and type S (and then let the key through, when B); a key let through goes as
-//          key A when "as" is there (the left hand's key left of 1 is Return)
+//          key A when "as" is there (with the left hand alone, Tab goes as Return and the key left of 1 as Tab)
 //   {"t":"up","code":C,"time":T}             a key went up
 //   {"t":"shift","code":56|60,"down":B,"time":T,"mods":M}  a Shift key (56 left, 60 right), the other modifiers held
 //   {"t":"mod","code":58,"down":B,"time":T}  the left Alt key (Option): tapped twice, the left hand alone switches off
@@ -20,6 +20,8 @@
 // To the host (stdout): {"post":[D,S]} a later change, typed as above; {"ready":B} the decoder loaded or failed;
 // {"off":true} the keyboard switched itself off.
 // The keys are kept in the support folder's file "keys": 26, left or right (one hand for good), else the ten keys.
+// One hand is recognised by itself (the Mac app's autoHand) unless the support folder's apps.json has "autoHand": false,
+// read at each switch-on; its four counts (numbers only) are kept in the support folder's file "hand-odds".
 // T is seconds since boot (CLOCK_MONOTONIC), as the key events' own time.
 import Foundation
 
@@ -52,6 +54,20 @@ func send(_ obj: [String: Any]) {
 engine.post = { d, t in send(["post": [d, t]]) }
 engine.onReady = { ok in send(["ready": ok]) }
 engine.onSelfOff = { send(["off": true]) }
+let appsFile = support + "/apps.json", handOddsFile = support + "/hand-odds"
+engine.autoHand = {
+    guard let d = FileManager.default.contents(atPath: appsFile),
+          let s = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let on = s["autoHand"] as? Bool else { return true }
+    return on
+}
+engine.keptHandCounts = {
+    FileManager.default.contents(atPath: handOddsFile).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [Int] }
+}
+engine.keepHandCounts = { c in
+    guard let d = try? JSONSerialization.data(withJSONObject: c) else { return }
+    try? FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+    try? d.write(to: URL(fileURLWithPath: handOddsFile), options: .atomic)
+}
 
 func number(_ v: Any?) -> Double? {
     if let n = v as? NSNumber { return n.doubleValue }

@@ -89,9 +89,14 @@ listas deste fork.
   teclado comum: ele só corrige os erros de digitação e põe os acentos ("nao" vira "não"). Mais três toques voltam às
   dez teclas. A troca recarrega o modelo (uns 15 segundos); a escolha fica guardada.
 - **Uma mão só por um tempo:** com as dez teclas, toque três vezes rápido num Shift para digitar só com aquela mão (cada
-  tecla vale também pela do lado espelhado do teclado) até apertar uma tecla da outra metade. Com a mão esquerda, a tecla
-  à esquerda do 1 é o Enter, e dois toques no Alt da esquerda desligam o teclado. Por enquanto essa leitura não põe
-  acentos.
+  tecla vale também pela do lado espelhado do teclado) até apertar uma tecla da outra metade. Com a mão esquerda, o Tab
+  é o Enter, a tecla à esquerda do 1 é o Tab, e dois toques no Alt da esquerda desligam o teclado. Por enquanto essa
+  leitura não põe acentos.
+- **Uma mão sozinha, sem os toques:** como no app do Mac (1.0.16), o teclado também percebe sozinho quando as teclas
+  vêm só de uma metade e passa a ler aquela mão, como acima. Só com as dez teclas, e nunca nas teclas do iPhone. Para
+  desligar, ponha `"autoHand": false` no `apps.json` da pasta `support`; vale a partir da próxima vez que ligar o
+  teclado. Ele guarda só quatro contagens das suas sequências numa metade (números, nada do texto), em
+  `support/hand-odds`.
 - Digite cada letra com a tecla da fileira do meio que fica na coluna dela:
 
   | Tecla | a | s | d | f | g | h | j | k | l | ; |

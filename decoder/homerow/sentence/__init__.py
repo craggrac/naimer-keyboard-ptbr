@@ -1,5 +1,6 @@
 # The engine behind the sentence decoder: the model, the search and the text in front of a line, opened once.
 import json
+import math
 import os
 import re
 import sys
@@ -269,6 +270,7 @@ class Place:
 
     def __init__(self, base):
         self.base, self.session, self.F, self.lines = (list(base), [], None, 0)
+        self.slens = []
 
 class Engine:
     WARM = 'manda as fotos de ontem pro pessoal do grupo quando puder' if LANG.PT else 'please send the notes from this morning to everyone on the team'
@@ -282,6 +284,7 @@ class Engine:
     spelled = None
     people = None
     hosts = None
+    emails = None
     fill = False
     mine = 0
     block = ()
@@ -292,6 +295,7 @@ class Engine:
         self.known = lambda c: self._known(known(c))
         self.base = list(front)
         self.session = []
+        self.slens = []
         self.cap = SESSION
         self.front = None
         self.asked = None
@@ -342,7 +346,7 @@ class Engine:
             from homerow.sentence.sites import address
             if address(text):
                 return
-        at.session = _kept(at.session + ids, self.cap)
+        at.session, at.slens = _kept_lines(at.session + ids, list(getattr(at, 'slens', ())) + [len(ids)], self.cap)
         self.front = None
 
     def his(self, text, ids, before):
@@ -358,9 +362,9 @@ class Engine:
         pass
 
     def forget(self):
-        self.session, self.front = ([], None)
+        self.session, self.slens, self.front = ([], [], None)
         for P in self.places.values():
-            P.session = []
+            P.session, P.slens = ([], [])
 
     def start(self):
         self._unlead()
@@ -778,7 +782,8 @@ class Engine:
         self.front = len(f)
 
 def _home(kind, homes):
-    k = 'search' if kind == 'address' else kind
+    named = isinstance(kind, str) and kind.startswith('search@')
+    k = 'search' if kind == 'address' or (named and kind not in homes) else kind
     return k if k in homes else None
 
 def _his_lines(tok, recs, homes, dev, cap, right=None):
@@ -789,8 +794,7 @@ def _his_lines(tok, recs, homes, dev, cap, right=None):
         rids = [x.ids for x in tok.encode_batch(texts, add_special_tokens=False)]
     else:
         rids = [tok.encode(x, add_special_tokens=False).ids for x in texts]
-    share = os.environ.get('HOMEROW_SENT_SITES', '0.5').strip()
-    bar = not dev and share and (float(share) > 0)
+    bar = not dev and sites_setting() > 0
     from homerow.sentence.sites import address
     stand = {}
     for i, (t, k) in enumerate(recs):
@@ -804,6 +808,7 @@ def _give_back(e, recs, rids, stand, half):
     for h, ix in stand.items():
         P = e if h is None else e.places[h]
         P.session = [p for i in ix[len(ix) - half[h]:] for p in rids[i]]
+        P.slens = [len(rids[i]) for i in ix[len(ix) - half[h]:]]
     on, tails = ({i for ix in stand.values() for i in ix}, {})
     for i, (t, k) in enumerate(recs):
         h = _home(k, e.places)
@@ -816,6 +821,18 @@ def _give_back(e, recs, rids, stand, half):
 
 def _kept(session, cap=SESSION):
     return session[-cap // 2:] if len(session) > cap else session
+
+def _kept_lines(session, lens, cap=SESSION):
+    gap = len(session) - sum(lens)
+    lens = ([gap] if gap > 0 else []) + list(lens) if gap >= 0 else [len(session)]
+    if len(session) <= cap:
+        return (session, lens)
+    k, n = (len(lens), 0)
+    while k and n + lens[k - 1] <= cap // 2:
+        k, n = (k - 1, n + lens[k - 1])
+    if not n:
+        return (_kept(session, cap), [len(_kept(session, cap))])
+    return (session[len(session) - n:], lens[k:])
 
 def _common(a, b):
     m = min(len(a), len(b))
@@ -995,9 +1012,52 @@ def slip_table(S, R, here, scale, cscale, spell):
 
 def memory_setting():
     raw = (os.environ.get('HOMEROW_SENT_MEMORY') or '').strip()
-    if not raw or raw in ('0', 'off', 'none', 'null', '[]'):
+    if not raw or raw.lower() in ('0', 'off', 'none', 'null', '[]'):
         return None
-    return MEMORY if raw == 'default' else json.loads(raw)
+    if raw.lower() == 'default':
+        return MEMORY
+    try:
+        ms = json.loads(raw)
+        num = lambda x: isinstance(x, (int, float)) and (not isinstance(x, bool)) and math.isfinite(x)
+        if not (isinstance(ms, list) and len(ms) in (3, 4) and num(ms[0]) and all((isinstance(x, list) and x and (len(x) == len(ms[1])) and all(map(num, x)) for x in ms[1:]))):
+            raise ValueError("not the memory's settings")
+    except ValueError as e:
+        off('memory setting', e)
+        return None
+    return ms
+WORDS = (8.0, 3.0, 0.0)
+
+def words_setting():
+    raw = (os.environ.get('HOMEROW_SENT_WORDS') or '').strip()
+    if not raw or raw.lower() in ('0', 'off', 'none'):
+        return None
+    if raw.lower() == 'default':
+        return WORDS
+    try:
+        v = [float(x) for x in raw.split(',')]
+        if not all((math.isfinite(x) for x in v)):
+            raise ValueError('not a number')
+    except ValueError as e:
+        off('words setting', e)
+        return None
+    v = tuple((v + [0.0, 0.0])[:3])
+    return v if any(v) else None
+SITES = 0.5
+
+def sites_setting():
+    raw = (os.environ.get('HOMEROW_SENT_SITES') or '').strip()
+    if not raw or raw.lower() in ('0', 'off', 'none'):
+        return 0.0
+    if raw.lower() == 'default':
+        return SITES
+    try:
+        v = float(raw)
+        if not 0.0 <= v < 1.0:
+            raise ValueError('a share is between 0 and 1')
+    except ValueError as e:
+        off('sites setting', e)
+        return 0.0
+    return v
 
 def open_engine():
     folder = _path(os.environ['HOMEROW_SENT_MODEL']) if os.environ.get('HOMEROW_SENT_MODEL') else ''
@@ -1033,6 +1093,7 @@ def open_engine():
     ntok = front_tokens()
     kinds = {x.strip().partition('=')[0] for x in os.environ.get('HOMEROW_SENT_PLACES', KINDS).split(',')} - {''}
     apps = os.environ.get('HOMEROW_SENT_APPS', '').strip() not in ('', '0')
+    named = []
     homes = kinds | ({'launcher'} if apps else set())
     rids, stand, half = _his_lines(tok, recs, homes, None, min(SESSION, ntok) if ntok else SESSION, right)
     older = [recs[i][0] for i in stand.get(None, [])[:len(stand.get(None, [])) - half.get(None, 0)]]
@@ -1068,7 +1129,6 @@ def open_engine():
     if apps:
         from homerow.sentence import apps as AP
         places['launcher'] = [end] + enc(AP.front(AP.app_names()))
-    named = []
     slip = dict(S.SLIP, rate=float(os.environ.get('HOMEROW_SENT_RATE') or 0.01))
     S.TAB = None
     S.TAKES = os.environ.get('HOMEROW_SENT_TAKES', '1').strip() not in ('0',)
@@ -1094,13 +1154,13 @@ def open_engine():
     live.union = None
     live.union_make = (lambda: _part('hand tables', UN.setup, live, here, scale, cscale, spell)) if UN.can_setup(here, scale, cscale) else None
     live.yields = os.environ.get('HOMEROW_SENT_IDLE_YIELD', '').strip() not in ('', '0')
-    weights = os.environ.get('HOMEROW_SENT_WORDS', '8,3')
+    weights = words_setting()
     wfile = _path(os.environ.get('HOMEROW_SENT_WORDS_FILE') or os.path.join(folder, 'words.tsv'))
     if LANG.PT and LANG.mode_path('words.tsv'):
         wfile = LANG.mode_path('words.tsv')
-    if weights.strip() and (os.path.isfile(wfile) or os.environ.get('HOMEROW_SENT_WORDS')):
+    if weights is not None:
         from homerow.sentence import words as WD
-        d1, d2, d0 = ([float(x) for x in weights.split(',')] + [0.0])[:3]
+        d1, d2, d0 = weights
         live.words = _part('words', WD.load, wfile, d1, d2, d0=d0)
     if live.words is not None:
         live.words.half = float(os.environ.get('HOMEROW_SENT_KNOWN_HALF') or 0)
@@ -1146,8 +1206,8 @@ def open_engine():
             if t is not None:
                 live.expect.feed(t if right is None else right(t))
         live.expect.make()
-    share = os.environ.get('HOMEROW_SENT_SITES', '0.5').strip()
-    if share and float(share) > 0:
+    share = sites_setting()
+    if share > 0:
         from homerow.sentence import sites as ST
         before = {}
         for p in _files('HOMEROW_DOMAINS'):
@@ -1173,8 +1233,12 @@ def open_engine():
         from homerow.sentence import hosts as HS
         domains = [d for d in (_part('domains', HS.listed, p) for p in _files('HOMEROW_DOMAINS')) if d is not None]
         e.hosts = _part('hosts', HS.load, os.environ['HOMEROW_SENT_HOSTS'], domains)
-        if e.hosts is not None:
-            e.people = e.hosts if e.people is None else HS.Lists(e.people, e.hosts)
+    lists = [x for x in (e.people, e.hosts, e.emails) if x is not None]
+    if len(lists) > 1:
+        from homerow.sentence import hosts as HS
+        e.people = HS.Lists(*lists)
+    elif lists:
+        e.people = lists[0]
     e.given = given
     e.lines_given = len(recs)
     e.reply_live = rlive and reply is not None

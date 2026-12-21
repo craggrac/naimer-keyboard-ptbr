@@ -680,7 +680,8 @@ class Keyboard:
         held = self.mods()
         r = self.ask_key(mac, v == 2, ev.timestamp())
         way = r.get('way')
-        # a key let through as another (the left hand's key left of 1 goes as Return): its release goes as that key too
+        # a key let through as another (with the left hand alone, Tab goes as Return and the key left of 1 as Tab): its
+        # release goes as that key too
         sent = ev if r.get('as') not in EV_OF else evdev.InputEvent(ev.sec, ev.usec, ev.type, EV_OF[r['as']], ev.value)
         if sent is not ev:
             self.swallowed.add(code)

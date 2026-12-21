@@ -9,7 +9,9 @@ ends up on it: the whole path from key to screen (the typist, its decoder, the c
                       [--keys 26]  types every letter with its own key (the 26 keys, three taps of the right Alt key)
                       [--hand left|right]  three taps of that hand's Shift key first, then types with that hand alone
                                    (a key of the other half typed with its mirror on this half; the left hand's Return is
-                                   the key left of 1)
+                                   Tab)
+                      [--auto]     with --hand, no Shift taps: naimer-core recognises the hand by itself (autoHand), and
+                                   each line ends with Return
 
 Each line is typed with its home-row keys (Shift for capitals, the key itself for what is not a letter), then Return.
 """
@@ -45,7 +47,7 @@ MAC[' '] = (49, False)
 RETURN, LSHIFT, RSHIFT, SHIFT_BIT = 36, 56, 60, 1
 HOME_KEY = {'a': 'a', 's': 's', 'e': 'd', 't': 'f', 'g': 'g', 'y': 'h', 'n': 'j', 'i': 'k', 'o': 'l', 'h': ';'}
 GRID = ["qwertyuiop", "asdfghjkl;", "zxcvbnm,./"]
-TILDE = 50
+TAB = 48
 
 
 def one_hand(c, hand):
@@ -182,6 +184,7 @@ def main():
     ap.add_argument('--retype', action='store_true')
     ap.add_argument('--keys', type=int, choices=(10, 26), default=10)
     ap.add_argument('--hand', choices=('left', 'right'))
+    ap.add_argument('--auto', action='store_true')
     a = ap.parse_args()
     lines = [l.strip() for l in open(a.sentences, encoding='utf-8') if l.strip() and not l.startswith('#')]
     lines = lines[:a.limit] if a.limit else lines
@@ -228,7 +231,7 @@ def simulate(a, core, lines):
     words = right = right_f = ok = changed = retyped = retry_lines = 0
     for want in lines:
         core.screen = ''
-        if a.hand:
+        if a.hand and not a.auto:
             # three quick taps of that hand's Shift key: it types alone until a key of the other half
             sk = LSHIFT if a.hand == 'left' else RSHIFT
             for _ in range(3):
@@ -290,7 +293,7 @@ def simulate(a, core, lines):
                     retyped += 1
                 elif a.show:
                     print('  retype %r: %s -> %s' % (ws[pick], before, core.screen), flush=True)
-        core.key(TILDE if a.hand == 'left' else RETURN, char='\n')
+        core.key(TAB if a.hand == 'left' and not a.auto else RETURN, char='\n')
         core.idle(0.3)
         gw, ww = got.split(), want.split()
         words += len(ww)

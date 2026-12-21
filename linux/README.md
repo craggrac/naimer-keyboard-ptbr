@@ -45,7 +45,11 @@ starts load in about 10 seconds.
   its own key: the decoder only puts right the slips and the accents). `naimer-core` starts the decoder again for the
   other keys and keeps the choice in the support folder's `keys` (also `naimer-keyboard teclas 10|26|esquerda|direita`).
   Three quick taps of one Shift key type with that hand alone until a key of the other half (`HandAlone`, as in the Mac
-  app); the left hand's key left of 1 is then Return and two taps of the left Alt key switch the keyboard off.
+  app); with the left hand, Tab is then Return, the key left of 1 is Tab and two taps of the left Alt key switch the
+  keyboard off. As in the Mac app (`autoHand`), it also recognises one hand by itself when the keys you type come from
+  one half alone, if the decoder takes one hand's keys (the bundled one does), with the ten keys and never for the
+  iPhone's keys; `"autoHand": false` in the support folder's `apps.json` stops that from the next time you switch it on.
+  Its four counts of your runs of keys on one half (numbers only) are kept in the support folder's `hand-odds`.
 - The text in front of the line is the field's text around the cursor and the text shown above the field, read through
   AT-SPI by `screen.py` (under the system Python, which has PyGObject) when the window changes, after a click, after
   Return, and after a key that can move the cursor or change the text other than by typing (arrows, Home/End, Delete,
@@ -72,7 +76,7 @@ once with iloader over USB; it renews the apps on the phone every 7 days (on Wi-
 
 ## Not on Linux (yet)
 
-- The Norman layout; recognising one hand typing alone without the three taps (the Mac app's `autoHand`).
+- The Norman layout.
 - What the Mac app reads from the field itself: address bars and Spotlight, the words already in the field, the line as
   it shows after a resync (`FieldLine`: here the screen is read again after the keys above instead).
 - Accents while one hand types alone.
@@ -81,7 +85,10 @@ once with iloader over USB; it renews the apps on the phone every 7 days (on Wi-
 
 - `tools/core_sim.py SENTENCES` types sentences into `naimer-core` key by key onto a screen of its own and checks the
   screen (`--shifts` also tries both Shift keys, `--keys 26` types with all 26 keys, `--hand left|right` with one hand
-  after its three Shift taps); no window is needed.
+  after its three Shift taps, and `--auto` with it, without the taps); no window is needed.
+- `linux/core/tests/autohand_test.py` checks one hand alone in the built `naimer-core` without the model (a stand-in
+  decoder behind the real `homerow.server`): recognised by itself, not with `"autoHand": false`, a decoder without one
+  hand's keys, all 26 keys or the iPhone's keys, and the left hand's Tab and the key left of 1.
 - `tools/user_bench.py` sets aside some of your own typed prompts as test lines, and `tools/bench.py` compares decoder
   variants on them (a quick run on 12 lines, a full one at a person's pace).
 

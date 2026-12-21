@@ -252,44 +252,56 @@ def main():
         raise SystemExit('words right %.4f, below %.4f' % (out['word_acc'], a.expect))
 
 
+def type_line(a, core, want):
+    """types one line (its Return not yet) on a screen of its own as a.keys, a.hand and a.auto say, a.pace apart; what
+    the screen shows once naimer-core is done with it"""
+    core.screen = ''
+    if a.hand and not a.auto:
+        # three quick taps of that hand's Shift key: it types alone until a key of the other half
+        sk = LSHIFT if a.hand == 'left' else RSHIFT
+        for _ in range(3):
+            core.shift(sk, True)
+            core.idle(0.05)
+            core.shift(sk, False)
+            core.idle(0.08)
+    for c in want:
+        if c == ' ':
+            code, sh = MAC[' ']
+        elif a.hand and (c.isalpha() or c in ",./;'"):
+            code, sh = MAC[one_hand(fold(c).lower(), a.hand)][0], c.isupper()
+        elif a.hand and c in MARKS:
+            code, sh = MAC[one_hand(MARKS[c], a.hand)][0], False
+        elif a.keys == 26 and c.isalpha():
+            code, sh = MAC[fold(c).lower()][0], c.isupper()
+        elif c in KEY_OF and (c.isalpha() or fold(c) != c):
+            code, sh = MAC[HOME_KEY[KEY_OF[c]]][0], c.isupper()
+        elif c in MAC:
+            code, sh = MAC[c]
+        else:
+            continue
+        if sh:
+            core.shift(LSHIFT, True)
+        core.key(code, shift=sh, char=c if sh else c.lower() if c in MAC else c)
+        if sh:
+            core.shift(LSHIFT, False)
+        core.idle(a.pace)
+    core.idle(0.4)
+    return core.screen
+
+
+def end_line(a, core):
+    """the line's Return (the left hand's Tab while it types alone)"""
+    core.key(TAB if a.hand == 'left' and not a.auto else RETURN, char='\n')
+    core.idle(0.3)
+
+
 def simulate(a, core, lines):
     core.send(t='on')
     core.send(t='front', app=a.app, window='sim', kind=None, terminal=False)
     core.idle(a.warm)
     words = right = right_f = ok = changed = retyped = retry_lines = 0
     for want in lines:
-        core.screen = ''
-        if a.hand and not a.auto:
-            # three quick taps of that hand's Shift key: it types alone until a key of the other half
-            sk = LSHIFT if a.hand == 'left' else RSHIFT
-            for _ in range(3):
-                core.shift(sk, True)
-                core.idle(0.05)
-                core.shift(sk, False)
-                core.idle(0.08)
-        for c in want:
-            if c == ' ':
-                code, sh = MAC[' ']
-            elif a.hand and (c.isalpha() or c in ",./;'"):
-                code, sh = MAC[one_hand(fold(c).lower(), a.hand)][0], c.isupper()
-            elif a.hand and c in MARKS:
-                code, sh = MAC[one_hand(MARKS[c], a.hand)][0], False
-            elif a.keys == 26 and c.isalpha():
-                code, sh = MAC[fold(c).lower()][0], c.isupper()
-            elif c in KEY_OF and (c.isalpha() or fold(c) != c):
-                code, sh = MAC[HOME_KEY[KEY_OF[c]]][0], c.isupper()
-            elif c in MAC:
-                code, sh = MAC[c]
-            else:
-                continue
-            if sh:
-                core.shift(LSHIFT, True)
-            core.key(code, shift=sh, char=c if sh else c.lower() if c in MAC else c)
-            if sh:
-                core.shift(LSHIFT, False)
-            core.idle(a.pace)
-        core.idle(0.4)
-        before = core.screen
+        before = type_line(a, core, want)
         if a.shifts:
             core.shift(LSHIFT, True)
             core.shift(RSHIFT, True)
@@ -323,8 +335,7 @@ def simulate(a, core, lines):
                     retyped += 1
                 elif a.show:
                     print('  retype %r: %s -> %s' % (ws[pick], before, core.screen), flush=True)
-        core.key(TAB if a.hand == 'left' and not a.auto else RETURN, char='\n')
-        core.idle(0.3)
+        end_line(a, core)
         gw, ww = got.split(), want.split()
         words += len(ww)
         right += sum(g == w for g, w in zip(gw, ww))

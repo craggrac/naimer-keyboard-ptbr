@@ -120,6 +120,9 @@ nenhuma tecla se perde, e nada é carregado no lugar dele.
   leitura.
 - **Senha no terminal** (`sudo`, `ssh`): enquanto o terminal pede a senha, as teclas passam sem mudança.
 - Para uma letra exata, aperte a tecla dela (`e` dá sempre e) ou segure a tecla da fileira do meio um instante.
+- Com as dez teclas (sem uma mão só), os sinais `,` `.` `/` `'` digitados com a própria tecla (com Shift, `<` `>` `?`
+  `"`) saem sempre como digitados. O `;` é a tecla da coluna do p: segure-a um instante para `;` (com Shift, no começo
+  da palavra, `:`), ou use as 26 teclas, em que `;` e `:` saem direto.
 - Enter mantém o que está na tela. Cada linha terminada com Enter fica no seu PC e ensina o teclado a escrever como
   você.
 - Depois de um atalho (Ctrl+A, colar, desfazer), das setas, de Home/End ou de um clique, ele lê de novo o texto em

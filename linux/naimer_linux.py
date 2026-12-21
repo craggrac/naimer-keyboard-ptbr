@@ -575,16 +575,8 @@ class Keyboard:
                     if m.get('id') == self.id:
                         return m
                     self.take(m)
-                for k, _ in sel.select(max(0.0, end - time.monotonic())):
-                    if k.data is None:
-                        continue
-                    try:
-                        evs = list(k.data.read())
-                    except OSError:
-                        continue
-                    for ev in evs:
-                        if ev.type != E.EV_KEY:
-                            continue
+                if any(k.data is not None for k, _ in sel.select(max(0.0, end - time.monotonic()))):
+                    for ev in self.read_keys(sel):
                         told = ev.value == 0 and MAC.get(ev.code) in self.sent_down
                         if told:
                             self.sent_down.discard(MAC[ev.code])
@@ -594,6 +586,25 @@ class Keyboard:
             sel.close()
         log('naimer-core did not answer a key: letting it through')
         return dict(way='pass')
+
+    def read_keys(self, sel=None):
+        """the key events waiting on every keyboard, in the order they happened. One keyboard may be several devices
+        (a USB keyboard's 6-key report and its n-key one), read one by one: their events interleave by time. A device
+        with nothing waiting (its events read already, while an answer was awaited) is still there; one that fails
+        otherwise was unplugged, and is left (and taken out of SEL; run() takes it out of its own)"""
+        evs = []
+        for d in list(self.devs):
+            try:
+                evs += [ev for ev in d.read() if ev.type == E.EV_KEY]
+            except BlockingIOError:
+                continue
+            except OSError:
+                self.devs.remove(d)
+                if sel is not None:
+                    sel.unregister(d)
+        # stable: each device's own order stays as it is
+        evs.sort(key=lambda ev: (ev.sec, ev.usec))
+        return evs
 
     # ---- switching
     def switch(self, on):
@@ -847,18 +858,19 @@ class Keyboard:
             self.check_guard()
             if self.phone is not None and self.phone.stale():
                 self.phone_gone(sel)
+            keys_read = False
             for k, _ in ready:
                 what = k.data
                 if what == 'key':
-                    try:
-                        evs = list(k.fileobj.read())
-                    except OSError:
-                        sel.unregister(k.fileobj)
-                        self.devs.remove(k.fileobj)
+                    if k.fileobj not in self.devs:
+                        sel.unregister(k.fileobj)   # unplugged
                         continue
-                    for ev in evs:
-                        if ev.type == E.EV_KEY:
-                            self.key(ev)
+                    if keys_read:
+                        continue
+                    keys_read = True
+                    # every keyboard at once, the others' keys being as early as this one's
+                    for ev in self.read_keys():
+                        self.key(ev)
                     # the keys read while an answer was awaited came after this batch
                     while self.pending:
                         self.key(*self.pending.popleft())

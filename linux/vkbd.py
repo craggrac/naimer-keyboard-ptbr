@@ -49,6 +49,10 @@ def keysym(c):
 
 class VirtualKeyboard:
     def __init__(self, chars):
+        self._layout(chars)
+        self._connect()
+
+    def _layout(self, chars):
         # each key: its evdev code (xkb's keycode less 8) and its keysyms without and with Shift
         self.keys = [(code, [keysym(pair[0]), keysym(pair[1])]) for code, pair in US]
         self.keys += [(code, [name]) for code, name in SPECIAL.values()]
@@ -67,6 +71,8 @@ class VirtualKeyboard:
             self.keys.append((code, [keysym(x) for x in p]))
             for i, x in enumerate(p):
                 self.code[x] = (code, i)
+
+    def _connect(self):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.connect(socket_path())
         self.next_id = 2

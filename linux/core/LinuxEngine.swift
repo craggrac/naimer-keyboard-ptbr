@@ -327,10 +327,13 @@ final class LinuxEngine {
 
     // one hand recognised by itself from the keys typed since the last key of the other half (the Mac app's autoHand):
     // the keys of the line it typed are read again as that hand's. Not for the phone's keys, nor with a decoder that
-    // takes no hands (alone.goesIn asks it)
+    // takes no hands (alone.goesIn asks it), nor from a mark typed as it is (typedMark)
     private func recognise(_ k: LinuxKey, _ input: inout KeyInput) {
         guard alone.odds.on, app != Self.phoneApp else { return }
         if let s = alone.ended { recognisedOver(s) }
+        // with both hands on the ten keys, , . / (Shift: < > ?) are the marks typed as they are: no evidence of one hand
+        // (they are the only keys off the home row both hands use there) and never read again as a mirror's letter
+        if typedMark(input) { return }
         if !k.isRepeat, case let .recognised(h)? = alone.goesIn(
             k.keyCode, shortcut: !k.modifiers.intersection([.command, .control]).isEmpty, takes: self.decoder.takesHands,
             standing: self.typist.standing(ofRun:), ofOneHand: self.typist.wordIsOf) {
@@ -344,6 +347,13 @@ final class LinuxEngine {
             recognised = h
         }
         input.run = alone.run
+    }
+
+    // a key off the home row that writes a mark (, . / and Shift's < > ?), with the ten keys and no hand typing alone
+    private func typedMark(_ input: KeyInput) -> Bool {
+        guard Keys.map.hand == nil, alone.now == nil, HandAlone.half(input.keyCode) != nil,
+              !KeyMap.codes[1].contains(input.keyCode), let c = input.character else { return false }
+        return !c.isLetter && !c.isNumber
     }
 
     // a hand recognised by itself is over (a key of the other half): its line is read again with both hands unless it

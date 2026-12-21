@@ -100,7 +100,8 @@ With the tiny model:
   `naimer-core` starts the decoder again for the other keys and keeps the choice in the support folder's `keys` (also
   `naimer-keyboard teclas 10|26|esquerda|direita`). Three quick taps of one Shift key type with that hand alone until a
   key of the other half (`HandAlone`, as in the Mac app). As in the Mac app (`autoHand`), it also recognises one hand by
-  itself when the keys you type come from one half alone, with the ten keys and never for the iPhone's keys;
+  itself when the keys you type come from one half alone, with the ten keys and never for the iPhone's keys (the marks
+  `,` `.` `/` typed with their own keys, Shift's `<` `>` `?` too, are no evidence of it, and stay as typed);
   `"autoHand": false` in the support folder's `apps.json` stops that from the next time you switch it on. Its four
   counts of your runs of keys on one half (numbers only) are kept in the support folder's `hand-odds`.
 - The text in front of the line is the field's text around the cursor and the text shown above the field, read through
@@ -178,7 +179,19 @@ once with iloader over USB; it renews the apps on the phone every 7 days (on Wi-
   decoder behind the real `homerow.server`): recognised by itself, not with `"autoHand": false`, a decoder without one
   hand's keys, all 26 keys or the iPhone's keys, and the left hand's Tab and the key left of 1; with `NAIMER_TINY` and
   `NAIMER_TINY_MODEL`, the same with the tiny model's decoder.
+- `linux/core/tests/marks_test.py` checks that with the ten keys the marks typed with their own keys (`,` `.` `/` `'`,
+  with Shift `<` `>` `?` `"`) come out as typed, at a line's start, between words and within them, and never make one
+  hand recognised; that `;` held a moment is `;`, and with all 26 keys `;` and `:` at once. It types with the stand-in
+  decoder of `autohand_test.py`, which reads letters only; with `NAIMER_TINY` and `NAIMER_TINY_MODEL`, the same lines
+  through the tiny model.
 - `tools/eval_decoder.py LINES --tiny NAIMER_TINY --tiny-model MODEL --app APP` measures words read right and ms a key.
+- `linux/tests/keys_test.py` checks that `naimer_linux.py` reads a keyboard that is two devices of the same name (a USB
+  keyboard's 6-key report and its n-key one) without losing or reordering keys: one device's keys read while an answer
+  was awaited, keys of both read together, one device unplugged. No keyboard, model or `naimer-core` is needed.
+- `tools/host_sim.py SENTENCES` types sentences through `naimer_linux.py` itself, with the installed `naimer-core` and
+  tiny model, onto stand-ins for the keyboard, the uinput keyboard and the compositor, and says what the window would
+  hold: `--pace`, `--hold`, `--jitter` and `--poll` set the rhythm, `--missing-space`, `--fix` and `--respace` the
+  mistakes, `--second space|rollover:N|random:P` puts keys on a second device, `--late MS` delays the uinput keys.
 
 To try a build without installing (nothing installed is read or changed):
 

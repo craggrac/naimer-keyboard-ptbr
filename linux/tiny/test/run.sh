@@ -5,7 +5,8 @@
 #      linux/tiny/test/double) and spoken to over its JSON lines (protocol_test.py);
 #   3. naimer-core built from this repository: which decoder it starts (select_test.py), the PC's and the iPhone's ten
 #      keys read as letters only, marks only as typed with their own keys (phone_test.py), and lines typed through it
-#      with the tiny decoder (tools/core_sim.py --decoder tiny).
+#      with the tiny decoder (tools/core_sim.py --decoder tiny); with a real model, fixed lines with and without marks
+#      in every way of typing, one hand's marks typed with its mirror's keys (hands_test.py).
 #   linux/tiny/test/run.sh [--quick]     --quick: only 1 and 2
 # NAIMER_TINY_MODEL: a real model for steps 2 and 3 (with TINY_SRC or tiny/ holding the real module).
 set -euo pipefail
@@ -51,6 +52,7 @@ echo "== 3. naimer-core"
 quiet "$ROOT"/linux/core/build.sh "$OUT/naimer-core"
 python3 "$HERE"/select_test.py "$OUT/naimer-core" "$OUT/naimer-tiny" "$MODEL" "${DOUBLE[@]}"
 python3 "$HERE"/phone_test.py "$OUT/naimer-core" "$OUT/naimer-tiny" "$MODEL" "${DOUBLE[@]}"
+[ ${#DOUBLE[@]} -eq 0 ] && python3 "$HERE"/hands_test.py "$OUT/naimer-core" "$OUT/naimer-tiny" "$MODEL"
 if [ ${#DOUBLE[@]} -gt 0 ]; then
     # the stand-in reads these words; a real model is measured on your own lines instead (linux/README.md)
     printf 'olá tudo bem\nvamos testar o teclado novo hoje\nOi, tudo bem?\n' > "$OUT/lines.txt"

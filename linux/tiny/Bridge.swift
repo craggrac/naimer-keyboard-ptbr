@@ -69,6 +69,10 @@ struct NKRequest {
     /// good) keep their own sets.
     var letters: Bool { map.ten || app == Self.phoneApp }
 
+    /// letters only at position i: a key of the ten read as its column. A key typed by one hand alone within the ten
+    /// keys (hands) reads as that hand's map has it, its mirror's marks too, as one hand for good does.
+    func lettersAt(_ i: Int) -> Bool { letters && hands[i] == nil }
+
     // as handrun.py's runs: [[start, end, "left"|"right"]...], within the keys typed, none over another; taken with the ten
     // keys only (the hello says so: "hands": 1)
     static func parseHands(_ v: Any?, count: Int, map: NKMap) throws -> [Int: Hand] {
@@ -108,8 +112,8 @@ struct NKRequest {
 
 /// A line as the model reads it: the compact keys, and what each position may read (nil: anything the key reads).
 /// A line with other keys than the ten (all 26, one hand) is read by what each position may read alone (allowedOnly).
-/// Letters only (the ten keys): a key reads only its letters, and a character fixed as it is is given to the model as
-/// itself (TinyDecoder holds it and reads its column).
+/// Letters only (the ten keys' columns, not a run of one hand within them): a key reads only its letters, and a
+/// character fixed as it is is given to the model as itself (TinyDecoder holds it and reads its column).
 struct NKLine {
     var compact: [Character]
     var allowed: [[Character]]
@@ -148,7 +152,7 @@ struct NKLine {
                 can = r.exactShift ? plain : plain + m.shifted[c]!
                 shifted = false
             }
-            if r.letters {
+            if r.lettersAt(i) {
                 if let f, f.count == 1 {
                     // fixed as it is (a mark, an accented letter): the model reads it as it stands
                     if NKKeys.keyOf[f[0]] != nil && !NKKeys.homeSet.contains(NKKeys.lower(f[0])) {

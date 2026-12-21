@@ -79,9 +79,12 @@ do {
     let loose = NKLine(NKRequest(typed: "ih", exactShift: false, app: "kitty"))
     eq(loose.allowed[0], Array("ikíIKÍ"), "Shift not told exactly: either case of the letters, no mark")
     eq(loose.allowed[1], ["p", "P"], "and p only p")
-    // one hand within the ten keys: its mirror's letter, not its mirror's mark
-    let hand = NKLine(try! NKRequest(["typed": "casa gen", "hands": [[0, 4, "left"]], "exact_shift": true]))
-    expect(hand.letters && hand.allowed[0] == ["c"], "one hand within the ten keys: c, not its mirror , (\(hand.allowed[0]))")
+    // one hand within the ten keys: its keys read as that hand's map has them, its mirror's marks too (a mark typed with
+    // one hand is its mirror's key); only the ten keys' columns around the run are letters only
+    let hand = NKLine(try! NKRequest(["typed": "casa gei", "hands": [[0, 4, "left"]], "exact_shift": true]))
+    expect(hand.letters && hand.allowed[0].contains(",") && hand.allowed[0].first == "c",
+           "one hand within the ten keys: c, or its mirror , (\(hand.allowed[0]))")
+    eq(hand.allowed[7], Array("ikí"), "one hand within the ten keys: the ten keys after the run are letters only")
     // the PC's other keys keep their own sets: one hand for good reads its mirror's marks as naimer-core's map has them
     let left = NKLine(NKRequest(typed: "c", exactShift: true, app: "kitty", map: NKMap.forHand("left")))
     expect(!left.letters && left.allowed[0].contains(","), "one hand for good: as before (\(left.allowed[0]))")
@@ -211,8 +214,17 @@ do {
     if let h {
         let l = NKLine(h)
         expect(l.allowedOnly, "a line with one hand in it is read by allowed characters")
-        eq(l.allowed[0], ["c"], "left hand c: c, not its mirror's mark")
+        eq(l.allowed[0], Array("c,<"), "left hand c: c or its mirror ,")
         eq(l.allowed[5], NKKeys.plainReads["g"]!, "after the run: the ten keys' column")
+    }
+    // a mark typed with one hand (its mirror's key) stays a mark; the ten keys after the run still no mark
+    // (keys by naimer-core's names: the left hand's "cara," is c a f a c, the right's , h u h ,; then the ten keys'
+    // "sei", whose i the model reads as ,)
+    for (hand, typed) in [("left", "cafac sei"), ("right", ",huh, sei")] {
+        let line = NKLine(try! NKRequest(["typed": typed, "hands": [[0, 5, hand]], "exact_shift": true, "context_app": "kitty"]))
+        out = NKReader(decode: s.decode, decodeAllowed: { _, _, _ in "cara, se," })
+            .read(line, context: "", personal: [], personalVersion: 0)
+        eq(out, "cara, sei", "\(hand) hand: its mark as typed, the ten keys letters only")
     }
     let bad: [Any] = [[[0, 9, "left"]], [[0, 2, "left"], [1, 3, "right"]], [[0, 2, "all"]], [[2, 1, "left"]], "left"]
     for b in bad {

@@ -29,9 +29,32 @@ extension Hand {
         }
         return out
     }
+
+    /// The keys of `word`, the line's word `index`: with a slip in a third of the words of five letters or more. The same
+    /// hand whatever is measured: the slip is made even when it is not typed.
+    mutating func typed(_ word: String, at index: Int, slips: Bool) -> (keys: [UInt8], slipped: Bool) {
+        let typed = columns(word)
+        let kind = TypoCorrector.Slip.allCases[below(4)]
+        let slip = slip(kind, in: typed)
+        guard slips, index % 3 == 1, word.count >= 5, let slip else { return (typed, false) }
+        return (slip, true)
+    }
 }
 
-private extension Rig {
+/// Public tweets kept out of the model's text (tools/ptbr/tweets-test.txt), 60 of them, as the words the columns type.
+func publicTweets() -> [[String]] {
+    let path = repoRoot.appendingPathComponent("tools/ptbr/tweets-test.txt")
+    let file: String = (try? String(contentsOf: path, encoding: .utf8)) ?? ""
+    let sentences: [[String]] = file.split(separator: "\n").dropFirst().map { (line: Substring) -> [String] in
+        let words: [String] = line.split(separator: " ").map { (token: Substring) -> String in
+            token.lowercased().filter(\.isLetter)
+        }
+        return words.filter { NaimerColumns.signature(for: $0)?.count == $0.count }
+    }
+    return Array(sentences.filter { $0.count >= 4 }.prefix(60))
+}
+
+extension Rig {
     /// Touches the columns of a signature, any letter of each.
     func touch(_ signature: [UInt8], hand: inout Hand) {
         for key in signature {
@@ -58,7 +81,7 @@ private extension Rig {
 
 /// naimer-core as the phone hears it: it reads the keys in order and answers them some time later, letting them through,
 /// retyping the word or the whole line, with any letters of their columns.
-private final class SlowCore {
+final class SlowCore {
     private let rig: Rig
     private var read = 0
     private var line: [Character] = []
@@ -1167,16 +1190,7 @@ func testReportedSlips(engine: (DecodeWorker) -> LocalEngine) {
 /// The real decoder: public tweets kept out of the model's text (tools/ptbr/tweets-test.txt), touched with a slip in
 /// some words, with and without the corrector, and touched right.
 func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
-    let path = repoRoot.appendingPathComponent("tools/ptbr/tweets-test.txt")
-    let file: String = (try? String(contentsOf: path, encoding: .utf8)) ?? ""
-    let lines = file.split(separator: "\n").dropFirst()
-    let sentences: [[String]] = lines.map { (line: Substring) -> [String] in
-        let words: [String] = line.split(separator: " ").map { (token: Substring) -> String in
-            token.lowercased().filter(\.isLetter)
-        }
-        return words.filter { NaimerColumns.signature(for: $0)?.count == $0.count }
-    }
-    let tweets = sentences.filter { $0.count >= 4 }.prefix(60)
+    let tweets = publicTweets()
     check(tweets.count == 60, "tiny typos: the tweets")
 
     struct Result {
@@ -1192,14 +1206,8 @@ func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
             let rig = Rig(online: false, fullAccess: false, local: shared, mode: .local, corrects: corrects)
             var slipped: Set<Int> = []
             for (index, word) in words.enumerated() {
-                var typed = columns(word)
-                // the same hand whatever is measured: its slip is made even when it is not typed
-                let kind = TypoCorrector.Slip.allCases[hand.below(4)]
-                let slip = hand.slip(kind, in: typed)
-                if slips, index % 3 == 1, word.count >= 5, let slip {
-                    typed = slip
-                    slipped.insert(index)
-                }
+                let (typed, slip) = hand.typed(word, at: index, slips: slips)
+                if slip { slipped.insert(index) }
                 rig.touch(typed, hand: &hand)
                 let start = DispatchTime.now().uptimeNanoseconds
                 rig.tap(index + 1 == words.count ? .enter : .space)

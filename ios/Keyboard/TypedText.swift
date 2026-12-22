@@ -2,9 +2,9 @@
 // with the words corrected in the field but not on the PC.
 import Foundation
 
-/// The word that a space, a mark or return closes, if it is one a slip may be corrected in.
+/// The word that a space, a mark or return closes, if it is one a slip may be corrected in; or the one being typed.
 struct ClosedWord: Equatable {
-    /// Where it is in the text before the closer.
+    /// Where it is in the text before the closer (or the cursor).
     let range: Range<Int>
     /// Its columns, as NaimerColumns.signature writes them.
     let signature: [UInt8]
@@ -25,6 +25,17 @@ struct ClosedWord: Equatable {
     init?(endOf text: [Character], from floor: Int) {
         var end = text.count
         while end > 0, Self.after.contains(text[end - 1]) { end -= 1 }
+        self.init(endingAt: end, of: text, from: floor)
+        guard !text[range].dropFirst().contains(where: \.isUppercase),
+              !text[range.lowerBound].isUppercase || Self.beginsSentence(text, at: range.lowerBound) else { return nil }
+    }
+
+    /// The same for a word still open, `text` ending in its last letter, whatever its capitals.
+    init?(openAt text: [Character], from floor: Int) {
+        self.init(endingAt: text.count, of: text, from: floor)
+    }
+
+    private init?(endingAt end: Int, of text: [Character], from floor: Int) {
         var start = end
         while start > 0, text[start - 1].isLetter { start -= 1 }
         guard start < end, start >= floor else { return nil }
@@ -33,10 +44,8 @@ struct ClosedWord: Equatable {
             guard text[at - 1].isLetter || Self.before.contains(text[at - 1]) else { return nil }
             at -= 1
         }
-        let word = text[start..<end]
-        guard !word.dropFirst().contains(where: \.isUppercase),
-              !text[start].isUppercase || Self.beginsSentence(text, at: start),
-              let signature = NaimerColumns.signature(for: String(word)), signature.utf8.count == word.count else { return nil }
+        guard let signature = NaimerColumns.signature(for: String(text[start..<end])),
+              signature.utf8.count == end - start else { return nil }
         range = start..<end
         self.signature = Array(signature.utf8)
     }

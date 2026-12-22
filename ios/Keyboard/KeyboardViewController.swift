@@ -8,7 +8,8 @@
 // the 123 plane. ABC (or Redigitar on a selected word) brings up the normal keyboard, 26 letters of their own, until
 // "10 colunas". 123 opens the iPhone's two panels of special characters over either keyboard, and ABC there goes back
 // to the one it came from (SymbolsPanel.swift). Selecting a word in any app shows real PT-BR words with the same keys
-// (viação ↔ viadão) or one slip of the thumb away, and Redigitar, in the digits' place. A sure slip is corrected as its
+// (viação ↔ viadão) or one slip of the thumb away, and Redigitar, in the digits' place; there too, while a word is typed
+// on the columns, up to three readings of it (Suggestions.swift): a touch writes one, with a space. A sure slip is corrected as its
 // word is closed (TypoCorrector.swift). The logic is KeyboardSession; the views are KeyViews; this wires them to iOS.
 import UIKit
 
@@ -81,6 +82,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         self.session = session
         session.onStrip = { [weak self] strip in self?.show(strip) }
+        session.onSuggestions = { [weak self] words in self?.show(suggestions: words) }
         session.onLiteral = { [weak self] literally in self?.showLiteral(literally) }
         session.onExact = { [weak self] exactly in self?.showExact(exactly) }
         session.onShift = { [weak self] on in self?.showShift(on) }
@@ -96,6 +98,9 @@ final class KeyboardViewController: UIInputViewController {
         root.digits = DigitRowView { [unowned self] key in
             self.makeSymbolKey(key, style: .quiet, fontSize: KeyboardLayout.digitFontSize, id: "digit")
         }
+        root.suggestions.onHold = { [weak self] index in self?.session.holdSuggestion(index) }
+        root.suggestions.onTake = { [weak self] in self?.session.takeSuggestion() }
+        root.suggestions.onDrop = { [weak self] in self?.session.dropSuggestion() }
         root.symbols = SymbolsPanel { [unowned self] key in self.makePanelKey(key) }
         root.exactKeys = ExactPanel { [unowned self] key in self.makeExactKey(key) }
         root.strip.onPick = { [weak self] candidate in self?.session.pick(candidate) }
@@ -161,7 +166,11 @@ final class KeyboardViewController: UIInputViewController {
         let view = KeyView(title: title, style: style, fontSize: fontSize)
         view.accessibilityLabel = name ?? title
         view.accessibilityIdentifier = "\(id)-\(title)"
-        view.onPress = { [weak self] in self?.session.press(key) }
+        view.onPress = { [weak self] in
+            // a second tap on a suggestion just taken lands on the digit that came in its place
+            guard let session = self?.session, id != "digit" || !session.tookSuggestion else { return }
+            session.press(key)
+        }
         view.onRelease = { [weak self] in self?.session.release(key) }
         return view
     }
@@ -225,6 +234,7 @@ final class KeyboardViewController: UIInputViewController {
         showLiteral(session.typesLiterally)
         showExact(session.typesExactly)
         show(session.strip)
+        show(suggestions: session.suggestions)
         showShift(session.shiftLit)
     }
 
@@ -250,6 +260,11 @@ final class KeyboardViewController: UIInputViewController {
         root.stripShown = strip != .none
     }
 
+    private func show(suggestions words: [String]) {
+        root.suggestions.show(words)
+        root.suggesting = !words.isEmpty
+    }
+
     private func showShift(_ on: Bool) {
         root.bottom?.key(.shiftLeft)?.lit = on
         root.bottom?.key(.shiftRight)?.lit = on
@@ -263,6 +278,7 @@ final class KeyboardViewController: UIInputViewController {
             root.symbols?.cancelPresses()
         } else {
             root.digits?.cancelPresses()
+            root.suggestions.finishPress()
             root.columns.cancelPresses()
             // a letter of the normal keyboard types when lifted: one still held goes in before the symbols
             root.exactKeys?.finishPresses()

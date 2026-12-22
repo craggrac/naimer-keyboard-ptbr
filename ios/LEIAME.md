@@ -22,10 +22,34 @@ não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático
   do iPhone está lendo as colunas. Os números são as mesmas teclas do 123: vão ao PC como as teclas 1…0, nunca viram
   letra nem sinal e saem exatamente como tocados, mesmo com ⇧ (um ⇧ de um toque é gasto pelo número, como no 123).
   Sem PC, o modelo local os recebe como foram digitados.
+- **Durante a digitação:** com uma palavra em andamento, até 3 opções dela ocupam o lugar dos números
+  ([Sugestões](#sugestões-durante-a-digitação)). Sem palavra em andamento, os números voltam.
 - **Palavra selecionada:** as alternativas ocupam o lugar dos números, sem mexer nas colunas; um número pressionado
   nesse momento é solto.
 - **Sem a fileira de números:** no modo literal (sem PC e sem modelo, quando as letras viram teclas separadas), no
   ABC e no 123. Os números continuam no 123, e a altura do teclado é a mesma em todos os modos.
+
+## Sugestões durante a digitação
+
+Enquanto você digita uma palavra nas dez colunas, com o PC ou só no iPhone, a faixa dos números mostra até 3 opções,
+como no teclado do iPhone. A altura do teclado não muda, e os números ficam no 123.
+
+- **O que aparece:** a primeira é a leitura atual, a que já está no campo. As outras são as mais prováveis ali entre as
+  palavras com as mesmas teclas (vê e vc, nos e nós) e as que estão a um toque errado de distância (a partir de três
+  teclas). A palavra que você já escolheu à mão para essas teclas vem antes das outras. Se nada mais é plausível, aparece
+  só a leitura.
+- **Tocar numa opção** troca só a palavra atual e põe um espaço. Dali em diante nem o PC nem o modelo mudam mais essa
+  palavra, nem as anteriores. Se as últimas teclas ainda estão sendo lidas, a troca espera por elas (no máximo 1,5 s), e
+  o que você digita em seguida entra depois. Apagar antes de ela entrar a cancela.
+- **O que você escolhe** entra no perfil temporário, como uma alternativa de palavra selecionada. Tocar na primeira opção
+  de uma palavra que ninguém escreve também impede que o corretor mexa nela.
+- **O toque vale para a opção que estava lá quando ele começou.** As opções só mudam depois que a tecla foi lida, e
+  nunca embaixo do dedo. Escorregar para fora da opção não escreve nada. Se outra tecla é tocada antes de o dedo
+  levantar, a opção entra primeiro. Se nesse meio-tempo o cursor, o campo ou a palavra mudou, o toque não faz nada.
+- **Um segundo toque no mesmo lugar,** até 0,3 s depois, não escreve o número que voltou para ali.
+- **Quando não há opções:** no ABC, no modo literal, no meio de uma palavra, numa palavra começada antes de o cursor se
+  mover, e junto de números, @, endereços e hífen: em 19h30 os números continuam na faixa.
+- O espaço é sempre um, e fica se você digitar um sinal logo depois. Nenhuma pontuação entra sozinha.
 
 ## 123 e #+=: caracteres especiais
 
@@ -195,6 +219,8 @@ digitam com o `TinyDecoder` real:
 - uma alternativa escolhida à mão volta para as mesmas teclas;
 - com o PC travado, as teclas que ele não respondeu viram PT-BR no iPhone;
 - com o modelo lento, o ⏎ sai depois de 1,5 s e a resposta atrasada não mexe na linha já enviada;
+- nos mesmos tweets, quantas vezes a palavra certa está entre as 3 opções ao fim da digitação, e quanto elas custam por
+  tecla (`ios/tests/SuggestionTests.swift`);
 - tweets públicos que o modelo não viu (`tools/ptbr/tweets-test.txt`) são digitados com e sem erros de toque, com e sem
   o corretor (`ios/tests/TypoTests.swift`), e o teste mostra quantas palavras saem certas em cada caso.
 

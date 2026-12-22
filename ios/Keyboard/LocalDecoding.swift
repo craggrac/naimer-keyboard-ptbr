@@ -153,14 +153,18 @@ final class LocalProfile {
     static let limit = 64
 
     private(set) var phrases: [String] = []
-    /// The signatures of `phrases`, and those of the words as typed that a correction was undone for.
-    private var chosen: Set<[UInt8]> = []
+    /// The words of `phrases` by their signatures, the last chosen for each, and the signatures of the words as typed that
+    /// a correction was undone for.
+    private var chosen: [[UInt8]: String] = [:]
     private var kept: [[UInt8]] = []
     /// The keys of words corrected, and those typed.
     private var changed: [(meant: [UInt8], typed: [UInt8])] = []
 
     /// The typo corrector leaves words typed with these keys alone.
-    func protects(_ signature: [UInt8]) -> Bool { chosen.contains(signature) || kept.contains(signature) }
+    func protects(_ signature: [UInt8]) -> Bool { chosen[signature] != nil || kept.contains(signature) }
+
+    /// The word last chosen by hand among those typed with these keys.
+    func word(for signature: [UInt8]) -> String? { chosen[signature] }
 
     /// A correction of the word typed with these keys was undone.
     func keep(_ signature: [UInt8]) {
@@ -185,17 +189,21 @@ final class LocalProfile {
         phrases.removeAll { $0 == phrase }
         phrases.append(phrase)
         if phrases.count > Self.limit { phrases.removeFirst(phrases.count - Self.limit) }
-        chosen = Set(phrases.compactMap { NaimerColumns.signature(for: $0).map { Array($0.utf8) } })
+        chosen = [:]
+        for phrase in phrases {
+            if let signature = NaimerColumns.signature(for: phrase) { chosen[Array(signature.utf8)] = phrase }
+        }
     }
 }
 
 /// What a key adds to a local run: a compact key and the character the field shows for it until it is decoded (the
-/// letter touched) or for good (`pinned`: a character chosen on the 123 plane), the delete key, or return (which waits
-/// for the run to be decoded before it is typed).
+/// letter touched) or for good (`pinned`: a character chosen on the 123 plane), the delete key, or return or a suggestion
+/// for the word being typed (which wait for the run to be decoded before they are typed).
 enum LocalInput: Equatable {
     case key(Character, shown: Character, pinned: Bool)
     case delete
     case enter
+    case suggestion(String)
 
     /// Characters typed exactly (the 123 plane), each given to the decoder as itself: one a column holds (, ? é …) it
     /// reads as that column's key, as cols.py writes it, and keeps; the others (digits, ! - @ …) are literals.

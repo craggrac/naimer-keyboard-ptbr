@@ -22,6 +22,11 @@
 // its later answers); on the iPhone, in the keys of the run, which the decoder reads again. A backspace right after it
 // puts the word back as typed, and those keys are left alone from then on. One typed before what closed the word was
 // answered (by the PC, or by the decoder a return waits for) takes that back: the word is open again, never corrected.
+// While a word is typed on the ten columns, up to three readings of it are offered (Suggestions.swift), the one in the
+// field first; they change only once the keys typed are read, and not under a finger. A touch is for the option it began
+// on: lifted, or as soon as another key goes down, it writes that over the word, with a space, and the PC's line or the
+// iPhone's run ends there, so nothing read later changes it. Keys still being read are read first. If the word is not
+// the one touched any more (a key repeated, the cursor or the field moved), the touch does nothing.
 import Foundation
 
 enum PCKey {
@@ -76,8 +81,12 @@ final class KeyboardSession {
     static let offered = 8
     /// The host's callbacks this soon after the keyboard's own edit are its echo, not someone else's change.
     static let echoWindow: TimeInterval = 0.15
+    /// A suggestion was taken this short ago: a second tap there is still meant for it, not for the digit in its place.
+    static let secondTap: TimeInterval = 0.3
 
     var onStrip: (KeyboardStrip) -> Void = { _ in }
+    /// What the word being typed may be, the reading in the field first (empty: no word, the digits show).
+    var onSuggestions: ([String]) -> Void = { _ in }
     /// Whether the letters type themselves (shown as separate keys) or are the PC's ten keys (ten whole columns).
     var onLiteral: (Bool) -> Void = { _ in }
     /// Whether the normal keyboard (ABC) is up instead of the ten columns.
@@ -86,6 +95,7 @@ final class KeyboardSession {
     var onToast: (String, TimeInterval) -> Void = { _, _ in }
 
     private(set) var strip: KeyboardStrip = .none
+    private(set) var suggestions: [String] = []
     private(set) var typesLiterally = true
     private(set) var typesExactly = false
     private(set) var shiftLit = false
@@ -101,6 +111,43 @@ final class KeyboardSession {
     enum Edit: Equatable {
         case text(String)
         case delete
+
+        /// Characters it adds to the field.
+        var length: Int {
+            switch self {
+            case let .text(text): return text.count
+            case .delete: return -1
+            }
+        }
+
+        /// A word being typed goes on after it.
+        var keepsWordOpen: Bool {
+            switch self {
+            case let .text(text): return text.allSatisfy(\.isLetter)
+            case .delete: return true
+            }
+        }
+    }
+
+    /// Something typed that waits for the keys sent to the PC to be answered.
+    private struct Waiting {
+        /// Characters it adds to the field.
+        let length: Int
+        let keepsWordOpen: Bool
+        let run: () -> Void
+
+        init(_ edit: Edit, run: @escaping () -> Void) {
+            length = edit.length
+            keepsWordOpen = edit.keepsWordOpen
+            self.run = run
+        }
+
+        /// A suggestion, over the word being typed.
+        init(suggestionAdding length: Int, run: @escaping () -> Void) {
+            self.length = length
+            keepsWordOpen = false
+            self.run = run
+        }
     }
 
     private struct Pending {
@@ -133,6 +180,14 @@ final class KeyboardSession {
         let signature: [UInt8]
     }
 
+    /// The word suggestions were made for, and the line before it.
+    private struct Open: Equatable {
+        let epoch: Int
+        let word: [Character]
+        let signature: [UInt8]
+        let line: String
+    }
+
     /// The normal keyboard: `waiting` while the ten columns' last keys are still read (the PC's answers, the iPhone's
     /// decoder), the keys typed meanwhile waiting behind them in order; `on` once they are read.
     private enum Exact {
@@ -146,9 +201,9 @@ final class KeyboardSession {
     private var nextID: Int
     private var pending: [Int: Pending] = [:]
     /// What waits for the keys sent to be answered, in order, and what each types.
-    private var afterPending: [(edit: Edit, run: () -> Void)] = []
-    /// What the rest of them type, while one of them runs.
-    private var behind: [Edit] = []
+    private var afterPending: [Waiting] = []
+    /// What the rest of them add to the field, while one of them runs.
+    private var behind: [Int] = []
     private var epoch = 0 {
         didSet { undo = nil }
     }
@@ -160,6 +215,11 @@ final class KeyboardSession {
     private var undo: Undo?
     private var acceptPosts = false
     private var selection: Selection?
+    private var open: Open?
+    /// The suggestion a finger is on, and the keys typed when it went down.
+    private var held: (text: String, epoch: Int, keys: Int)?
+    private var keysTyped = 0
+    private var suggestionTakenAt: TimeInterval = -1_000_000
     private var exact: Exact = .off
     /// Keys of the normal keyboard typed while it is `waiting`, in order.
     private var exactBacklog: [Edit] = []
@@ -187,7 +247,7 @@ final class KeyboardSession {
     private var localRun = LocalRun(epoch: -1, serial: 0)
     private var runSerial = 0
     private var decodeBusy = false
-    /// Keys behind a return that waits for its run to be decoded, in order.
+    /// A return or a suggestion that waits for its run to be decoded, and the keys behind it, in order.
     private var localBacklog: [LocalInput] = []
     private var localWait: Scheduled?
 
@@ -222,6 +282,8 @@ final class KeyboardSession {
     }
     /// The words corrected by hand, as the decoder gets them.
     var personal: [String] { profile.phrases }
+    /// A suggestion was taken just now (secondTap).
+    var tookSuggestion: Bool { scheduler.now - suggestionTakenAt < Self.secondTap }
     private var shiftActive: Bool { !shiftsHeld.isEmpty || oneShot }
     private var hostSelection: String { host.selected ?? "" }
 
@@ -234,6 +296,7 @@ final class KeyboardSession {
             strip = newStrip
             onStrip(newStrip)
         }
+        publishSuggestions()
         let exactly = exact != .off
         if exactly != typesExactly {
             typesExactly = exactly
@@ -300,6 +363,7 @@ final class KeyboardSession {
 
     func disappear() {
         visible = false
+        held = nil
         releaseAll()
         cancelPending()
         learnCorrected()
@@ -551,9 +615,9 @@ final class KeyboardSession {
         run(work)
     }
 
-    private func run(_ work: [(edit: Edit, run: () -> Void)]) {
+    private func run(_ work: [Waiting]) {
         for (index, item) in work.enumerated() {
-            behind = work[(index + 1)...].map(\.edit)
+            behind = work[(index + 1)...].map(\.length)
             item.run()
         }
     }
@@ -677,26 +741,18 @@ final class KeyboardSession {
     /// Whether the keys typed after the key `id`, all still waiting, delete the character it types: nobody saw the word
     /// it closed corrected, and it is open again.
     private func takenBack(_ id: Int) -> Bool {
-        let sent = pending.keys.filter { $0 > id }.sorted().compactMap { pending[$0]?.own }
-        return Self.takesBack(1, sent + afterPending.map(\.edit) + behind + exactBacklog)
+        let sent = pending.keys.filter { $0 > id }.sorted().compactMap { pending[$0]?.own.length }
+        return Self.takesBack(1, sent + afterPending.map(\.length) + behind + exactBacklog.map(\.length))
     }
 
-    /// Whether `edits` ever delete the first of the `count` characters typed before them.
-    private static func takesBack(_ count: Int, _ edits: [Edit]) -> Bool {
+    /// Whether edits adding `lengths` characters each ever delete the first of the `count` typed before them.
+    private static func takesBack(_ count: Int, _ lengths: [Int]) -> Bool {
         var left = count
-        for edit in edits {
-            left += length(edit)
+        for length in lengths {
+            left += length
             if left <= 0 { return true }
         }
         return false
-    }
-
-    /// Characters `edit` adds to the field.
-    private static func length(_ edit: Edit) -> Int {
-        switch edit {
-        case let .text(text): return text.count
-        case .delete: return -1
-        }
     }
 
     /// Corrects in the field the word the PC's line ends with, `count` characters before the cursor (what closed it).
@@ -755,11 +811,11 @@ final class KeyboardSession {
     /// and its backspace): it takes the correction back then, what is typed next behind it.
     private func undoOnceAnswered(shifted: Bool) -> Bool {
         guard let undo, online, !pending.isEmpty, verifyContext() else { return false }
-        let waiting = pending.keys.sorted().compactMap { pending[$0]?.own } + afterPending.map(\.edit)
-        let deleted = -waiting.reduce(0) { $0 + Self.length($1) }
+        let waiting = pending.keys.sorted().compactMap { pending[$0]?.own.length } + afterPending.map(\.length)
+        let deleted = -waiting.reduce(0, +)
         guard deleted >= 0, !Self.takesBack(deleted + 1, waiting),
               (host.before ?? "").dropLast(deleted).hasSuffix(String(undo.word + undo.after)) else { return false }
-        afterPending.append((.delete, { [weak self] in
+        afterPending.append(Waiting(.delete) { [weak self] in
             guard let self, !self.undoCorrection() else { return }
             guard self.online else {
                 self.typeOffline(.delete, [.delete])
@@ -767,7 +823,7 @@ final class KeyboardSession {
             }
             self.sendKey(code: PCKey.delete, mods: shifted ? 1 : 0, own: .delete, literal: .delete, local: [.delete])
             self.keyUp(PCKey.delete)
-        }))
+        })
         return true
     }
 
@@ -834,6 +890,117 @@ final class KeyboardSession {
         publish()
     }
 
+    // ---- suggestions for the word being typed
+
+    /// Shows what the word being typed may be, or none; never under a finger, nor while its keys are still being read
+    /// (what shows for the keys before stays).
+    private func publishSuggestions() {
+        if held?.epoch != epoch || exact != .off || selection != nil { held = nil }
+        guard held == nil, let new = currentSuggestions(), new != suggestions else { return }
+        suggestions = new
+        onSuggestions(new)
+    }
+
+    /// nil: as they are.
+    private func currentSuggestions() -> [String]? {
+        let was = open
+        open = nil
+        guard let corrector, visible, exact == .off, selection == nil else { return [] }
+        let read: Bool
+        if online {
+            read = pending.isEmpty && afterPending.isEmpty
+            guard read || pending.values.allSatisfy({ $0.own.keepsWordOpen }) && afterPending.allSatisfy(\.keepsWordOpen)
+            else { return [] }
+        } else {
+            guard isLocal, localRun.epoch == epoch, localBacklog.isEmpty, localRun.shown.last?.isLetter == true else { return [] }
+            read = localRun.settled
+        }
+        guard read else {
+            open = was
+            return was?.epoch == epoch ? nil : []
+        }
+        guard let now = openWord() else { return [] }
+        open = now
+        if now == was { return nil }
+        let words = corrector.suggestions(for: String(now.word), typed: now.signature, after: now.line,
+                                          context: local?.context, chosen: profile.word(for: now.signature))
+        let sameKeys = was.map { $0.epoch == epoch && $0.signature == now.signature && $0.line == now.line } ?? false
+        return sameKeys ? TypoCorrector.steady(words, over: suggestions) : words
+    }
+
+    /// The word before the cursor, if every letter of it was typed on the columns since the PC's line or the iPhone's run
+    /// began, and it is a word that may be read otherwise (no address, number or compound, no letters after the cursor).
+    private func openWord() -> Open? {
+        let typed = online ? line.shown : localRun.shown
+        guard typed.last?.isLetter == true, let expected, expected.after.first?.isLetter != true else { return nil }
+        let head = expected.before.suffix(typed.count + Self.contextLimit).dropLast(typed.count)
+        let text = Array(head) + typed
+        guard let word = ClosedWord(openAt: text, from: head.count),
+              TypoCorrector.lengths.upperBound >= word.signature.count,
+              online || !localRun.pinned[(word.range.lowerBound - head.count)...].contains(true) else { return nil }
+        return Open(epoch: epoch, word: Array(text[word.range]), signature: word.signature,
+                    line: String(text[..<word.range.lowerBound].suffix(Self.contextLimit)))
+    }
+
+    /// A finger went down on suggestion `index`: it is for that word, whatever is read until it lifts.
+    func holdSuggestion(_ index: Int) {
+        // one still held by another finger goes first
+        takeSuggestion()
+        guard suggestions.indices.contains(index) else { return }
+        held = (suggestions[index], epoch, keysTyped)
+    }
+
+    /// The finger lifted on it, or another key went down: the word is written, unless it is not the one touched any more.
+    func takeSuggestion() {
+        guard let held else { return }
+        self.held = nil
+        if held.epoch == epoch, held.keys == keysTyped {
+            suggestionTakenAt = scheduler.now
+            suggest(held.text)
+        }
+        publish()
+    }
+
+    /// The finger slid away, or the options went.
+    func dropSuggestion() {
+        guard held != nil else { return }
+        held = nil
+        publish()
+    }
+
+    /// Writes `word` over the one being typed, once its last keys are read.
+    private func suggest(_ word: String) {
+        if isLocal {
+            localInput(.suggestion(word))
+        } else if pending.isEmpty, afterPending.isEmpty {
+            write(word)
+        } else {
+            let letters = (host.before ?? "").reversed().prefix { $0.isLetter }.count
+            let typed = pending.values.reduce(letters) { $0 + $1.own.length } + afterPending.reduce(0) { $0 + $1.length }
+            afterPending.append(Waiting(suggestionAdding: word.count + 1 - typed) { [weak self] in self?.suggest(word) })
+        }
+    }
+
+    /// `word` and a space in place of the letters before the cursor, chosen by hand: whoever reads the next keys starts
+    /// from there, and the same keys are read as it, or left as they are, from then on.
+    private func write(_ word: String) {
+        guard verifyContext() else {
+            externalChange()
+            return
+        }
+        let typed = Array((host.before ?? "").reversed().prefix { $0.isLetter }.reversed())
+        guard !typed.isEmpty else { return }
+        rewrite(typed, Array(word) + " ")
+        if String(typed) != word {
+            profile.learn(word.lowercased())
+        } else if let corrector, let signature = NaimerColumns.signature(for: word).map({ Array($0.utf8) }), !corrector.knows(signature) {
+            profile.keep(signature)
+        }
+        epoch += 1
+        acceptPosts = false
+        resync()
+    }
+
     // ---- the strip and the normal keyboard
 
     /// Replaces the selected word with `candidate` (in the selection's case), keeping the punctuation around it.
@@ -874,6 +1041,7 @@ final class KeyboardSession {
     /// columns' keys still being read are read first (at most `answerWait`); keys typed meanwhile wait behind them.
     func enterExact() {
         guard exact == .off else { return }
+        takeSuggestion()
         exact = .waiting
         exactWait?.cancel()
         exactWait = scheduler.after(Self.answerWait) { [weak self] in
@@ -989,6 +1157,9 @@ final class KeyboardSession {
     // ---- keys
 
     func press(_ key: TypedKey) {
+        // a finger still on a suggestion went down first: it goes in before the key
+        takeSuggestion()
+        keysTyped += 1
         switch key {
         case let .letter(letter, column):
             letterDown(letter, column: column)
@@ -1136,7 +1307,7 @@ final class KeyboardSession {
     /// PC's line (it reads the field again from there).
     private func typeHere(_ text: String) {
         guard pending.isEmpty, afterPending.isEmpty else {
-            afterPending.append((.text(text), { [weak self] in self?.typeHere(text) }))
+            afterPending.append(Waiting(.text(text)) { [weak self] in self?.typeHere(text) })
             return
         }
         guard online else {
@@ -1177,6 +1348,7 @@ final class KeyboardSession {
     }
 
     private func repeatDelete() {
+        keysTyped += 1
         deleteOnce(shifted: false, rep: true)
         deleteRepeat = scheduler.after(Self.repeatEvery) { [weak self] in self?.repeatDelete() }
         publish()
@@ -1205,7 +1377,7 @@ final class KeyboardSession {
     /// waits too, and is told as pressed and lifted at once (or typed here, if the PC is gone by then).
     private func sendKey(code: UInt16, mods: Int, own: Edit, literal: Edit, local: [LocalInput], rep: Bool = false) {
         guard afterPending.isEmpty else {
-            afterPending.append((own, { [weak self] in
+            afterPending.append(Waiting(own) { [weak self] in
                 guard let self else { return }
                 guard self.online else {
                     self.typeOffline(literal, local)
@@ -1213,7 +1385,7 @@ final class KeyboardSession {
                 }
                 self.sendKey(code: code, mods: mods, own: own, literal: literal, local: local, rep: rep)
                 if !rep { self.keyUp(code) }
-            }))
+            })
             return
         }
         nextID += 1
@@ -1240,8 +1412,8 @@ final class KeyboardSession {
     /// Characters of the field before the run that the decoder reads as context (the proxy gives a few hundred).
     static let contextLimit = 128
 
-    /// One key for the iPhone's decoder, in order: behind a return still waiting, it waits too, and a delete takes back
-    /// the last one waiting (the return, in the end). Without `request`, the caller asks for the decode once its keys
+    /// One key for the iPhone's decoder, in order: behind a return or a suggestion still waiting, it waits too, and a
+    /// delete takes back the last one waiting (the return or the suggestion, in the end). Without `request`, the caller asks for the decode once its keys
     /// are all in.
     private func localInput(_ input: LocalInput, force: Bool = false, request: Bool = true) {
         if !localBacklog.isEmpty, !force {
@@ -1266,6 +1438,7 @@ final class KeyboardSession {
         } else if !localRun.keys.isEmpty, !verifyContext() {
             // the field moved and the host has not said so yet: the run so far stays as it is
             externalChange()
+            if case .suggestion = input { return }
             startLocalRun()
         }
         switch input {
@@ -1290,14 +1463,22 @@ final class KeyboardSession {
                 startLocalRun()
             } else {
                 // a chat app may send the line at once: its last word is decoded first
-                localBacklog.append(.enter)
-                if request { requestDecode() }
-                localWait?.cancel()
-                localWait = scheduler.after(Self.answerWait) { [weak self] in
-                    self?.drainLocalBacklog(force: true)
-                    self?.publish()
-                }
+                waitLocally(.enter, request: request)
             }
+        case let .suggestion(word):
+            // the words before it are read first: nothing changes them once it is written
+            if force || localRun.settled { write(word) } else { waitLocally(input, request: request) }
+        }
+    }
+
+    /// `input` waits for the run to be decoded, at most `answerWait`.
+    private func waitLocally(_ input: LocalInput, request: Bool) {
+        localBacklog.append(input)
+        if request { requestDecode() }
+        localWait?.cancel()
+        localWait = scheduler.after(Self.answerWait) { [weak self] in
+            self?.drainLocalBacklog(force: true)
+            self?.publish()
         }
     }
 
@@ -1307,7 +1488,7 @@ final class KeyboardSession {
         localRun = LocalRun(epoch: epoch, serial: runSerial)
     }
 
-    /// Types the keys behind a waiting return once its run is decoded (or, forced, as it is now), then asks for one
+    /// Types a waiting return or suggestion and the keys behind it once its run is decoded (or, forced, as it is now), then asks for one
     /// decode of them (`request`: not when the run ends right after, as the PC or the normal keyboard takes over).
     private func drainLocalBacklog(force: Bool, request: Bool = true) {
         guard !localBacklog.isEmpty, force || localRun.epoch != epoch || localRun.settled else { return }
@@ -1368,7 +1549,7 @@ final class KeyboardSession {
             undo = nil
             // typed on the normal keyboard while this was read, behind the return too
             let since = localRun.keys.count - closer + max(localBacklog.count, ending ? 1 : 0)
-            guard corrector != nil, !Self.takesBack(since, exactBacklog) else { continue }
+            guard corrector != nil, !Self.takesBack(since, exactBacklog.map(\.length)) else { continue }
             let head = Array(host.before ?? "").dropLast(localRun.shown.count)
             let text = Array(head) + localRun.shown[..<closer]
             guard let word = ClosedWord(endOf: text, from: head.count) else { continue }

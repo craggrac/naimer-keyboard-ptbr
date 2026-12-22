@@ -7,6 +7,8 @@
 // and 123), the two panels of special characters (every key of both, over the columns and over ABC), layout at 428 points
 // and narrower and sideways, light and dark, no mark on any column, each column's letters one compact group in its
 // middle, drawn at the size they are meant to be.
+// What the word being typed may be, in the digits' place: three slots, the option touched written whatever is read or
+// typed before the finger lifts, the keyboard still.
 // A slip of the thumb corrected as the space is typed, taken back by the delete key, and offered on a selected word.
 // testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
 // The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
@@ -89,6 +91,18 @@ final class ControllerRig {
     var digitRow: DigitRowView {
         guard let row = root.digits else { fatalError("no digit row") }
         return row
+    }
+
+    /// The middle of option `index`, in the suggestions' coordinates.
+    func optionPoint(_ index: Int) -> CGPoint {
+        let grid = root.suggestions.layout.digitsGrid
+        return CGPoint(x: grid.slot(index, of: 3).midX, y: (grid.faceTop + grid.faceBottom) / 2)
+    }
+
+    /// The options as shown, empty when the digits are up.
+    var options: [String] {
+        layout()
+        return root.suggestions.isHidden ? [] : root.suggestions.labels.compactMap(\.text)
     }
 
     /// The digit row's key for `digit` ("1" … "9", "0").
@@ -794,6 +808,163 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(rig.host.text, "viação p", "unanswered: typed as touched")
         XCTAssertTrue(rig.session.typesLiterally, "the PC stalled: separate letters")
         XCTAssertEqual(rig.column(0).caps.count, 3, "QAZ split into three keys")
+    }
+
+    // ---- the options for the word being typed
+
+    /// The columns of `word` touched, the PC reading them as it.
+    private func type(_ word: String, on rig: ControllerRig) throws {
+        try touch(word, on: rig, online: true)
+        rig.layout()
+    }
+
+    func testTheOptionsTakeTheDigitsPlaceWhileAWordIsTyped() throws {
+        for width in [428, 375, 320, 667] as [CGFloat] {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let name = "\(Int(width))pt \(style == .dark ? "dark" : "light")"
+                let rig = ControllerRig(width: width, style: style)
+                let height = rig.view.bounds.height
+                let faces = rig.root.columns.keys.map { $0.convert($0.caps[0].frame, to: rig.view) }
+                XCTAssertEqual(rig.options, [], "\(name): no word: the digits")
+                XCTAssertFalse(rig.digitRow.isHidden, name)
+                try type("obrugado", on: rig)
+                XCTAssertEqual(Array(rig.options.prefix(2)), ["obrugado", "obrigado"], "\(name): the reading, then its slip")
+                XCTAssertTrue(rig.digitRow.isHidden, "\(name): in the digits' place")
+                XCTAssertEqual(rig.view.bounds.height, height, "\(name): the keyboard keeps its height")
+                XCTAssertEqual(rig.root.columns.keys.map { $0.convert($0.caps[0].frame, to: rig.view) }, faces,
+                               "\(name): the columns do not move")
+                let row = rig.root.suggestions
+                XCTAssertEqual(row.frame, rig.root.layout.bandArea, "\(name): the whole band")
+                for index in 0..<3 {
+                    let slot = row.layout.digitsGrid.slot(index, of: 3)
+                    for x in [slot.minX + 0.5, slot.midX, slot.maxX - 0.5] {
+                        for y in [0.5, row.bounds.midY, row.bounds.height - 0.5] {
+                            XCTAssertTrue(rig.hit(CGPoint(x: x, y: y), in: row) === row, "\(name): (\(x), \(y)) of option \(index)")
+                        }
+                    }
+                    let label = row.labels[index]
+                    XCTAssertTrue(slot.contains(label.frame), "\(name): option \(index) in its slot")
+                    XCTAssertEqual(label.frame.midX, slot.midX, accuracy: 0.51, "\(name): in the middle of it")
+                    XCTAssertEqual(label.isAccessibilityElement, label.text != nil, "\(name): VoiceOver finds the options")
+                }
+                // 123 has the digits, and its panel no option; back on the columns the word is still open
+                rig.tap(rig.bottomKey(.plane))
+                XCTAssertEqual(rig.options, [], "\(name): none over 123")
+                XCTAssertFalse(rig.symbolKey("1").isHidden, "\(name): the digits are there")
+                rig.tap(rig.bottomKey(.plane))
+                XCTAssertEqual(rig.options.first, "obrugado", "\(name): back")
+                rig.tap(rig.bottomKey(.space))
+                rig.pc.answer(try XCTUnwrap(rig.pc.keys.last), way: "pass")
+                XCTAssertEqual(rig.options, [], "\(name): the word closed: the digits")
+                XCTAssertFalse(rig.digitRow.isHidden, name)
+                rig.tap(rig.abcKey)
+                rig.typeExact("casa")
+                XCTAssertEqual(rig.options, [], "\(name): none on ABC")
+            }
+        }
+    }
+
+    func testATouchWritesTheOptionItBeganOn() throws {
+        let rig = ControllerRig(width: 375, text: "oi ")
+        try type("fe", on: rig)
+        let row = rig.root.suggestions
+        XCTAssertEqual(Array(rig.options.prefix(2)), ["fe", "vc"])
+        // lit while the finger is on it; the PC reads the word otherwise under the finger: nothing moves
+        row.begin("finger", at: rig.optionPoint(1))
+        XCTAssertFalse(row.light.isHidden, "lit")
+        XCTAssertTrue(row.light.frame.contains(rig.optionPoint(1)), "under the option touched")
+        let shown = rig.options
+        rig.pc.current?.receive(["post": [2, "vc"]])
+        XCTAssertEqual(rig.host.text, "oi vc")
+        XCTAssertEqual(rig.options, shown, "nothing moves under the finger")
+        rig.pc.current?.receive(["post": [2, "fé"]])
+        row.end("finger")
+        XCTAssertEqual(rig.host.text, "oi vc ", "what was touched, and a space")
+        XCTAssertTrue(row.light.isHidden)
+        XCTAssertEqual(rig.options, [], "the digits again")
+        // a second tap in the same place is not a digit; a moment later it is
+        rig.tap(rig.digitKey("5"))
+        XCTAssertEqual(rig.pc.keys.count, 2, "a double tap types no digit")
+        rig.scheduler.advance(KeyboardSession.secondTap + 0.01)
+        rig.tap(rig.digitKey("5"))
+        rig.pc.answer(try XCTUnwrap(rig.pc.keys.last), way: "pass")
+        XCTAssertEqual(rig.host.text, "oi vc 5")
+
+        // slid off: nothing; slid back: written
+        let slid = ControllerRig(width: 375)
+        try type("fe", on: slid)
+        let options = slid.root.suggestions
+        options.begin("finger", at: slid.optionPoint(1))
+        options.move("finger", to: slid.optionPoint(2))
+        XCTAssertTrue(options.light.isHidden, "off it")
+        options.end("finger")
+        XCTAssertEqual(slid.host.text, "fe", "slid off: nothing")
+        XCTAssertEqual(slid.options.first, "fe", "the options are still there")
+        options.begin("finger", at: slid.optionPoint(1))
+        options.move("finger", to: slid.optionPoint(2))
+        options.move("finger", to: slid.optionPoint(1))
+        options.end("finger")
+        XCTAssertEqual(slid.host.text, "vc ", "slid back")
+
+        // the next key down before the finger lifts: the option, then the key; the lift is nothing more
+        let fast = ControllerRig(width: 375)
+        try type("fe", on: fast)
+        fast.root.suggestions.begin("left", at: fast.optionPoint(1))
+        fast.tap(column: 1, row: 0)
+        fast.layout()
+        fast.root.suggestions.end("left")
+        fast.pc.answer(try XCTUnwrap(fast.pc.keys.last), way: "edit", text: "s")
+        XCTAssertEqual(fast.host.text, "vc s", "the option, then the letter")
+        // two fingers on two options: the first
+        fast.root.suggestions.begin("left", at: fast.optionPoint(0))
+        let first = try XCTUnwrap(fast.options.first)
+        fast.root.suggestions.begin("right", at: fast.optionPoint(1))
+        fast.root.suggestions.end("left")
+        fast.root.suggestions.end("right")
+        XCTAssertEqual(fast.host.text, "vc \(first) ")
+
+        // 123 down before the finger lifts: written; the system takes the touch, or the keyboard goes: nothing
+        let plane = ControllerRig(width: 375)
+        try type("fe", on: plane)
+        plane.root.suggestions.begin("finger", at: plane.optionPoint(1))
+        plane.tap(plane.bottomKey(.plane))
+        XCTAssertEqual(plane.host.text, "vc ", "before 123")
+        let gone = ControllerRig(width: 375)
+        try type("fe", on: gone)
+        gone.root.suggestions.begin("finger", at: gone.optionPoint(1))
+        gone.root.cancelPresses()
+        gone.root.suggestions.end("finger")
+        XCTAssertEqual(gone.host.text, "fe", "cancelled: nothing")
+
+        // a place with no option: nothing at all
+        let alone = ControllerRig(width: 375)
+        try type("wdfghwdfgh", on: alone)
+        XCTAssertEqual(alone.options.count, 1, "only the reading (\(alone.options))")
+        alone.root.suggestions.begin("finger", at: alone.optionPoint(2))
+        XCTAssertTrue(alone.root.suggestions.light.isHidden)
+        alone.root.suggestions.end("finger")
+        XCTAssertEqual(alone.host.text, "wdfghwdfgh")
+    }
+
+    func testAnOptionOnTheIPhoneIsNeverReadAgain() throws {
+        let worker = ManualWorker()
+        let decoder = FakeDecoder(words: ["fé", "sem"])
+        let rig = ControllerRig(width: 320, online: false, mode: .local, localEngine: LocalEngine(worker: worker) { decoder })
+        try touch("re", on: rig, online: false)
+        XCTAssertEqual(rig.options, [], "nothing before the keys are read")
+        worker.runAll()
+        XCTAssertEqual(Array(rig.options.prefix(2)), ["fé", "vc"])
+        try touch("w", on: rig, online: false)
+        XCTAssertEqual(Array(rig.options.prefix(2)), ["fé", "vc"], "a key being read: they stay")
+        rig.tap(rig.bottomKey(.delete))
+        rig.root.suggestions.begin("finger", at: rig.optionPoint(1))
+        worker.runAll()
+        rig.root.suggestions.end("finger")
+        try touch("wem", on: rig, online: false)
+        rig.tap(rig.bottomKey(.enter))
+        worker.runAll()
+        XCTAssertEqual(rig.host.text, "vc sem\n", "the option as touched, what is typed after it read")
+        XCTAssertTrue(rig.session.localSettled)
     }
 
     // ---- selection, alternatives, Redigitar
@@ -1567,6 +1738,22 @@ final class KeyboardControllerTests: XCTestCase {
             }
         }
         var cases: [(name: String, width: CGFloat, style: UIUserInterfaceStyle, setup: (ControllerRig) -> Void)] = []
+        let options: (String, Int?) -> (ControllerRig) -> Void = { word, pressed in
+            { rig in
+                try? self.type(word, on: rig)
+                if let pressed { rig.root.suggestions.begin("finger", at: rig.optionPoint(pressed)) }
+            }
+        }
+        for width in [428, 375, 320] as [CGFloat] {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let prefix = "\(Int(width))-\(style == .dark ? "dark" : "light")"
+                cases += [
+                    ("\(prefix)-options", width, style, options("obrugado", nil)),
+                    ("\(prefix)-options-pressed", width, style, options("fe", 1)),
+                    ("\(prefix)-options-long", width, style, options("extraordinariamente", nil)),
+                ]
+            }
+        }
         for width in [428, 320] as [CGFloat] {
             for style in [UIUserInterfaceStyle.light, .dark] {
                 let prefix = "\(Int(width))-\(style == .dark ? "dark" : "light")"
@@ -1758,6 +1945,30 @@ final class KeyboardControllerTests: XCTestCase {
                                     components(Palette.background, traits), tolerance: 0.05, "\(what): apart from the next")
                     }
                 }
+            }
+            if item.name.contains("-options") {
+                // the words drawn inside their slots on the keyboard's own color, a thin line between them, no key; the
+                // one pressed on a lit face
+                guard let bitmap = Bitmap(image) else { return XCTFail("\(item.name): no pixels") }
+                let row = rig.root.suggestions
+                let grid = row.layout.digitsGrid
+                let background = components(Palette.background, traits)
+                for (index, label) in row.labels.enumerated() {
+                    let slot = row.convert(grid.slot(index, of: 3), to: rig.view)
+                    let face = CGRect(x: slot.minX + 4, y: grid.faceTop, width: slot.width - 8, height: grid.faceHeight)
+                    let lit = row.pressedSlot == index
+                    assertColor(pixel(image, at: CGPoint(x: face.minX + 1, y: face.midY)),
+                                lit ? components(Palette.key, traits) : background, tolerance: 0.05,
+                                "\(item.name): option \(index)'s color")
+                    let ink = bitmap.ink(in: face.insetBy(dx: 1, dy: 1),
+                                         background: lit ? components(Palette.key, traits) : background, threshold: 0.25)
+                    XCTAssertEqual(ink != nil, label.text != nil, "\(item.name): option \(index) drawn (\(label.text ?? "none"))")
+                    if label.text != nil {
+                        XCTAssertLessThanOrEqual(label.intrinsicContentSize.width * label.minimumScaleFactor, label.bounds.width,
+                                                 "\(item.name): \(label.text ?? "") not cut")
+                    }
+                }
+                XCTAssertGreaterThanOrEqual(rig.options.count, item.name.contains("long") ? 1 : 2, item.name)
             }
             if item.name.hasSuffix("-abc") {
                 XCTAssertFalse(rig.exact.isHidden, item.name)

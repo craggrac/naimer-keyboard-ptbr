@@ -25,7 +25,7 @@ struct TypoCorrector {
         case swapped
 
         /// How often a key of a word is typed with this slip (log).
-        fileprivate var log: Double {
+        var log: Double {
             switch self {
             case .beside, .missed: return -6.2
             case .repeated, .swapped: return -6.9
@@ -106,7 +106,7 @@ struct TypoCorrector {
     func judge(_ typed: [UInt8], after line: String, context: WordContext?) -> Judgement? {
         guard Self.lengths.contains(typed.count) else { return nil }
         let asTyped = index.entries(typed)
-        guard !asTyped.contains(where: { $0.count >= Self.commonEnough }), let drawn = drawnOut(typed) else { return nil }
+        guard !knows(typed), let drawn = drawnOut(typed) else { return nil }
         var found = neighbours(typed, atLeast: Self.commonEnough)
         guard !found.isEmpty else { return nil }
         if found.count > Self.weighed {

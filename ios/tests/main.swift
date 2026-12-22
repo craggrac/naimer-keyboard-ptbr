@@ -164,6 +164,22 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                        "\(name): one row gap between the band and the keys, as above the bottom row")
         }
 
+        // the options for the word being typed: three slots the whole width of the band, in the digits' place; a finger
+        // that went down on one is on it a little past its edges, not on the middle of the next
+        if layout.digitsShown {
+            checkClose(layout.digitsGrid.slot(2, of: 3).maxX, width, "\(name): the options reach the right edge")
+            for option in 0..<3 {
+                let slot = layout.digitsGrid.slot(option, of: 3)
+                check(slot.width >= 100, "\(name): an option as wide as a word")
+                checkEqual(layout.digitsGrid.index(atX: slot.midX, of: 3), option, "\(name): the middle of option \(option)")
+                let y = layout.bandFace.midY
+                check(layout.isOnSuggestion(option, CGPoint(x: slot.midX, y: y)), "\(name): on option \(option)")
+                check(layout.isOnSuggestion(option, CGPoint(x: slot.maxX + 8, y: y - 20)), "\(name): a little past its edge")
+                check(!layout.isOnSuggestion(option, CGPoint(x: slot.maxX + slot.width / 2, y: y)), "\(name): off it")
+                check(!layout.isOnSuggestion(option, CGPoint(x: slot.midX, y: layout.keysArea.midY)), "\(name): down on the keys")
+            }
+        }
+
         // ten equal slots edge to edge; faces one gap apart, half a gap from the screen edges
         var x: CGFloat = 0
         for column in 0..<10 {
@@ -1848,6 +1864,10 @@ do {
 
 if let sharedCorrector { testTypos(corrector: sharedCorrector) }
 
+// ---- the options while a word is typed (ios/tests/SuggestionTests.swift)
+
+if let sharedCorrector { testSuggestions(corrector: sharedCorrector) }
+
 /// A person's thumb, the same every run: splitmix64 from a seed.
 struct Hand {
     var seed: UInt64
@@ -2169,6 +2189,7 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     }
 
     testTyposWithTheModel(engine: realEngine)
+    testSuggestionsWithTheModel(engine: realEngine)
     testReportedSlips(engine: realEngine)
 
     // the PC reading the columns: the trigram alone weighs a correction, the weights stay on disk
@@ -2438,5 +2459,5 @@ if failures > 0 {
     print("\(failures) test(s) failed")
     exit(1)
 }
-print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, typos, "
+print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, typos, suggestions, "
       + "protocol with naimer_linux.py")

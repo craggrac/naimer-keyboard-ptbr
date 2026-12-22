@@ -537,6 +537,117 @@ final class DigitRowView: UIView {
     func cancelPresses() { keys.forEach { $0.cancelPress() } }
 }
 
+/// What the word being typed may be, in the digits' place: three slots the whole width of the band, side by side with a
+/// thin line between them, as over the iPhone's own keys. The first is the word as it reads now. An option keeps its slot
+/// whatever its length, and a touch is for the option under it when it went down: a finger that slides off it takes
+/// nothing.
+final class SuggestionsView: PressableView {
+    /// The finger went down on an option (its place), lifted on it, or slid off.
+    var onHold: (Int) -> Void = { _ in }
+    var onTake: () -> Void = {}
+    var onDrop: () -> Void = {}
+
+    let labels: [UILabel]
+    private let lines: [UIView]
+    /// Lit under the option pressed.
+    let light = UIView()
+    /// The option pressed, nil once the finger is off it.
+    private(set) var pressedSlot: Int?
+    private var slot: Int?
+    var layout = KeyboardLayout(width: 0, height: 0, stripShown: false) {
+        didSet { setNeedsLayout() }
+    }
+
+    override init(frame: CGRect) {
+        labels = (0..<TypoCorrector.suggested).map { index in
+            let label = UILabel()
+            label.font = .systemFont(ofSize: KeyboardLayout.suggestionFontSize)
+            label.textAlignment = .center
+            label.textColor = .label
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.5
+            label.accessibilityTraits = .button
+            label.accessibilityIdentifier = "suggestion-\(index)"
+            return label
+        }
+        lines = labels.dropFirst().map { _ in UIView() }
+        super.init(frame: frame)
+        light.backgroundColor = Palette.key
+        light.layer.cornerRadius = 6.5
+        light.layer.cornerCurve = .continuous
+        light.isHidden = true
+        light.isUserInteractionEnabled = false
+        addSubview(light)
+        lines.forEach {
+            $0.backgroundColor = .separator
+            $0.isUserInteractionEnabled = false
+            addSubview($0)
+        }
+        labels.forEach { addSubview($0) }
+        show([])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ words: [String]) {
+        for (index, label) in labels.enumerated() {
+            label.text = index < words.count ? words[index] : nil
+            label.isAccessibilityElement = index < words.count
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let grid = layout.digitsGrid
+        for (index, label) in labels.enumerated() {
+            let slot = grid.slot(index, of: labels.count)
+            label.frame = CGRect(x: slot.minX + 6, y: grid.faceTop, width: max(0, slot.width - 12), height: grid.faceHeight)
+            guard index > 0 else { continue }
+            let width = 1 / max(1, traitCollection.displayScale)
+            lines[index - 1].frame = CGRect(x: slot.minX - width / 2, y: grid.faceTop + 5, width: width,
+                                            height: max(0, grid.faceHeight - 10))
+        }
+        placeLight()
+    }
+
+    private func placeLight() {
+        light.isHidden = pressedSlot == nil
+        guard let pressedSlot else { return }
+        let grid = layout.digitsGrid
+        let slot = grid.slot(pressedSlot, of: labels.count)
+        light.frame = CGRect(x: slot.minX + layout.columnGap / 2, y: grid.faceTop,
+                             width: max(0, slot.width - layout.columnGap), height: grid.faceHeight)
+    }
+
+    override func pressed(at point: CGPoint) {
+        let index = layout.digitsGrid.index(atX: point.x, of: labels.count)
+        guard labels[index].text != nil else { return }
+        slot = index
+        pressedSlot = index
+        placeLight()
+        onHold(index)
+    }
+
+    override func moved(to point: CGPoint) {
+        guard let slot else { return }
+        pressedSlot = layout.isOnSuggestion(slot, point) ? slot : nil
+        placeLight()
+    }
+
+    override func released() { finish(taking: true) }
+
+    override func cancelled() { finish(taking: false) }
+
+    private func finish(taking: Bool) {
+        guard slot != nil else { return }
+        let on = pressedSlot != nil
+        slot = nil
+        pressedSlot = nil
+        placeLight()
+        if taking, on { onTake() } else { onDrop() }
+    }
+}
+
 /// The accents a held letter of the normal keyboard offers, side by side over the keys: the one under the finger is
 /// marked and is typed when it lifts.
 final class AccentPopup: UIView {
@@ -978,7 +1089,8 @@ final class ToastView: UIView {
     }
 }
 
-/// The whole keyboard: the band (the digits over the whole columns, or the strip while a word is selected), the ten
+/// The whole keyboard: the band (the digits over the whole columns, what the word may be while one is typed, or the strip
+/// while a word is selected), the ten
 /// columns and the ABC key, the normal keyboard or the special characters, the bottom row, a toast.
 final class KeyboardRootView: UIView {
     let strip = StripView()
@@ -991,6 +1103,11 @@ final class KeyboardRootView: UIView {
             if let digits { insertSubview(digits, aboveSubview: strip) }
             setNeedsLayout()
         }
+    }
+    /// In the digits' place while a word is typed.
+    let suggestions = SuggestionsView()
+    var suggesting = false {
+        didSet { if suggesting != oldValue { setNeedsLayout() } }
     }
     /// The columns are whole (the PC or the iPhone reads them): the digits are wanted over them.
     var columnsWhole = false {
@@ -1037,9 +1154,11 @@ final class KeyboardRootView: UIView {
         isMultipleTouchEnabled = true
         backgroundColor = Palette.background
         addSubview(strip)
+        addSubview(suggestions)
         addSubview(columns)
         addSubview(toast)
         strip.isHidden = true
+        suggestions.isHidden = true
         syncPlane()
     }
 
@@ -1064,12 +1183,19 @@ final class KeyboardRootView: UIView {
         strip.frame = layout.bandArea
         strip.faceRect = layout.bandFace.offsetBy(dx: 0, dy: -layout.bandArea.minY)
         if let digits {
-            // the strip takes their place, or the room is short, or the columns are not up: a digit held lets go
-            if !layout.digitsShown, !digits.isHidden { digits.cancelPresses() }
-            digits.isHidden = !layout.digitsShown
+            // the strip or the suggestions take their place, or the room is short, or the columns are not up: a digit held
+            // lets go
+            let shown = layout.digitsShown && !suggesting
+            if !shown, !digits.isHidden { digits.cancelPresses() }
+            digits.isHidden = !shown
             digits.frame = layout.bandArea
             digits.grid = layout.digitsGrid
         }
+        let suggested = layout.digitsShown && suggesting
+        if !suggested, !suggestions.isHidden { suggestions.cancelPress() }
+        suggestions.isHidden = !suggested
+        suggestions.frame = layout.bandArea
+        suggestions.layout = layout
         columns.frame = layout.keysArea
         columns.grid = layout.keysGrid
         columns.keys.forEach { $0.fontSize = layout.letterFontSize }
@@ -1094,6 +1220,7 @@ final class KeyboardRootView: UIView {
 
     func cancelPresses() {
         digits?.cancelPresses()
+        suggestions.cancelPress()
         columns.cancelPresses()
         exactKeys?.cancelPresses()
         symbols?.cancelPresses()

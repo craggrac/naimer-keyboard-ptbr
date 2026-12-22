@@ -2,7 +2,7 @@
 // each with its letters in one compact group in its middle (I K, O L and P shorter, over the ABC key), the ABC key
 // under K, L and P, a bottom row with both Shift keys, 123, space, delete and return. Over the columns, a band: the digits 1 to
 // 0, one over each column, while the columns are whole (the PC or the iPhone reads them) and the phone has the room;
-// the strip of a selected word's alternatives in their place while a word is selected. The ABC key opens the normal
+// in their place, three slots with what the word being typed may be, or the strip of a selected word's alternatives. The ABC key opens the normal
 // keyboard (ExactRows): 26 letters of their own in staggered rows, Shift and delete, and a bottom row with 123, "10
 // colunas", space and return. 123 opens the panels of special characters (SymbolPlane.swift) in the three rows' places,
 // over a bottom row with ABC, space and return. The touch areas tile the whole keyboard with no dead gap: each key's
@@ -28,6 +28,7 @@ struct KeyboardLayout {
     static let homeFontSize: CGFloat = 24
     static let minorFontSize: CGFloat = 13
     static let digitFontSize: CGFloat = 17
+    static let suggestionFontSize: CGFloat = 17
 
     let width: CGFloat
     let height: CGFloat
@@ -84,6 +85,12 @@ struct KeyboardLayout {
     var digitsGrid: KeyGrid {
         KeyGrid(size: bandArea.size, faceTop: bandFace.minY, faceBottom: bandFace.maxY, columnGap: columnGap,
                 rowGap: rowGap)
+    }
+
+    /// The slot of `digitsGrid`, cut into as many as the suggestions shown at most, whose suggestion a finger that went
+    /// down on it is still on at `point`: a finger is not steady, and the keyboard's own top edge is near.
+    func isOnSuggestion(_ slot: Int, _ point: CGPoint) -> Bool {
+        digitsGrid.slot(slot, of: TypoCorrector.suggested).insetBy(dx: -12, dy: -24).contains(point)
     }
 
     var keysArea: CGRect {

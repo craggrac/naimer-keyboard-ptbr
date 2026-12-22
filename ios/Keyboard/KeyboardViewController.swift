@@ -32,7 +32,10 @@ final class KeyboardViewController: UIInputViewController {
 
     /// The decoder of this process, one whatever the number of keyboards iOS makes; nil without the weights. Making it
     /// only finds the file: the weights load with the first key it decodes.
-    static let bundledEngine = LocalEngine.bundled(in: Bundle(for: KeyboardViewController.self))
+    static let bundledEngine = LocalEngine.bundled(in: Bundle(for: KeyboardViewController.self), counts: bundledCounts)
+
+    /// How often the person uses their words, if this build was given their counts (ios/scripts/add_model.py --personal).
+    static let bundledCounts = PersonalWords.bundled(in: Bundle(for: KeyboardViewController.self))
 
     private let environment: Environment
     private(set) var session: KeyboardSession!
@@ -71,7 +74,7 @@ final class KeyboardViewController: UIInputViewController {
         view.addSubview(root)
 
         let corrector = (environment.wordIndex ?? WordIndex.bundled(in: Bundle(for: KeyboardViewController.self)))
-            .map(TypoCorrector.init(index:))
+            .map { TypoCorrector(index: $0, personal: Self.bundledCounts.map(PersonalWords.init)) }
         let session = KeyboardSession(host: environment.host ?? ProxyHost(controller: self),
                                       link: environment.link ?? Link(),
                                       scheduler: environment.scheduler,

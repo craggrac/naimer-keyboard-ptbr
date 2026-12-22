@@ -274,16 +274,18 @@ final class TinyPersonal {
         /// trigram counts by history (a << 32 | b)
         var c3: [UInt64: [Int32: Int]] = [:]
 
-        mutating func add<S: Sequence>(_ phrases: S, lm: TinyLM) where S.Element == String {
+        /// `style`: the person's counts the decoder has, whose words are numbered before the phrases' own
+        mutating func add<S: Sequence>(_ phrases: S, lm: TinyLM, style: TinyStyle? = nil) where S.Element == String {
+            let first = style?.V ?? lm.V
             for l in phrases {
                 lines += 1
                 var a = TinyLM.BOS, b = TinyLM.BOS
                 for t in TinyText.lmTokens(l) {
-                    var i = lm.id(t)
+                    var i = lm.id(t) ?? style?.id(t)
                     if i == nil {
                         i = newIds[t]
                         if i == nil {
-                            i = Int32(lm.V + newWords.count)
+                            i = Int32(first + newWords.count)
                             newIds[t] = i
                             newWords.append(t)
                         }
@@ -300,7 +302,7 @@ final class TinyPersonal {
         }
     }
 
-    init(counts: Counts, lm: TinyLM, code: (String) -> String?) {
+    init(counts: Counts, lm: TinyLM, style: TinyStyle? = nil, code: (String) -> String?) {
         self.lm = lm
         let newIds = counts.newIds, count = counts.count, order = counts.order
         self.newIds = newIds
@@ -311,7 +313,7 @@ final class TinyPersonal {
             guard let c = code(t) else { continue }
             var h = TinyText.fnvStart
             for b in c.utf8 { h = TinyText.fnv(h, b) }
-            lex[h, default: []].append(lm.id(t) ?? newIds[t]!)
+            lex[h, default: []].append(lm.id(t) ?? style?.id(t) ?? newIds[t]!)
         }
         lexicon = lex
         // continuation counts of the bigrams and unigrams from the trigrams (each line is BOS BOS w.. EOS)

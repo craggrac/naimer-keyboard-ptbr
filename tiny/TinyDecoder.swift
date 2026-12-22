@@ -9,6 +9,9 @@
 // Character of keys. context is the clear text right before the keys; personal is the phrases the user allows the
 // decoder to learn from (kept in memory, rebuilt only when the list changes).
 //
+// TinyDecoder(modelURL:counts:) starts from the person's own counts (TinyCounts.swift): their words read too, and theirs
+// likelier, the context still deciding. The phrases then count over that as they do over the public n-gram.
+//
 // Letters only (the keyboards' ten keys: the iPhone's TinyDecoder(modelURL:lettersOnly: true), the PC's naimer-tiny
 // with decode(..., letters: true)): every key reads only the letters of its column (capitals with Shift), never its
 // punctuation, in the lexicon's words, the encoder's spellings and the fallback alike; a character of a column given as
@@ -103,6 +106,8 @@ final class TinyDecoder {
     private var personalLines: [String] = []
     private var personalCounts = TinyPersonal.Counts()
     private(set) var personal: TinyPersonal?
+    /// the person's own counts of words and runs, weighed with the public trigram; nil: the public one alone
+    let style: TinyStyle?
     /// readings of the pieces seen, by their keys; at most lexCacheLimit readings in all (~150 bytes each)
     var lexCache: [String: [LexCand]?] = [:]
     var lexCacheCount = 0
@@ -133,7 +138,8 @@ final class TinyDecoder {
         set { net.threads = max(1, newValue) }
     }
 
-    init(modelURL: URL, lettersOnly: Bool = false) throws {
+    init(modelURL: URL, lettersOnly: Bool = false, counts: TinyCounts? = nil,
+         weights: TinyStyle.Weights = TinyStyle.Weights()) throws {
         self.lettersOnly = lettersOnly
         file = try TinyFile(url: modelURL)
         lm = try TinyLM(file: file)
@@ -172,6 +178,9 @@ final class TinyDecoder {
         net = try TinyNet(file: file, outChars: outChars, readsByInput: byInput, expand: TinyDecoder.expandWeights)
         net.threads = TinyMath.accelerate ? 1 : min(4, ProcessInfo.processInfo.activeProcessorCount)
         let lm = self.lm
+        style = counts.map { [keyOf, keyLetters] c in
+            TinyStyle(counts: c, lm: lm, weights: weights, code: { Self.code($0, keyOf, keyLetters) })
+        }
         punct = reads.map { r in
             r.enumerated().filter { !$0.element.isLetter }.map { (i, c) in
                 (UInt8(i), c, lm.id(String(c)) ?? TinyLM.UNK, lm.id("+" + String(c)) ?? TinyLM.UNK)
@@ -206,22 +215,27 @@ final class TinyDecoder {
         let n = personalLines.count
         if n == 0 || lines.count <= n || !lines[..<n].elementsEqual(personalLines) {
             personalCounts = TinyPersonal.Counts()
-            personalCounts.add(lines, lm: lm)
+            personalCounts.add(lines, lm: lm, style: style)
         } else {
-            personalCounts.add(lines[n...], lm: lm)
+            personalCounts.add(lines[n...], lm: lm, style: style)
         }
         personalLines = lines
-        personal = lines.isEmpty ? nil : TinyPersonal(counts: personalCounts, lm: lm, code: { [keyOf, keyLetters] w in
-            var s = ""
-            for c in w {
-                guard let k = keyOf[c] else { return nil }
-                s.append(keyLetters[k.0])
-            }
-            return s
+        personal = lines.isEmpty ? nil : TinyPersonal(counts: personalCounts, lm: lm, style: style, code: { [keyOf, keyLetters] in
+            Self.code($0, keyOf, keyLetters)
         })
         lexCache.removeAll()
         lexCacheCount = 0
         last = nil
+    }
+
+    /// the home-key letters of a word's columns, nil if a character is on none
+    private static func code(_ word: String, _ keyOf: [Character: (Int, Bool)], _ keyLetters: [Character]) -> String? {
+        var s = ""
+        for c in word {
+            guard let k = keyOf[c] else { return nil }
+            s.append(keyLetters[k.0])
+        }
+        return s
     }
 
     private func keyPositions(_ keys: [Character], letters: Bool = false) -> [Pos] {
@@ -327,10 +341,10 @@ final class TinyDecoder {
         let P = personal
         /// the log of P(w | a b), public and personal, given the history's contexts and b (w not UNK)
         @inline(__always)
-        func logp(_ ctx: Int, _ pc: TinyPersonal.Context?, _ b: Int32, _ w: Int32) -> Double {
-            var pr = lm.prob(ctx: ctx, b, w)
+        func logp(_ ctx: BaseContext, _ pc: TinyPersonal.Context?, _ b: Int32, _ w: Int32) -> Double {
+            var pr = baseProb(ctx, b, w)
             if let P = P {
-                pr = (1 - lam) * pr + lam * P.prob(pc!, w, p1: P.p1(w, pub: lm.p1(w)))
+                pr = (1 - lam) * pr + lam * P.prob(pc!, w, p1: P.p1(w, pub: baseP1(w)))
             }
             return log(max(pr, 1e-30))
         }
@@ -393,7 +407,7 @@ final class TinyDecoder {
                 if r.n >= 3 {
                     for t in 2..<r.n {
                         let a = toks[t - 2], b = toks[t - 1], w = toks[t]
-                        tail.append(w == TinyLM.UNK ? oov : logp(lm.triContext(a, b), P?.context(a, b), b, w))
+                        tail.append(w == TinyLM.UNK ? oov : logp(baseContext(a, b), P?.context(a, b), b, w))
                     }
                 }
                 r.tailEnd = tail.count
@@ -405,7 +419,7 @@ final class TinyDecoder {
             kept.removeAll(keepingCapacity: true)
             for h in 0..<H {
                 let a0 = A[h], b0 = B[h], s0 = S0[h]
-                let ctx0 = lm.triContext(a0, b0)
+                let ctx0 = baseContext(a0, b0)
                 let pc0 = P?.context(a0, b0)
                 t0.removeAll(keepingCapacity: true)
                 for w in firsts { t0.append(w == TinyLM.UNK ? oov : logp(ctx0, pc0, b0, w)) }
@@ -417,7 +431,7 @@ final class TinyDecoder {
                         o1 = t1.count
                         t1Of.append(b0)
                         for (w0, w1) in pairs {
-                            t1.append(w1 == TinyLM.UNK ? oov : logp(lm.triContext(b0, w0), P?.context(b0, w0), w0, w1))
+                            t1.append(w1 == TinyLM.UNK ? oov : logp(baseContext(b0, w0), P?.context(b0, w0), w0, w1))
                         }
                     }
                 }
@@ -458,9 +472,9 @@ final class TinyDecoder {
         var best = 0
         var bestS = -Double.infinity
         for h in 0..<A.count {
-            var pr = lm.prob(ctx: lm.triContext(A[h], B[h]), B[h], TinyLM.EOS)
+            var pr = baseProb(baseContext(A[h], B[h]), B[h], TinyLM.EOS)
             if let P = P {
-                pr = (1 - lam) * pr + lam * P.prob(P.context(A[h], B[h]), TinyLM.EOS, p1: P.p1(TinyLM.EOS, pub: lm.p1(TinyLM.EOS)))
+                pr = (1 - lam) * pr + lam * P.prob(P.context(A[h], B[h]), TinyLM.EOS, p1: P.p1(TinyLM.EOS, pub: baseP1(TinyLM.EOS)))
             }
             let s = S0[h] + log(max(pr, 1e-30))
             if s > bestS { bestS = s; best = h }
@@ -525,30 +539,63 @@ final class TinyDecoder {
 
     @inline(__always)
     func tokId(_ t: String) -> Int32 {
-        lm.id(t) ?? personal?.id(t) ?? TinyLM.UNK
+        lm.id(t) ?? style?.id(t) ?? personal?.id(t) ?? TinyLM.UNK
+    }
+
+    // the n-gram before the caller's phrases: the public one, weighed with the person's counts if there are any
+
+    struct BaseContext {
+        fileprivate let tri: Int
+        fileprivate let style: TinyStyle.Context?
+    }
+
+    @inline(__always)
+    func baseContext(_ a: Int32, _ b: Int32) -> BaseContext {
+        BaseContext(tri: lm.triContext(a, b), style: style?.context(a, b))
+    }
+
+    /// P(w | a b) given baseContext(a, b)
+    @inline(__always)
+    func baseProb(_ c: BaseContext, _ b: Int32, _ w: Int32) -> Double {
+        let pub = lm.prob(ctx: c.tri, b, w)
+        guard let style, let mine = c.style else { return pub }
+        return style.prob(mine, w, pub: pub)
+    }
+
+    @inline(__always)
+    func baseP1(_ w: Int32) -> Double {
+        let pub = lm.p1(w)
+        return style?.p1(w, pub: pub) ?? pub
     }
 
     func isWord(_ w: String) -> Bool {
-        if let i = lm.id(w), lm.isLex(i) { return true }
+        if let i = lm.id(w) ?? style?.id(w), lm.isLex(i) || style?.has(i) ?? false { return true }
         return personal?.words.contains(w) ?? false
     }
 
     @inline(__always)
     func logp1(_ i: Int32) -> Double {
-        let pu = lm.p1(i)
+        let pu = baseP1(i)
         if let P = personal { return log((1 - params.lam) * pu + params.lam * P.p1(i, pub: pu)) }
         return log(pu)
     }
 
     func wordText(_ i: Int32) -> String {
-        Int(i) < lm.V ? lm.word(i) : personal!.newWords[Int(i) - lm.V]
+        if Int(i) < lm.V { return lm.word(i) }
+        if let style {
+            return Int(i) < style.V ? style.newWords[Int(i) - lm.V] : personal!.newWords[Int(i) - style.V]
+        }
+        return personal!.newWords[Int(i) - lm.V]
     }
 
-    /// lexicon words of a code: the personal ones first, then the public ones, per_word at most
+    /// lexicon words of a code: the personal ones first, then those only the person's counts have, then the public ones,
+    /// per_word at most
     func lookup(_ h: UInt64) -> [Int32] {
         let pub = lm.lexicon(hash: h)
         let n = params.perWord
-        guard let mine = personal?.lexicon[h], !mine.isEmpty else { return pub.prefix(n).map { Int32($0) } }
+        var mine = personal?.lexicon[h] ?? []
+        if let own = style?.lexicon[h] { mine += own.filter { !mine.contains($0) } }
+        guard !mine.isEmpty else { return pub.prefix(n).map { Int32($0) } }
         var out = Array(mine.prefix(n))
         let s = Set(mine)
         for i in pub where out.count < n && !s.contains(Int32(i)) { out.append(Int32(i)) }

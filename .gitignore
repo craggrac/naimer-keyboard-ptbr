@@ -14,3 +14,6 @@ ios/build/
 ios/*.xcodeproj/
 ios/Payload/
 ios/*.ipa
+# the counts of your own words and the IPA that carries them (ios/scripts/build_personal.py): never in git
+*personal.bin
+*-local.ipa

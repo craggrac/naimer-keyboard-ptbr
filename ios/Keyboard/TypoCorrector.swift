@@ -122,7 +122,13 @@ struct TypoCorrector {
     /// are changed.
     private static func unlisted(keys: Int) -> Double { -9 - 1.3 * Double(keys) }
 
+    /// How much the person's own use of a word counts next to the public's: enough that a word in their counts is one
+    /// people write. Public lines with slips are corrected as they were (ios/tests/personal_eval.py).
+    private static let ownShare = 0.1
+
     let index: WordIndex
+    /// The words the person uses and how often, over the index's counts; nil when the build has none.
+    var personal: PersonalWords?
 
     // ---- correcting
 
@@ -147,7 +153,7 @@ struct TypoCorrector {
 
     func judge(_ typed: [UInt8], touches: [Double?] = [], after line: String, context: WordContext?) -> Judgement? {
         guard typed.count <= Self.lengths.upperBound else { return nil }
-        let asTyped = index.entries(typed)
+        let asTyped = entries(typed)
         let atTheEdge = typed.count < Self.lengths.lowerBound || asTyped.contains { $0.count >= Self.commonEnough }
         if atTheEdge, touches.isEmpty { return nil }
         // a laugh (kkkk, hahaha, rsrs)
@@ -195,7 +201,7 @@ struct TypoCorrector {
             for extra in 1..<max(1, to - from) {
                 var word = typed
                 word.removeSubrange((to - extra)..<to)
-                let common = index.entries(word).filter { $0.count >= Self.commonEnough }
+                let common = entries(word).filter { $0.count >= Self.commonEnough }
                 if extra > 1, !common.isEmpty { return nil }
                 words += common.filter { Self.ends($0.word, at: to - extra - 1) }
             }
@@ -217,8 +223,8 @@ struct TypoCorrector {
     /// when they are likelier than the word itself. A word that keeps every key typed goes before one that changes a key
     /// and is not far likelier.
     func alternatives(for selected: String, limit: Int = 8) -> [String] {
-        let same = index.alternatives(for: selected, limit: limit)
         let word = selected.precomposedStringWithCanonicalMapping.lowercased()
+        let same = own(word, limit) ?? index.alternatives(for: selected, limit: limit)
         guard let typed = NaimerColumns.signature(for: word).map({ Array($0.utf8) }),
               (3...Self.lengths.upperBound).contains(typed.count), !typed.contains(UInt8(ascii: "-")) else { return same }
         var near = neighbours(typed, atLeast: Self.commonEnough).sorted { $0.score > $1.score }
@@ -227,7 +233,7 @@ struct TypoCorrector {
             near.insert(near.remove(at: kept), at: 0)
         }
         near = Array(near.prefix(Self.offered))
-        let count = index.entries(typed).first { $0.word == word }?.count ?? 0
+        let count = entries(typed).first { $0.word == word }?.count ?? 0
         let itself = log((count + 0.1) / index.total)
         let likelier = near.filter { $0.score > itself }.map(\.word)
         let others = near.filter { $0.score <= itself }.map(\.word)
@@ -237,13 +243,34 @@ struct TypoCorrector {
     /// Words one slip away offered at most.
     private static let offered = 3
 
+    /// The words with the keys of `word`, the person's own first; nil when they use none.
+    private func own(_ word: String, _ limit: Int) -> [String]? {
+        guard let personal, let signature = NaimerColumns.signature(for: word).map({ Array($0.utf8) }) else { return nil }
+        let mine = personal.words(signature).map(\.word)
+        guard !mine.isEmpty else { return nil }
+        let others = index.entries(signature).map(\.word).filter { !mine.contains($0) }
+        return Array((mine + others).filter { $0 != word }.prefix(limit))
+    }
+
     // ---- the words one slip away
 
     private static let first = UInt8(ascii: "0"), last = UInt8(ascii: "9")
 
+    /// The index's words of a signature, each counted as often as the person and the public use it, and the person's.
+    func entries(_ signature: [UInt8]) -> [WordIndex.Entry] {
+        let listed = index.entries(signature)
+        guard let mine = personal?.words(signature), !mine.isEmpty else { return listed }
+        var out = listed.filter { entry in !mine.contains { $0.word == entry.word } }
+        for own in mine {
+            let count = listed.first { $0.word == own.word }?.count ?? 0
+            out.append(WordIndex.Entry(word: own.word, count: count + Self.ownShare * own.share * index.total))
+        }
+        return out
+    }
+
     /// Adds the words of `signature` seen at least `atLeast` times.
     private func look(_ signature: [UInt8], _ slip: Slip, typing: Double, atLeast: Double, into out: inout [Reading]) {
-        for entry in index.entries(signature) where entry.count >= atLeast {
+        for entry in entries(signature) where entry.count >= atLeast {
             out.append(Reading(word: entry.word, count: entry.count, signature: signature, slip: slip, typing: typing,
                                score: log(entry.count / index.total) + typing))
         }

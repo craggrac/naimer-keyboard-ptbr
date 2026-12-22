@@ -23,9 +23,13 @@ shopt -u nullglob
   "$IOS"/Shared/Columns.swift "$IOS"/Shared/SelectionWord.swift "$IOS"/Shared/WordIndex.swift \
   "$IOS"/Shared/Scheduler.swift "$IOS"/Shared/Link.swift "$IOS"/Shared/KeyboardMode.swift \
   "$IOS"/Keyboard/KeyboardSession.swift "$IOS"/Keyboard/KeyboardLayout.swift "$IOS"/Keyboard/SymbolPlane.swift \
-  "$IOS"/Keyboard/LocalDecoding.swift "$IOS"/Keyboard/TypoCorrector.swift "$IOS"/Keyboard/TypedText.swift \
-  "$IOS"/Keyboard/Suggestions.swift \
+  "$IOS"/Keyboard/LocalDecoding.swift "$IOS"/Keyboard/TypoCorrector.swift "$IOS"/Keyboard/PersonalWords.swift \
+  "$IOS"/Keyboard/TypedText.swift "$IOS"/Keyboard/Suggestions.swift \
   "${TINY[@]}" "$HERE"/TestSupport.swift "$HERE"/TypoTests.swift "$HERE"/SuggestionTests.swift \
-  "$HERE"/TouchTests.swift "$HERE"/main.swift -o "$OUT"
+  "$HERE"/TouchTests.swift "$HERE"/PersonalTests.swift "$HERE"/PersonalEval.swift "$HERE"/main.swift -o "$OUT"
+# the counts of made-up prompts, made and checked by the script that makes the person's
+python3 "$HERE"/personal_test.py "$OUT_DIR/personal.bin"
+# only built, to that path (ios/tests/personal_eval.py runs it)
+[ -z "${NAIMER_TESTS_BUILD:-}" ] || { cp "$OUT" "$NAIMER_TESTS_BUILD"; exit 0; }
 # the weights are optional (never in git): with them, main.swift also types through the real decoder and measures it
-NAIMER_TINY_MODEL=${NAIMER_TINY_MODEL:-$TINY_DIR/naimer.bin} "$OUT"
+NAIMER_TINY_MODEL=${NAIMER_TINY_MODEL:-$TINY_DIR/naimer.bin} NAIMER_TEST_COUNTS=$OUT_DIR/personal.bin "$OUT"

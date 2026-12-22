@@ -2,7 +2,8 @@
 // likeliest other words the keys may be, with the same columns (vê and vc, nos and nós) or one slip of the thumb away.
 // Where each key was touched, when it is known, says how likely the column beside is (TouchModel), as for the corrector.
 // They come from the word index and, when the build carries it, the model's word trigram, after the text before the
-// word; nothing is asked of the decoder or the PC, so a key costs a few lookups more. What a touch on one does is the
+// word; nothing is asked of the decoder or the PC, so a key costs a few lookups more. A build with the person's own counts
+// (PersonalWords) weighs them too, and of the words with the same keys theirs go first. What a touch on one does is the
 // session's (KeyboardSession.swift).
 import Foundation
 
@@ -22,20 +23,22 @@ extension TypoCorrector {
     private static let slipKeys = 3
 
     /// What to show for the word typed with the columns `typed` after `line`, now read as `reading`: that first, then the
-    /// others, likeliest first, in its case. `touches`: where each key was touched (TouchModel's offset, nil for one not
-    /// known), or empty when none is. `chosen`: the word last chosen by hand for these keys, before the others.
+    /// others, likeliest first (of those with the same keys, the person's before any other), in its case. `touches`: where
+    /// each key was touched (TouchModel's offset, nil for one not known), or empty when none is. `chosen`: the word last
+    /// chosen by hand for these keys, before the others.
     func suggestions(for reading: String, typed: [UInt8], touches: [Double?] = [], after line: String,
                      context: WordContext?, chosen: String? = nil) -> [String] {
         let read = reading.lowercased()
         let probability = context?.following(line) ?? { _ in nil }
-        var others: [(word: String, score: Double)] = []
-        func add(_ word: String, _ count: Double, slip: Double = 0) {
+        // `slip`: nil for a word with these very keys
+        var others: [(word: String, score: Double, slip: Double?)] = []
+        func add(_ word: String, _ count: Double, slip: Double? = nil) {
             guard word != read else { return }
             let seen = (1 - Self.contextShare) * (count + 0.1) / index.total
-            let score = log(Self.contextShare * (probability(word) ?? 0) + seen) + slip
-            if score > Self.plausible { others.append((word, score)) }
+            let score = log(Self.contextShare * (probability(word) ?? 0) + seen) + (slip ?? 0)
+            if score > Self.plausible { others.append((word, score, slip)) }
         }
-        for entry in index.entries(typed) { add(entry.word, entry.count) }
+        for entry in entries(typed) { add(entry.word, entry.count) }
         if (Self.slipKeys...Self.lengths.upperBound).contains(typed.count) {
             for near in neighbours(typed, touches: touches, atLeast: Self.commonEnough) {
                 add(near.word, near.count, slip: near.typing)
@@ -46,6 +49,15 @@ extension TypoCorrector {
             }
         }
         others.sort { $0.score > $1.score }
+        if let mine = personal?.words(typed), !mine.isEmpty {
+            // the places of the words with these keys go to the person's first; those a slip away keep theirs
+            let places = others.indices.filter { others[$0].slip == nil }
+            let same = places.map { others[$0] }
+            func own(_ word: String) -> Bool { mine.contains { $0.word == word } }
+            for (place, other) in zip(places, same.filter { own($0.word) } + same.filter { !own($0.word) }) {
+                others[place] = other
+            }
+        }
         var words = [reading]
         // the same word may be there twice, two keys beside also being two swapped
         func offer(_ word: String) {
@@ -66,5 +78,5 @@ extension TypoCorrector {
     }
 
     /// People write a word with these keys: the corrector never changes it.
-    func knows(_ typed: [UInt8]) -> Bool { index.entries(typed).contains { $0.count >= Self.commonEnough } }
+    func knows(_ typed: [UInt8]) -> Bool { entries(typed).contains { $0.count >= Self.commonEnough } }
 }

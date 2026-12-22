@@ -131,7 +131,7 @@ if let index = realIndex {
 } else {
     check(false, "WordIndex opens the real index built from decoder/lang/pt")
 }
-let sharedCorrector = realIndex.map(TypoCorrector.init(index:))
+let sharedCorrector = realIndex.map { TypoCorrector(index: $0) }
 let alternatives: (String) -> [String] = { sharedCorrector?.alternatives(for: $0, limit: KeyboardSession.offered) ?? [] }
 
 // ---- the ten columns as ten keys
@@ -622,12 +622,14 @@ final class Rig {
     var toasts: [String] = []
 
     init(text: String = "", online: Bool = true, fullAccess: Bool = true, local: LocalEngine? = nil,
-         mode: KeyboardMode = .auto, profile: LocalProfile = LocalProfile(), corrects: Bool = true) {
+         mode: KeyboardMode = .auto, profile: LocalProfile = LocalProfile(), corrects: Bool = true,
+         corrector: TypoCorrector? = sharedCorrector) {
         link = Link(scheduler: scheduler, makeTransport: pc.makeTransport)
         link.host = "pc"
-        self.corrector = corrects ? sharedCorrector : nil
+        self.corrector = corrects ? corrector : nil
         session = KeyboardSession(host: host, link: link, scheduler: scheduler, local: local, profile: profile,
-                                  corrector: self.corrector, alternatives: alternatives)
+                                  corrector: self.corrector,
+                                  alternatives: { corrector?.alternatives(for: $0, limit: KeyboardSession.offered) ?? [] })
         host.set(text)
         session.fullAccess = fullAccess
         session.mode = mode
@@ -1862,7 +1864,21 @@ do {
 
 // ---- slips of the thumb (ios/tests/TypoTests.swift)
 
+// only measuring the person's own counts (ios/tests/personal_eval.py)
+if let job = ProcessInfo.processInfo.environment["NAIMER_PERSONAL_JOB"] {
+    if job.isEmpty {
+        let environment = ProcessInfo.processInfo.environment
+        try measurePersonal(model: environment["NAIMER_TINY_MODEL"] ?? "", counts: environment["NAIMER_PERSONAL_COUNTS"])
+    } else {
+        try evaluatePersonal(job: job, out: job + ".out")
+    }
+    try? FileManager.default.removeItem(at: tempDir)
+    exit(failures > 0 ? 1 : 0)
+}
+
 if let sharedCorrector { testTypos(corrector: sharedCorrector) }
+let testCounts = ProcessInfo.processInfo.environment["NAIMER_TEST_COUNTS"].map(URL.init(fileURLWithPath:))
+if let testCounts, let realIndex { testPersonalWords(counts: testCounts, index: realIndex) }
 
 // ---- the options while a word is typed (ios/tests/SuggestionTests.swift)
 
@@ -2196,6 +2212,7 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     testSuggestionsWithTheModel(engine: realEngine)
     testReportedSlips(engine: realEngine)
     testTouchesWithTheModel(engine: realEngine)
+    if let testCounts { testPersonalWordsWithTheModel(counts: testCounts, model: modelURL) }
 
     // the PC reading the columns: the trigram alone weighs a correction, the weights stay on disk
     do {

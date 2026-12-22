@@ -4,6 +4,12 @@ but Python: the weights never leave this PC for GitHub.
 
     python3 ios/scripts/add_model.py Naimer.ipa tiny/naimer.bin            # writes Naimer-local.ipa
     python3 ios/scripts/add_model.py --check Naimer-local.ipa              # checks an IPA's seals and weights
+    python3 ios/scripts/add_model.py Naimer.ipa tiny/naimer.bin --personal COUNTS
+
+--personal also puts in how often you use each word and short run, counted on this PC from your own prompts
+(ios/scripts/build_personal.py), as personal.bin beside the weights. Only when asked: without it the IPA has none and
+the keyboard works the same without your vocabulary. The IPA with it is yours alone (written with mode 600): do not
+publish it or give it to anyone.
 
 The file goes into Payload/Naimer.app/PlugIns/NaimerKeys.appex/naimer.bin, where the keyboard looks for it. The IPA's
 ad-hoc signatures (the workflow's `codesign -s -` with the entitlements) are sealed again for the new file: the
@@ -16,6 +22,7 @@ stops it instead of producing a broken IPA.
 """
 import argparse
 import hashlib
+import os
 import plistlib
 import posixpath
 import struct
@@ -24,6 +31,7 @@ import zipfile
 
 APPEX = 'PlugIns/NaimerKeys.appex'
 MODEL = 'naimer.bin'
+PERSONAL = 'personal.bin'
 
 CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
 CSMAGIC_CODEDIRECTORY = 0xFADE0C02
@@ -55,7 +63,11 @@ class Ipa:
             raise Bad(f'no {APPEX} in {self.app}')
 
     def write(self, path, added):
-        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        private = self.appex + PERSONAL in self.data
+        if private and os.path.exists(path):
+            os.unlink(path)     # its mode would stay
+        with open(path, 'wb', opener=lambda p, flags: os.open(p, flags, 0o600 if private else 0o666)) as f, \
+                zipfile.ZipFile(f, 'w', zipfile.ZIP_DEFLATED) as z:
             for info in self.infos:
                 if info.is_dir():
                     z.writestr(info, b'')
@@ -170,22 +182,23 @@ def check_bundle(ipa, bundle, problems):
             problems.append(f'{bundle}: the executable does not seal this CodeResources')
 
 
-def check(ipa, model=None):
+def check(ipa, files=None):
+    """What is wrong with the IPA; `files`: what the extension must hold, by name."""
     problems = []
     for bundle in (ipa.appex, ipa.app):
         check_bundle(ipa, bundle, problems)
     groups = entitlements(ipa.data[executable(ipa, ipa.appex)]).get('com.apple.security.application-groups')
     if not groups:
         problems.append('the extension lost its app group entitlement')
-    if model is not None:
-        got = ipa.data.get(ipa.appex + MODEL)
+    for name, content in (files or {}).items():
+        got = ipa.data.get(ipa.appex + name)
         if got is None:
-            problems.append(f'no {MODEL} in the extension')
-        elif hashlib.sha256(got).digest() != hashlib.sha256(model).digest():
-            problems.append(f'{MODEL} differs from the weights given')
+            problems.append(f'no {name} in the extension')
+        elif got != content:
+            problems.append(f'{name} differs from the one given')
         appex_seal = plistlib.loads(ipa.data[ipa.appex + '_CodeSignature/CodeResources'])
-        if MODEL not in appex_seal.get('files2', {}):
-            problems.append(f'{MODEL} is not sealed in the extension')
+        if name not in appex_seal.get('files2', {}):
+            problems.append(f'{name} is not sealed in the extension')
     return problems
 
 
@@ -200,19 +213,20 @@ def reseal(ipa, bundle):
     ipa.data[name] = bytes(binary)
 
 
-def add_model(ipa, model):
-    added = []
-    if ipa.appex + MODEL not in ipa.data:
-        added.append(ipa.appex + MODEL)
-    ipa.data[ipa.appex + MODEL] = model
+def add_files(ipa, files):
+    """Puts `files` (name -> bytes) into the extension and seals it and the app again; the entries that are new."""
+    added = [ipa.appex + name for name in files if ipa.appex + name not in ipa.data]
+    for name, content in files.items():
+        ipa.data[ipa.appex + name] = content
 
-    # the extension's seal: the weights as one more resource
+    # the extension's seal: each file as one more resource
     seal_name = ipa.appex + '_CodeSignature/CodeResources'
     seal = plistlib.loads(ipa.data[seal_name])
     files2 = seal.setdefault('files2', {})
     shape = next((e for e in files2.values() if isinstance(e, dict) and 'cdhash' not in e), {'hash2': b''})
-    seal.setdefault('files', {})[MODEL] = hashlib.sha1(model).digest()
-    files2[MODEL] = file_hash(shape, model)
+    for name, content in files.items():
+        seal.setdefault('files', {})[name] = hashlib.sha1(content).digest()
+        files2[name] = file_hash(shape, content)
     ipa.data[seal_name] = plistlib.dumps(seal, fmt=plistlib.FMT_XML)
     reseal(ipa, ipa.appex)
 
@@ -230,7 +244,8 @@ def add_model(ipa, model):
                 entries[name] = file_hash(entry, ipa.data[ipa.app + name])
         listed = [entry for name, entry in entries.items() if name.startswith(APPEX + '/')]
         if listed:
-            entries[APPEX + '/' + MODEL] = file_hash(listed[0], model)
+            for name, content in files.items():
+                entries[APPEX + '/' + name] = file_hash(listed[0], content)
     ipa.data[outer_name] = plistlib.dumps(outer, fmt=plistlib.FMT_XML)
     reseal(ipa, ipa.app)
     return added
@@ -240,35 +255,47 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('ipa')
     parser.add_argument('model', nargs='?', help='the weights (tiny/naimer.bin)')
+    parser.add_argument('--personal', metavar='COUNTS',
+                        help='also put in the counts of your own words (ios/scripts/build_personal.py)')
     parser.add_argument('-o', '--out', help='the IPA to write (default: <ipa>-local.ipa)')
     parser.add_argument('--check', action='store_true', help='only check the IPA (and the weights, if given)')
     args = parser.parse_args()
     try:
         ipa = Ipa(args.ipa)
-        model = open(args.model, 'rb').read() if args.model else None
+        files = {}
+        if args.model:
+            files[MODEL] = open(args.model, 'rb').read()
+        if args.personal:
+            files[PERSONAL] = open(args.personal, 'rb').read()
+            if files[PERSONAL][:5] != b'NMPV\x01':
+                raise Bad(f'{args.personal} is not a file of ios/scripts/build_personal.py')
         if args.check:
-            problems = check(ipa, model)
+            problems = check(ipa, files)
             for p in problems:
                 print('FAIL', p)
             if problems:
                 return 1
-            print('OK: seals and entitlements' + (f', {MODEL} as given' if model else ''))
+            print('OK: seals and entitlements' + ''.join(f', {name} as given' for name in files))
             return 0
-        if model is None:
+        if MODEL not in files:
             parser.error('give the weights to add, or --check')
         before = check(ipa)
         if before:
             raise Bad('the input IPA does not check out as the workflow builds it: ' + '; '.join(before))
-        added = add_model(ipa, model)
-        after = check(ipa, model)
+        added = add_files(ipa, files)
+        after = check(ipa, files)
         if after:
             raise Bad('the sealed IPA does not check out: ' + '; '.join(after))
         out = args.out or (args.ipa[:-4] if args.ipa.endswith('.ipa') else args.ipa) + '-local.ipa'
         ipa.write(out, added)
-        if check(Ipa(out), model):
+        if check(Ipa(out), files):
             raise Bad(f'{out} does not read back as written')
-        print(f'{out}: {posixpath.join(ipa.appex, MODEL)} ({len(model)} bytes, sha256 '
-              f'{hashlib.sha256(model).hexdigest()[:16]}…), seals and entitlements checked')
+        for name, content in files.items():
+            print(f'{out}: {posixpath.join(ipa.appex, name)} ({len(content)} bytes, sha256 '
+                  f'{hashlib.sha256(content).hexdigest()[:16]}…)')
+        print('seals and entitlements checked')
+        if PERSONAL in files:
+            print('this IPA has your vocabulary in it: keep it to yourself')
         return 0
     except (Bad, OSError, zipfile.BadZipFile, KeyError, struct.error) as e:
         print(f'error: {e}', file=sys.stderr)

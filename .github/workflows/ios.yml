@@ -6,7 +6,8 @@
 # The keyboard compiles the decoder shared with the PC (tiny/*.swift), but this public workflow never has its weights
 # (tiny/naimer.bin is not in git): its IPA keeps the PC-or-literal keyboard, and the Simulator test of the real
 # decoder is skipped. To type on the iPhone with no PC, put the weights into the downloaded IPA on your own PC with
-# ios/scripts/add_model.py (ios/LEIAME.md) and install that with SideStore.
+# ios/scripts/add_model.py (ios/LEIAME.md) and install that with SideStore. The counts of your own words
+# (ios/scripts/build_personal.py) go in the same way, only there: the build fails if it finds any.
 name: iOS
 on:
   workflow_dispatch:
@@ -62,8 +63,12 @@ jobs:
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
-      - name: No weights in the public build
+      - name: No weights and nobody's own words in the public build
         run: |
+          personal=$(git ls-files -- '*personal.bin')
+          if [ -n "$personal" ]; then
+            echo "::error::someone's own words in git ($personal): they stay on the PC (ios/scripts/build_personal.py)"; exit 1
+          fi
           weights=$(git ls-files -- 'tiny/*.bin' 'ios/*.bin')
           if [ -n "$weights" ]; then
             echo "::error::weights in git ($weights): they stay on the PC (ios/scripts/add_model.py)"; exit 1
@@ -83,6 +88,7 @@ jobs:
           test -d build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex
           test -f build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex/ptbr-index.bin
           test ! -e build/Build/Products/Release-iphoneos/Naimer.app/PlugIns/NaimerKeys.appex/naimer.bin
+          test -z "$(find build/Build/Products/Release-iphoneos/Naimer.app -name '*personal.bin')"
       - name: Package
         run: |
           cd ios

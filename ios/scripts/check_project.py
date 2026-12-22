@@ -2,8 +2,8 @@
 """Checks the project XcodeGen made from ios/project.yml (ios/NaimerPhone.xcodeproj/project.pbxproj): the keyboard
 extension and its test bundle compile exactly the decoder module, tiny/*.swift at the top of the repository (not
 tiny/tests, tiny/tools or anything else under tiny/), the app compiles none of it, no file of the project is outside
-the repository or named by an absolute path, and the weights (naimer.bin) are no file of it (the build copies them
-only when they are there).
+the repository or named by an absolute path, and the weights (naimer.bin) and the counts of someone's own words
+(personal.bin) are no file of it (the build copies the weights only when they are there, the counts never).
 
     python3 ios/scripts/check_project.py [ios/NaimerPhone.xcodeproj]
 """
@@ -111,6 +111,8 @@ def main():
             errors.append('%s is outside the repository' % path)
         if os.path.basename(path) == 'naimer.bin':
             errors.append('%s: the weights are no file of the project' % path)
+        if path.endswith('personal.bin'):
+            errors.append("%s: someone's own words are no file of the project" % path)
         if obj['isa'] == 'PBXFileReference' and os.path.commonpath([path, tiny]) == tiny \
                 and os.path.dirname(path) != tiny:
             errors.append('%s: only the top of tiny/ belongs to the keyboard' % os.path.relpath(path, repo))

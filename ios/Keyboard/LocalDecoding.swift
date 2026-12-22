@@ -84,16 +84,17 @@ final class LocalEngine {
         self.load = load
     }
 
-    /// The engine for the weights in `bundle` (tiny/naimer.bin packed into the extension), nil when the build has none.
-    static func bundled(in bundle: Bundle) -> LocalEngine? {
+    /// The engine for the weights in `bundle` (tiny/naimer.bin packed into the extension), nil when the build has none;
+    /// `counts`: the person's own, if the build has them.
+    static func bundled(in bundle: Bundle, counts: TinyCounts?) -> LocalEngine? {
         guard let url = bundle.url(forResource: "naimer", withExtension: "bin") else { return nil }
         return LocalEngine(worker: QueueWorker(), loadContext: { try TinyWordContext(modelURL: url) },
-                           load: { try decoder(at: url) })
+                           load: { try decoder(at: url, counts: counts) })
     }
 
     /// The keyboard's decoder for the weights at `url`: letters only, so a column never reads as a mark.
-    static func decoder(at url: URL) throws -> TinyDecoder {
-        try TinyDecoder(modelURL: url, lettersOnly: true)
+    static func decoder(at url: URL, counts: TinyCounts? = nil) throws -> TinyDecoder {
+        try TinyDecoder(modelURL: url, lettersOnly: true, counts: counts)
     }
 
     /// Starts loading the weights, if nothing did yet.

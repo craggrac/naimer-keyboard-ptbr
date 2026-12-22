@@ -38,6 +38,8 @@ como no teclado do iPhone. A altura do teclado não muda, e os números ficam no
   palavras com as mesmas teclas (vê e vc, nos e nós) e as que estão a um toque errado de distância (a partir de três
   teclas). A palavra que você já escolheu à mão para essas teclas vem antes das outras. Se nada mais é plausível, aparece
   só a leitura.
+- **Com o [seu vocabulário](#com-o-seu-vocabulário-opcional)** no app, o quanto você usa cada palavra também conta, e
+  entre as de mesmas teclas as suas vêm antes das outras.
 - **Onde o dedo caiu na coluna** também conta, com o PC ou sem ele: um toque perto da borda põe na frente as palavras da
   coluna vizinha, até nas de uma ou duas teclas ou com dois toques na beirada; um toque no meio as põe para trás. Essa
   posição não é gravada nem vai ao PC.
@@ -206,6 +208,39 @@ Se você assina com outra ferramenta (zsign, AltServer-Linux, Sideloadly), use o
 O perfil de provisionamento precisa ter os dois bundle IDs (`…naimer` e `…naimer.keys`) e o app group. O SideStore
 cuida disso sozinho.
 
+### Com o seu vocabulário (opcional)
+
+O teclado do iPhone pode partir das palavras que você mais usa (gírias, abreviações, os nomes dos seus programas) em vez
+de só do português geral. Só se você pedir, em dois passos, os dois no seu PC:
+
+```
+python3 ios/scripts/build_personal.py                   # escreve ~/.local/share/naimer-keyboard/support/iphone-personal.bin
+python3 ios/scripts/add_model.py Naimer.ipa tiny/naimer.bin \
+    --personal ~/.local/share/naimer-keyboard/support/iphone-personal.bin
+```
+
+- **De onde vem:** dos prompts que o teclado do PC já usa: só os digitados, já corrigidos. Nunca os ditados por voz, os
+  de outro tipo nem os que você deixou de fora.
+- **O que o arquivo tem:** quantas vezes você usa cada palavra e cada sequência de duas ou três. Não tem frases, datas
+  nem a origem. O script só mostra totais, nunca uma palavra, e não envia nada.
+- **O que nunca entra:** tudo o que tem número, @, barra, sublinhado, hífen ou ponto no meio (telefones, documentos,
+  e-mails, endereços, caminhos, chaves, tokens), o que vem logo depois de palavras como senha, token, cpf ou nome, trechos
+  entre crases, nomes e sobrenomes comuns, o seu usuário e o nome do PC. Uma sequência só entra se está em três prompts ou
+  mais e só tem palavras de listas públicas; uma palavra que não está nelas, só em três ou mais; uma pública mas rara, em
+  duas ou mais. Um texto colado várias vezes conta uma vez. É um filtro, não uma garantia: um apelido que você escreve muito pode ficar, sozinho.
+- **O arquivo e o IPA com ele** têm permissão 600, e o git os ignora. O script se recusa a escrever num lugar que o git
+  veria. Não publique nem mande a ninguém o `Naimer-local.ipa` feito assim. O workflow público falha se achar um.
+- **O que muda:** o modelo local lê primeiro as suas palavras, e as vizinhas ainda decidem (vc ou vê). O corretor não
+  mexe nelas, a não ser por um toque na borda da coluna, conserta um toque errado nelas, e elas vêm primeiro entre as de
+  mesmas teclas, nas alternativas e nas opções durante a digitação. O que você escreveu uma ou duas
+  vezes quase não pesa: ainda pode sair outra palavra das mesmas teclas. O que você escolhe à mão, o ABC,
+  os sinais e o apagar que desfaz continuam iguais. Sem o arquivo, o teclado funciona como antes.
+- **Para atualizar ou tirar:** rode os dois passos de novo, ou faça o IPA sem `--personal`, e instale.
+
+`python3 ios/tests/personal_eval.py tiny/naimer.bin` mede o ganho nos seus prompts, cada um lido sem ele e sem repetições
+dele nas contagens, e nos tweets públicos. Só mostra totais. `--only options` mede só as 3 opções, com a posição do toque
+simulada: acerto sem tocar em nada, a certa entre as 3 e acerto escolhendo a certa.
+
 ### Num Mac, compilando
 
 Com o arquivo em `tiny/naimer.bin`, ou com o argumento `NAIMER_MODEL=/caminho/naimer.bin` no `xcodebuild`, o build copia o modelo
@@ -223,7 +258,8 @@ TEST_RUNNER_NAIMER_SHOTS=$PWD/shots xcodebuild test -project NaimerPhone.xcodepr
 
 `ios/tests/run.sh` roda os testes portáveis (Linux ou macOS). Eles compilam o módulo real, `tiny/*.swift` (só os da
 raiz de `tiny/`, como o projeto), e falham se ele não estiver lá; `NAIMER_TINY_DIR=/outra/pasta` aponta outra cópia.
-Os testes do modo local usam um decodificador falso numa fila controlada à mão.
+Os testes do modo local usam um decodificador falso numa fila controlada à mão. `ios/tests/personal_test.py`, que ele
+também roda, confere com prompts inventados o que `build_personal.py` lê e o que ele nunca deixa passar.
 
 Os pesos são opcionais. Se `tiny/naimer.bin` (ou `NAIMER_TINY_MODEL=/caminho/modelo.bin`) existir, os testes também
 digitam com o `TinyDecoder` real:

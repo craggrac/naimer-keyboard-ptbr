@@ -1146,7 +1146,7 @@ private func testChoicesAndMarksAtRandom() {
 /// How the words of the measure are typed: right, with the typo test's slips (the same hand), or by a simulated thumb whose
 /// touches fall `spread` columns around the middle of the one aimed at. `told`: the keyboard knows where across the column
 /// each fell; for the first two that is simulated too, 0.2 columns.
-private struct Typing {
+struct Typing {
     enum Keys {
         case right, slips, thumb(Double)
     }
@@ -1186,6 +1186,67 @@ private struct Typing {
     }
 }
 
+/// What a line typed with the options on show came to.
+struct Suggested {
+    /// `slipped`: words typed with other keys than theirs; `first` and `three`: words that were the reading, or among the
+    /// options, as their last key was read; `right`: words the line ends with as meant.
+    var words = 0, slipped = 0, first = 0, three = 0, threeSlipped = 0, touched = 0, right = 0
+    /// Words before one chosen that this made right, or wrong.
+    var healed = 0, harmed = 0
+
+    static func + (a: Suggested, b: Suggested) -> Suggested {
+        Suggested(words: a.words + b.words, slipped: a.slipped + b.slipped, first: a.first + b.first, three: a.three + b.three,
+                  threeSlipped: a.threeSlipped + b.threeSlipped, touched: a.touched + b.touched, right: a.right + b.right,
+                  healed: a.healed + b.healed, harmed: a.harmed + b.harmed)
+    }
+}
+
+/// Types `lines` with the same thumb, each on the keyboard `rig` makes for it, whose decoders all run on `worker`;
+/// `chooses`: the word meant is touched whenever it is an option and not the reading.
+func measureSuggestions(_ lines: [[String]], _ how: Typing, chooses: Bool, worker: ManualWorker, rig make: (Int) -> Rig) -> [Suggested] {
+    func split(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init) }
+    var typing = how
+    return lines.indices.map { number in
+        let line = lines[number], rig = make(number)
+        var result = Suggested(), chosen: [Int] = []
+        for (index, word) in line.enumerated() {
+            let slip = typing.type(word, at: index, on: rig)
+            worker.runAll()
+            let shown = rig.session.suggestions
+            result.words += 1
+            result.slipped += slip ? 1 : 0
+            // too many keys are no word: no options
+            check(word.count >= TypoCorrector.lengths.upperBound || shown.first.map { rig.host.text.hasSuffix($0) } ?? false,
+                  "tiny suggestions: the reading first (\(shown), \(rig.host.text))")
+            if shown.first == word { result.first += 1 }
+            if shown.contains(word) {
+                result.three += 1
+                result.threeSlipped += slip ? 1 : 0
+            }
+            let before = split(rig.host.text)
+            if chooses, shown.first != word, rig.choose(word) {
+                result.touched += 1
+                chosen.append(index)
+                worker.runAll()
+                let after = split(rig.host.text)
+                for at in 0..<min(index, before.count, after.count) where before[at] != after[at] {
+                    if after[at] == line[at] { result.healed += 1 }
+                    if before[at] == line[at] { result.harmed += 1 }
+                }
+            } else {
+                rig.tap(index + 1 == line.count ? .enter : .space)
+                worker.runAll()
+            }
+        }
+        let read = split(rig.host.text)
+        checkEqual(read.count, line.count, "tiny suggestions: no word glued or cut (\(rig.host.text))")
+        guard read.count == line.count else { return result }
+        result.right = zip(read, line).filter { $0 == $1 }.count
+        for index in chosen { checkEqual(read[index], line[index], "tiny suggestions: a word chosen stays to the end") }
+        return result
+    }
+}
+
 /// The real decoder over the public tweets of the typo test, the same thumb and slips (TypoTests.swift) and a simulated one
 /// (TouchTests.swift), with and without the place of the touches: the words right when no option is touched, how often the
 /// word meant is among the options as its last key is read, how the line ends when a person touches it there, what that
@@ -1193,53 +1254,12 @@ private struct Typing {
 func testSuggestionsWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
     let tweets = publicTweets()
     check(tweets.count == 60, "tiny suggestions: the tweets")
-    struct Result {
-        var words = 0, slipped = 0, first = 0, three = 0, threeSlipped = 0, touched = 0, right = 0
-        var healed = 0, harmed = 0
-    }
-    func split(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init) }
-    func measure(_ how: Typing, chooses: Bool) -> Result {
-        var typing = how, result = Result()
+    func measure(_ how: Typing, chooses: Bool) -> Suggested {
         let worker = ManualWorker()
         let shared = engine(worker)
-        for line in tweets {
-            let rig = Rig(online: false, fullAccess: false, local: shared, mode: .local)
-            var chosen: [Int] = []
-            for (index, word) in line.enumerated() {
-                let slip = typing.type(word, at: index, on: rig)
-                worker.runAll()
-                let shown = rig.session.suggestions
-                result.words += 1
-                result.slipped += slip ? 1 : 0
-                check(shown.first.map { rig.host.text.hasSuffix($0) } ?? false,
-                      "tiny suggestions: the reading first (\(shown), \(rig.host.text))")
-                if shown.first == word { result.first += 1 }
-                if shown.contains(word) {
-                    result.three += 1
-                    result.threeSlipped += slip ? 1 : 0
-                }
-                let before = split(rig.host.text)
-                if chooses, shown.first != word, rig.choose(word) {
-                    result.touched += 1
-                    chosen.append(index)
-                    worker.runAll()
-                    let after = split(rig.host.text)
-                    for at in 0..<min(index, before.count, after.count) where before[at] != after[at] {
-                        if after[at] == line[at] { result.healed += 1 }
-                        if before[at] == line[at] { result.harmed += 1 }
-                    }
-                } else {
-                    rig.tap(index + 1 == line.count ? .enter : .space)
-                    worker.runAll()
-                }
-            }
-            let read = split(rig.host.text)
-            checkEqual(read.count, line.count, "tiny suggestions: no word glued or cut (\(rig.host.text))")
-            guard read.count == line.count else { continue }
-            result.right += zip(read, line).filter { $0 == $1 }.count
-            for index in chosen { checkEqual(read[index], line[index], "tiny suggestions: a word chosen stays to the end") }
-        }
-        return result
+        return measureSuggestions(tweets, how, chooses: chooses, worker: worker) { _ in
+            Rig(online: false, fullAccess: false, local: shared, mode: .local)
+        }.reduce(Suggested(), +)
     }
     func percent(_ a: Int, _ b: Int) -> Double { 100 * Double(a) / Double(max(1, b)) }
     let environment = ProcessInfo.processInfo.environment

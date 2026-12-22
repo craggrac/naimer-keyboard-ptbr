@@ -44,10 +44,11 @@ final class Checker: ObservableObject {
     }
 }
 
-/// Whether this build carries the decoder's weights (tiny/naimer.bin, packed into the keyboard extension).
-private var hasLocalModel: Bool {
+/// Whether this build's keyboard extension carries `file`: the decoder's weights (naimer.bin), the counts of the person's
+/// own words (personal.bin).
+private func keyboardHas(_ file: String) -> Bool {
     guard let plugins = Bundle.main.builtInPlugInsURL else { return false }
-    return FileManager.default.fileExists(atPath: plugins.appendingPathComponent("NaimerKeys.appex/naimer.bin").path)
+    return FileManager.default.fileExists(atPath: plugins.appendingPathComponent("NaimerKeys.appex/" + file).path)
 }
 
 struct ContentView: View {
@@ -55,7 +56,8 @@ struct ContentView: View {
     @State private var mode = KeyboardMode.saved
     @State private var sample = ""
     @StateObject private var checker = Checker()
-    private let localModel = hasLocalModel
+    private let localModel = keyboardHas("naimer.bin")
+    private let vocabulary = keyboardHas("personal.bin")
 
     var body: some View {
         NavigationStack {
@@ -73,6 +75,10 @@ struct ContentView: View {
                     Text(localModel ? "Este build traz o modelo local (naimer.bin): o iPhone decide as palavras sozinho, sem rede."
                                     : "Este build não traz o modelo local: sem o PC, cada tecla escreve a letra tocada, como antes.")
                         .foregroundStyle(.secondary)
+                    if vocabulary {
+                        Text("Este build traz o seu vocabulário: quantas vezes você usa cada palavra e sequência curta, contadas no seu PC nos prompts que você digitou. Não tem frases e não sai do iPhone. Não passe este app a ninguém.")
+                            .foregroundStyle(.secondary)
+                    }
                     Text("Automático: o PC decide quando responde; sem ele (sem Acesso Total, sem Tailscale, PC desligado), o iPhone decide. Só no iPhone: nunca chama o PC; funciona sem Acesso Total e sem rede. Anterior: o teclado de antes, o PC ou a letra tocada.")
                     Text("No iPhone, cada toque mostra a letra tocada e, em seguida, o modelo reescreve a frase em andamento. Palavras mais antigas, as que você corrige e o que está antes do cursor não mudam mais. O ⏎ espera a última palavra ser decidida.")
                     Text("Alternativas que você toca e palavras que você redigita ficam numa lista na memória do teclado, só enquanto ele está aberto, para o modelo preferi-las. As teclas das palavras corrigidas também, para oferecer outra opção e não repetir uma troca desfeita. Nada do que você digita é gravado, e as teclas só saem do iPhone para o seu PC, quando ele decide.")

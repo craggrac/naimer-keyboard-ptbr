@@ -21,6 +21,9 @@ d.decode("Gneo genH", context: "", personal: [])    // "Tudo bem?"
   - O trigrama pessoal é refeito só quando a lista muda.
   - Se a lista só ganhou frases no fim, lê só as novas: 591 frases levam 48 ms inteiras e 16 ms com uma frase a mais.
 
+- **`counts`** (opcional, ao criar): `TinyDecoder(modelURL: url, counts: try TinyCounts(url: ...))` parte das contagens
+  das suas palavras, sem frases. Só o iPhone usa, se o IPA as traz (`ios/LEIAME.md`). Sem elas, a leitura é a mesma.
+
 `TinyDecoder` não é thread-safe: use uma instância por fila. Chamar `decode` a cada tecla com a linha inteira é o uso
 previsto. O resultado depende só de (keys, context, personal); os caches só aceleram.
 
@@ -31,6 +34,7 @@ previsto. O resultado depende só de (keys, context, personal); os caches só ac
 | `TinyDecoder.swift` | API, janelas do encoder, leituras de cada pedaço, feixe com o trigrama, caches |
 | `TinyNet.swift` | o transformer (int8 → Float32): Accelerate no iOS, kernel SIMD em Swift no resto, threads |
 | `TinyLM.swift` | tokens do n-grama, vocabulário/léxico/Kneser-Ney públicos mapeados do arquivo, trigrama pessoal |
+| `TinyCounts.swift` | contagens das suas palavras e sequências curtas (`ios/scripts/build_personal.py`), pesadas com o trigrama público |
 | `TinyFile.swift` | `mmap` do `naimer.bin`, seções e metadados |
 | `py/export.py` | gera `naimer.bin` a partir de um checkpoint (`model.pt`) + texto público (`py/pub.py`); o formato está no docstring |
 | `py/ref.py` | o mesmo decodificador em numpy, como referência executável |

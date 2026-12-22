@@ -4,6 +4,7 @@
 # .github/workflows/ios.yml with XcodeGen, unsigned: SideStore signs it with your own Apple Account when it installs it.
 # The weights (../tiny/naimer.bin, or NAIMER_MODEL=/path) are not in git: only a build made where they are carries
 # them; ios/scripts/add_model.py puts them into an IPA the workflow built (ios/LEIAME.md).
+# The counts of your own words (personal.bin) are never copied here: only that script puts them in, when asked.
 name: NaimerPhone
 options:
   bundleIdPrefix: io.github.craggrac

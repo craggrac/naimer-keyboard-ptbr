@@ -157,7 +157,10 @@ func testTypos(corrector: TypoCorrector) {
     testTyposWithThePC()
     testTyposOnTheIPhone()
     testCorrectionsLate()
+    testBackspaceBeforeTheAnswer()
     testWhatIsOfferedForACorrection()
+    testChatSpellingsOffered(corrector)
+    testChosenWordsStay()
 }
 
 /// The words one slip away are exactly those a reading of the whole list finds, and finding them is quick.
@@ -226,9 +229,38 @@ private func testTypoDecisions(_ corrector: TypoCorrector) {
     let floor = FakeContext(["obrigado": 1e-5, "obirgado": 1.6e-10])
     checkEqual(corrector.correction(for: columns("obirgado"), after: "oi ", context: floor, reread: true)?.word, "obrigado",
                "typos: a slip the list has, after words that say little")
+    // o tecldo: the word that keeps every key typed (teclado) is not buried by one that changes a key (tecido) because
+    // the trigram has seen only that one there; neither is sure, and the one that keeps the keys is offered first
+    let after = FakeContext(["tecido": 1e-3, "teclado": 1e-7])
+    for reread in [true, false] {
+        checkEqual(corrector.correction(for: columns("tecldo"), after: "o ", context: after, reread: reread)?.word, nil,
+                   "typos: a key missed inside against the column beside")
+    }
+    checkEqual(Array(corrector.alternatives(for: "tecldo").prefix(2)), ["teclado", "tecido"], "typos: offered in that order")
+    // the same for any word: one missing a key inside is never written as a word with a key changed that is not far
+    // commoner, whatever the words before say
+    var hand = Hand(seed: 0x7EC1D0), rivals = 0, written = 0
+    let words = ((try? String(contentsOf: repoRoot.appendingPathComponent("decoder/lang/pt/words-casual.tsv"), encoding: .utf8)) ?? "")
+        .split(separator: "\n").dropFirst(3).prefix(20_000).map { String($0.split(separator: "\t")[0]) }
+        .filter { $0.count >= 6 && NaimerColumns.signature(for: $0)?.count == $0.count && !$0.contains("-") }
+    for _ in 0..<3000 {
+        let meant = columns(words[hand.below(words.count)])
+        var typed = meant
+        typed.remove(at: 1 + hand.below(meant.count - 2))
+        let near = corrector.neighbours(typed, atLeast: TypoCorrector.commonEnough)
+        guard typed.first == meant.first, typed.last == meant.last, let beside = near.filter({ $0.slip == .beside }).max(by: { $0.count < $1.count }),
+              let kept = near.first(where: { $0.signature == meant }) else { continue }
+        rivals += 1
+        // the words before are all for the changed key
+        let context = FakeContext([beside.word: 1e-2, kept.word: 1e-9])
+        guard corrector.correction(for: typed, after: "", context: context, reread: true)?.word == beside.word else { continue }
+        written += 1
+        check(beside.count > 12 * kept.count, "typos: \(text(typed)): \(beside.word) written over \(kept.word), which keeps every key")
+    }
+    check(rivals > 100 && written > 0 && written < rivals, "typos: such pairs met (\(rivals), \(written) far commoner)")
     // what is written like that on purpose
     for word in ["obrigado", "você", "vamo", "bagulho", "daora", "rolê", "kkkkk", "kkkkkkkkk", "hahaha", "hahahaha", "rsrsrs",
-                 "nãoo", "siim", "simm", "amooo", "muuuito", "queroo", "blz", "tmj", "pprt", "wesley", "uber", "slc"] {
+                 "nãoo", "siim", "simm", "amooo", "muuuito", "queroo", "blz", "tmj", "pprt", "wesley", "uber", "slc", "obgd", "pfvr", "tlgd", "vamo", "vish"] {
         checkEqual(corrected(word), nil, "typos: \(word) stays")
     }
     // each of the 1,500 commonest words stays as it is typed
@@ -710,34 +742,285 @@ private func testCorrectionsLate() {
     check(corrected > 100, "typos, late: slips corrected (\(corrected))")
 }
 
+/// Backspace typed before what closed the word was answered: whatever is typed and whenever it is answered, the field ends
+/// as someone looking at it meant. A backspace over a correction on show takes it back; any other only deletes the last
+/// key typed, and a word whose closer went before it was read is open again, its keys as typed.
+private func testBackspaceBeforeTheAnswer() {
+    let slip = columns("obirgado"), meant = columns("obrigado")
+    enum Tap: CaseIterable { case space, letter, delete }
+    /// What is meant to be in the field, a letter's column for each letter.
+    struct Wanted {
+        var word: [UInt8]
+        var rest: [UInt8] = []
+        /// The correction was taken back; or a second space, once read, ended the time to do it.
+        var kept = false, final = false
+        /// A backspace, the word `corrected` in the field or not; false once it reaches the word's own letters.
+        mutating func delete(showing corrected: Bool) -> Bool {
+            if corrected, rest.count == 1, !kept, !final {
+                kept = true
+                return true
+            }
+            guard !rest.isEmpty else { return false }
+            rest.removeLast()
+            return true
+        }
+        func field(meant: [UInt8]) -> [UInt8] {
+            final || (rest.first.map { !(48...57).contains($0) } ?? false) && !kept ? meant + rest : word + rest
+        }
+    }
+    func read(_ field: String) -> [UInt8] {
+        field.map { NaimerColumns.column(for: Character($0.lowercased())).map { 48 + UInt8($0) } ?? $0.asciiValue! }
+    }
+    let closers: [(TypedKey, Character)] = [(.space, " "), (.enter, "\n"), (comma, ","), (.symbol(";", code: nil, shift: false), ";")]
+    var tried = 0, tookBack = 0, reopened = 0
+    for online in [true, false] {
+        for (closer, mark) in closers {
+            for script in 0..<27 {
+                for pace in 0..<81 {
+                    let (worker, _, engine) = localEngine(["obrigado"])
+                    let rig = Rig(online: online, fullAccess: online, local: online ? nil : engine)
+                    if online { rig.typeOnPC("obirgado") } else { rig.typeLetters("obirgado") }
+                    worker.runAll()
+                    var answered = rig.pc.keys.count
+                    func answer(_ count: Int) {
+                        for _ in 0..<count {
+                            if !online { worker.runNext() }
+                            guard online, answered < rig.pc.keys.count else { continue }
+                            rig.pc.answer(rig.pc.keys[answered], way: "pass")
+                            answered += 1
+                        }
+                    }
+                    var wanted = Wanted(word: slip, rest: [mark.asciiValue!])
+                    rig.tap(closer)
+                    var name = "\(online ? "PC" : "iPhone"), \(mark == "\n" ? "⏎" : String(mark))"
+                    var pace = pace, script = script, reaches = false, unsure = false
+                    for step in 0..<4 {
+                        let count = [0, 1, 40][pace % 3]
+                        pace /= 3
+                        answer(count)
+                        name += "·\(count)"
+                        let shows = wanted.rest.first.map { read(rig.host.text).starts(with: meant + [$0]) } ?? false
+                        if shows, !wanted.kept, wanted.rest.dropFirst().contains(32),
+                           read(rig.host.text).dropFirst(meant.count + 1).contains(32) {
+                            // on the iPhone a space shows before it is read: whether it was is not seen from here
+                            if rig.session.localSettled { wanted.final = true } else if count > 0 { unsure = true }
+                        }
+                        guard step < 3 else { break }
+                        switch Tap.allCases[script % 3] {
+                        case .space:
+                            rig.tap(.space)
+                            wanted.rest.append(32)
+                            name += " space"
+                        case .letter:
+                            rig.tap(.letter("p", column: 9))
+                            wanted.rest.append(57)
+                            name += " p"
+                        case .delete:
+                            let was = wanted
+                            rig.tap(.delete)
+                            guard wanted.delete(showing: shows) else {
+                                reaches = true
+                                break
+                            }
+                            tookBack += wanted.kept && !was.kept ? 1 : 0
+                            reopened += wanted.rest.isEmpty && !wanted.kept ? 1 : 0
+                            name += " delete"
+                        }
+                        script /= 3
+                        if reaches { break }
+                    }
+                    answer(200)
+                    if reaches || unsure { continue }
+                    tried += 1
+                    checkEqual(String(decoding: read(rig.host.text), as: UTF8.self),
+                               String(decoding: wanted.field(meant: meant), as: UTF8.self), "typos, backspace first: \(name)")
+                    checkEqual(rig.session.pendingCount, 0, "typos, backspace first: \(name): answered")
+                }
+            }
+        }
+    }
+    check(tried > 5000 && tookBack > 500 && reopened > 200,
+          "typos, backspace first: tried \(tried), taken back \(tookBack), open again \(reopened)")
+
+    // the word open again is corrected if it is closed again, and the PC's line never broke
+    do {
+        let rig = Rig()
+        rig.typeOnPC("obirgado")
+        rig.tap(.space)
+        rig.tap(.delete)
+        rig.tap(.space)
+        let breaks = rig.sent("break").count
+        for key in rig.pc.keys.suffix(3) { rig.pc.answer(key, way: "pass") }
+        checkEqual(rig.host.text, "obrigado ", "typos, backspace first: closed again, corrected")
+        checkEqual(rig.sent("break").count, breaks, "typos, backspace first: with the PC's line going on")
+        rig.tap(.delete)
+        checkEqual(rig.host.text, "obirgado ", "typos, backspace first: and taken back as ever")
+    }
+    // held: the closer, then the word's letters; the space retyped by the PC with the word
+    do {
+        let rig = Rig()
+        rig.typeOnPC("obirgado")
+        rig.tap(.space)
+        rig.session.press(.delete)
+        rig.scheduler.advance(KeyboardSession.repeatDelay + 0.01)
+        rig.session.release(.delete)
+        let keys = Array(rig.pc.keys.suffix(3))
+        rig.pc.answer(keys[0], way: "edit", d: 8, text: "obirgado ")
+        checkEqual(rig.host.text, "obirgado ", "typos, backspace first: the PC's own space corrects nothing either")
+        for key in keys.dropFirst() { rig.pc.answer(key, way: "pass") }
+        checkEqual(rig.host.text, "obirgad", "typos, backspace first: held")
+    }
+    // no answer at all; the normal keyboard's backspace; another field
+    for local in [false, true] {
+        let (worker, _, engine) = localEngine(["obrigado"])
+        let rig = Rig(local: local ? engine : nil)
+        rig.typeOnPC("obirgado")
+        rig.tap(.space)
+        rig.tap(.delete)
+        rig.scheduler.advance(KeyboardSession.answerWait + 0.01)
+        worker.runAll()
+        checkEqual(rig.host.text, "obirgado", "typos, backspace first: the PC never answers (iPhone after it: \(local))")
+    }
+    for closer in [TypedKey.space, .enter] {
+        let rig = Rig()
+        rig.typeOnPC("obirgado")
+        rig.tap(closer)
+        rig.session.enterExact()
+        rig.tap(.delete)
+        rig.typeExact("s")
+        rig.pc.answer(rig.lastKey, way: "pass")
+        checkEqual(rig.host.text, "obirgados", "typos, backspace first: on ABC, in order")
+        let (worker, _, engine) = localEngine(["obrigado"])
+        let phone = Rig(online: false, fullAccess: false, local: engine)
+        phone.typeLetters("obirgado")
+        phone.tap(closer)
+        phone.session.enterExact()
+        phone.tap(.delete)
+        phone.typeExact("s")
+        worker.runAll()
+        checkEqual(columns(phone.host.text), slip + columns("s"), "typos, backspace first: on ABC, on the iPhone (\(phone.host.text))")
+    }
+    do {
+        let rig = Rig()
+        rig.typeOnPC("obirgado")
+        rig.tap(.space)
+        rig.tap(.delete)
+        let keys = Array(rig.pc.keys.suffix(2))
+        rig.host.document = UUID()
+        rig.host.set("obirgado")
+        for key in keys { rig.pc.answer(key, way: "pass") }
+        rig.scheduler.advance(0.2)
+        rig.session.hostChanged()
+        checkEqual(rig.host.text, "obirgado", "typos, backspace first: another field, even with the same text, is left alone")
+        // a letter and its backspace on their way over a correction on show, then the field changes
+        rig.host.set("")
+        rig.scheduler.advance(0.2)
+        rig.session.hostChanged()
+        rig.typeOnPC("obirgado")
+        rig.passOnPC(.space)
+        rig.typeLetters("p")
+        rig.tap(.delete)
+        rig.tap(.delete)
+        rig.host.document = UUID()
+        rig.host.set("obrigado ")
+        for key in rig.pc.keys.suffix(2) { rig.pc.answer(key, way: "pass") }
+        checkEqual(rig.host.text, "obrigado ", "typos, backspace first: nor taken back in it")
+    }
+}
+
 /// A word the corrector wrote, selected: what the keys typed may have meant comes first, though its own keys are others.
 private func testWhatIsOfferedForACorrection() {
     let worker = ManualWorker()
-    let engine = LocalEngine(worker: worker, loadContext: { FakeContext(["tecido": 1e-3, "teclado": 1e-7]) },
-                             load: { FakeDecoder(words: ["tecido", "teclado"]) })
+    let engine = LocalEngine(worker: worker, loadContext: { FakeContext(["cordas": 1e-3, "perdas": 1e-7]) },
+                             load: { FakeDecoder(words: ["cordas", "perdas"]) })
     let rig = Rig(online: false, fullAccess: false, local: engine)
     for _ in 0..<2 {
-        rig.typeLetters("tecldo ")
+        rig.typeLetters("eprdas ")
         worker.runAll()
     }
-    checkEqual(rig.host.text, "tecido tecido ", "typos, offered: the word likelier there")
-    check(!(rig.corrector?.alternatives(for: "tecido") ?? []).contains("teclado"), "typos, offered: two slips from teclado")
-    rig.select("tecido")
+    checkEqual(rig.host.text, "cordas cordas ", "typos, offered: the word likelier there")
+    check(!(rig.corrector?.alternatives(for: "cordas") ?? []).contains("perdas"), "typos, offered: two slips from perdas")
+    rig.select("cordas")
     if case let .alternatives(_, candidates) = rig.session.strip {
-        checkEqual(candidates.first, "teclado", "typos, offered: the other word the keys typed may be (\(candidates))")
+        check(candidates.prefix(2).contains("perdas"), "typos, offered: the other word the keys typed may be (\(candidates))")
         checkEqual(candidates.count, Set(candidates).count, "typos, offered: each once")
-        check(!candidates.contains("tecido") && candidates.count <= KeyboardSession.offered, "typos, offered: no more than fit")
+        check(!candidates.contains("cordas") && candidates.count <= KeyboardSession.offered, "typos, offered: no more than fit")
     } else {
         check(false, "typos, offered: alternatives")
     }
-    rig.session.pick("teclado")
-    checkEqual(rig.host.text, "teclado tecido ", "typos, offered: the word picked")
+    rig.session.pick("perdas")
+    checkEqual(rig.host.text, "perdas cordas ", "typos, offered: the word picked")
     rig.host.placeCursor(rig.host.text.count)
     rig.scheduler.advance(0.2)
     rig.session.hostChanged()
-    rig.typeLetters("tecldo ")
+    rig.typeLetters("eprdas ")
     worker.runAll()
-    check(!rig.host.text.hasSuffix(" tecido "), "typos, offered: the keys it was wrong for are left alone (\(rig.host.text))")
+    check(!rig.host.text.hasSuffix(" cordas "), "typos, offered: the keys it was wrong for are left alone (\(rig.host.text))")
+}
+
+/// vc and vê are the same keys: nothing tells them apart as they are typed. What is promised is that selecting whatever was
+/// read offers the others people write: a chat spelling, a word whose accent makes it another (nós, país).
+private func testChatSpellingsOffered(_ corrector: TypoCorrector) {
+    let list = (try? String(contentsOf: repoRoot.appendingPathComponent("decoder/lang/pt/words-casual.tsv"), encoding: .utf8)) ?? ""
+    let common = list.split(separator: "\n").dropFirst(3).map { $0.split(separator: "\t") }.prefix { Double($0[1])! >= 5000 }
+        .map { String($0[0]) }.filter { NaimerColumns.signature(for: $0) != nil }
+    check(common.contains("vc") && common.contains("nós") && common.count > 2000, "chat: the words people write often")
+    // a slip of a word of the dictionary far commoner is left out, as voçê is: of these, only más, for mas
+    checkEqual(common.filter { word in corrector.index.entries(columns(word)).allSatisfy { $0.word != word } }, ["más"],
+               "chat: every word is in the index")
+    var missing: Set<String> = []
+    for word in common where word != "más" {
+        for other in corrector.index.entries(columns(word)) where other.word != word {
+            if !corrector.alternatives(for: other.word, limit: KeyboardSession.offered).contains(word) { missing.insert("\(other.word): \(word)") }
+        }
+    }
+    checkEqual(missing.sorted(), [], "chat: each offered for the words with its keys")
+    checkEqual(corrector.alternatives(for: "fé").first, "vc", "chat: the commonest first")
+}
+
+/// A word chosen or retyped by hand is that text, letter by letter, whatever is typed and read after it.
+private func testChosenWordsStay() {
+    for (read, chosen) in [("vê", "vc"), ("boa", "blz"), ("kiki", "kkkk"), ("nos", "nós")] {
+        for online in [true, false] {
+            for retyped in [true, false] {
+                let (worker, _, engine) = localEngine([read, "obrigado"])
+                let rig = Rig(online: online, fullAccess: online, local: online ? nil : engine)
+                func type(_ word: String) {
+                    if online { rig.typeOnPC(word) } else { rig.typeLetters(word.folding(options: .diacriticInsensitive, locale: nil)) }
+                }
+                type(read)
+                worker.runAll()
+                checkEqual(rig.host.text, read, "chosen: as read")
+                rig.select(read)
+                if retyped {
+                    rig.session.retype()
+                    rig.typeExact(chosen)
+                    rig.session.leaveExact()
+                } else {
+                    guard case let .alternatives(_, candidates) = rig.session.strip else { fatalError("no alternatives for \(read)") }
+                    check(candidates.contains(chosen), "chosen: \(chosen) offered for \(read) (\(candidates))")
+                    rig.session.pick(chosen)
+                }
+                worker.runAll()
+                checkEqual(rig.host.text, chosen, "chosen: exactly")
+                for closer in [TypedKey.space, .enter, comma, period] {
+                    let start = rig.host.text
+                    online ? rig.passOnPC(closer) : rig.tap(closer)
+                    worker.runAll()
+                    type("obirgado")
+                    online ? rig.passOnPC(.space) : rig.tap(.space)
+                    worker.runAll()
+                    if online {
+                        // the PC reads its line again, and reaches for more than its line
+                        rig.pc.current?.receive(["post": [9, "obirgado "]])
+                        rig.pc.current?.receive(["post": [200, "outra coisa"]])
+                    }
+                    check(rig.host.text.hasPrefix(start) && rig.host.text.hasPrefix(chosen),
+                          "chosen: \(chosen) for \(read), \(online ? "PC" : "iPhone"), \(retyped ? "retyped" : "picked"): \(rig.host.text)")
+                }
+            }
+        }
+    }
 }
 
 /// Slips people reported, their columns touched with the real decoder: whether each is corrected as the word is closed
@@ -792,6 +1075,8 @@ func testReportedSlips(engine: (DecodeWorker) -> LocalEngine) {
                     }
                     left.append("\(line)+\(closer.name): \(read) → \(word), offered \(candidates.prefix(3).joined(separator: "/"))")
                     check(candidates.prefix(3).contains(meant), "reported: \(name): \(meant) offered for \(word) (\(candidates))")
+                    checkEqual(columns(word), columns(typed), "reported: \(name): not taken for another word (\(word))")
+                    if typed == "tecldo" { checkEqual(candidates.first, meant, "reported: \(name): the word that keeps its keys first") }
                 }
             }
             print("reported: \(typed) \(online ? "PC" : "iPhone"): corrected \(corrected.count) of \(corrected.count + left.count)"
@@ -801,16 +1086,71 @@ func testReportedSlips(engine: (DecodeWorker) -> LocalEngine) {
             }
         }
     }
-    // slang, laughs and common words: the corrector changes nothing of what is read
-    for word in ["vc", "blz", "kkkk", "muito", "pq", "tmj", "vlw", "mds"] {
+    // slang, laughs and common words. The keys of vc are those of vê, fé and others: which one the decoder reads is its
+    // choice, not known from the keys, so on the iPhone nothing is promised but that the corrector changes no letter of
+    // it, and that the word is offered when what was read is selected. The PC's own reading stays letter by letter.
+    for word in ["vc", "blz", "kkk", "kkkk", "muito", "pq", "tmj", "vlw", "mds"] {
+        var readings: Set<String> = []
         for closer in closers {
             let (with, _) = type("oi ", columns(word), closer.keys, online: false)
+            let (without, _) = type("oi ", columns(word), closer.keys, online: false, corrects: false)
+            checkEqual(with.host.text, without.host.text, "reported: \(word), \(closer.name): nothing of the corrector's")
             let last = String(with.host.text.dropLast(closer.text.count).split(separator: " ").last ?? "")
             checkEqual(columns(last), columns(word), "reported: \(word) keeps its keys (\(with.host.text))")
-            let (pc, _) = type("oi ", columns(word), closer.keys, online: true)
-            checkEqual(pc.host.text, "oi " + columns(word).map { NaimerColumns.homeLetters[Int($0) - 48] }.joined() + closer.text,
-                       "reported: \(word) as the PC typed it")
+            readings.insert(last)
+            if last != word {
+                with.select(last)
+                if case let .alternatives(_, candidates) = with.session.strip {
+                    check(candidates.contains(word), "reported: \(word) offered for \(last) (\(candidates))")
+                } else {
+                    check(false, "reported: alternatives of \(last)")
+                }
+            }
+            let pc = Rig(local: shared)
+            pc.typeOnPC("oi")
+            pc.passOnPC(.space)
+            pc.typeOnPC(word)
+            closer.keys.forEach(pc.passOnPC)
+            worker.runAll()
+            checkEqual(pc.host.text, "oi " + word + closer.text, "reported: \(word) exactly as the PC read it")
         }
+        print("reported: the keys of \(word) after \"oi\", read on the iPhone as \(readings.sorted().joined(separator: ", "))")
+    }
+    // the same words chosen by hand, picked or retyped: exactly that text, whatever closes them and is read after them
+    for word in ["vc", "blz", "kkk", "kkkk", "pq", "tmj", "vlw", "mds"] {
+        var again: [String] = []
+        for retyped in [false, true] {
+            for closer in closers {
+                let (rig, read) = type("oi ", columns(word), [], online: false)
+                let chosen: String
+                rig.select(read)
+                if retyped {
+                    rig.session.retype()
+                    rig.typeExact(word)
+                    rig.session.leaveExact()
+                } else if read != word {
+                    rig.session.pick(word)
+                }
+                worker.runAll()
+                rig.host.placeCursor(rig.host.text.count)
+                rig.scheduler.advance(0.2)
+                rig.session.hostChanged()
+                chosen = rig.host.text
+                check(chosen.hasSuffix(" " + word), "chosen: \(word) for \(read) (\(chosen))")
+                closer.keys.forEach { rig.tap($0) }
+                worker.runAll()
+                checkEqual(rig.host.text, chosen + closer.text, "chosen: \(word) exactly, \(closer.name)")
+                for next in ["obirgado", "tudo", word] {
+                    rig.touch(columns(next), hand: &hand)
+                    if hand.next() < 0.5 { worker.runAll() }
+                    rig.tap(.space)
+                    worker.runAll()
+                    check(rig.host.text.hasPrefix(chosen + closer.text), "chosen: \(word) exactly, read on (\(rig.host.text))")
+                }
+                again.append(String(rig.host.text.split(separator: " ").last ?? ""))
+            }
+        }
+        print("chosen: the keys of \(word) typed again after it was chosen, read as \(Set(again).sorted().joined(separator: ", ")) (\(again.filter { $0 == word }.count) of \(again.count) exactly)")
     }
     // a word the person chose, one slip away from a common one: never changed, with the PC or without
     for online in [false, true] {
@@ -828,10 +1168,15 @@ func testReportedSlips(engine: (DecodeWorker) -> LocalEngine) {
 /// some words, with and without the corrector, and touched right.
 func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
     let path = repoRoot.appendingPathComponent("tools/ptbr/tweets-test.txt")
-    let tweets = ((try? String(contentsOf: path, encoding: .utf8)) ?? "").split(separator: "\n").dropFirst().map { line in
-        line.split(separator: " ").map { $0.lowercased().filter(\.isLetter) }
-            .filter { NaimerColumns.signature(for: $0)?.count == $0.count }
-    }.filter { $0.count >= 4 }.prefix(60)
+    let file: String = (try? String(contentsOf: path, encoding: .utf8)) ?? ""
+    let lines = file.split(separator: "\n").dropFirst()
+    let sentences: [[String]] = lines.map { (line: Substring) -> [String] in
+        let words: [String] = line.split(separator: " ").map { (token: Substring) -> String in
+            token.lowercased().filter(\.isLetter)
+        }
+        return words.filter { NaimerColumns.signature(for: $0)?.count == $0.count }
+    }
+    let tweets = sentences.filter { $0.count >= 4 }.prefix(60)
     check(tweets.count == 60, "tiny typos: the tweets")
 
     struct Result {

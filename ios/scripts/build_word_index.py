@@ -37,6 +37,10 @@ MAGIC = b"NMPT"
 VERSION = 2
 MAX_WORDS_PER_GROUP = 12
 MAX_WORD_BYTES = 255
+# A word seen this often is one people write (TypoCorrector.commonEnough).
+COMMON_ENOUGH = 200
+# A form without the dictionary's accents, or with others, is a slip of the dictionary's when that is this much commoner.
+SLIP_OF = 20
 
 # Column order: QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P (the ten home-row keys of the PC keyboard).
 COLUMN = {}
@@ -100,14 +104,19 @@ def read_word_list(path):
 
 
 def build_groups(freq, dictionary, misspelled):
-    dict_folds = {fold(w) for w in dictionary}
+    dict_folds = {}  # word of the dictionary without its accents -> the most any of them is seen
+    for word in dictionary:
+        key = fold(word)
+        dict_folds[key] = max(dict_folds.get(key, 0), freq.get(word, 0))
     entries = {}  # word -> (frequency, is_dictionary)
 
     for word, count in freq.items():
         if word in misspelled:
             continue
-        if word not in dictionary and fold(word) in dict_folds:
-            # An accent/spelling slip of a dictionary word ("voçê" next to "você"): keep the real one.
+        if word not in dictionary and (count < COMMON_ENOUGH or count * SLIP_OF < dict_folds.get(fold(word), 0)) \
+                and fold(word) in dict_folds:
+            # An accent/spelling slip of a dictionary word ("voçê" next to "você"): keep the real one. One people write
+            # as much ("nós" next to "nos", "véi" next to "vei") is a word of its own.
             continue
         entries[word] = (count, False)
 
@@ -130,7 +139,9 @@ def build_groups(freq, dictionary, misspelled):
         groups.setdefault(sig, []).append((word, count, is_dict))
 
     for sig, items in groups.items():
-        items.sort(key=lambda item: (not item[2], -item[1], item[0]))
+        # the dictionary's words people write, then any other by how often they write it: a chat spelling (blz, vcs)
+        # before a word of the dictionary hardly anyone writes
+        items.sort(key=lambda item: (not (item[2] and item[1] >= COMMON_ENOUGH), -item[1], item[0]))
         groups[sig] = [(word, count) for word, count, _ in items[:MAX_WORDS_PER_GROUP]]
     return groups
 
@@ -179,8 +190,8 @@ def main():
     args = ap.parse_args()
     misspelled_files = args.misspelled
     if misspelled_files is None:
-        misspelled_files = [os.path.join(data_dir, "misspelled-casual.tsv"),
-                            os.path.join(data_dir, "misspelled-formal.tsv")]
+        # not misspelled-formal.tsv: it is this list and the chat spellings (vc, blz, kkkk), which people do write
+        misspelled_files = [os.path.join(data_dir, "misspelled-casual.tsv")]
 
     freq = read_frequencies(args.casual)
     dictionary = read_word_list(args.dictionary)

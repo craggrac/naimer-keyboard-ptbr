@@ -54,7 +54,7 @@ struct WordIndex {
     }
 
     /// Real PT-BR words sharing the selected word's column signature, excluding the selected spelling itself,
-    /// best (dictionary words, then frequency) first.
+    /// best (dictionary words people write, then frequency) first.
     func alternatives(for selected: String, limit: Int = 8) -> [String] {
         guard limit > 0 else { return [] }
         let trimmed = selected.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,7 +63,8 @@ struct WordIndex {
         return Array(entries(Array(signature.utf8)).lazy.map(\.word).filter { $0 != wanted }.prefix(limit))
     }
 
-    /// The words of a signature (NaimerColumns.signature's characters), dictionary words first, then by count.
+    /// The words of a signature (NaimerColumns.signature's characters): the dictionary's that people write first, then
+    /// by count (chat spellings, names, words hardly anyone writes).
     func entries(_ signature: [UInt8]) -> [Entry] {
         data.withUnsafeBytes { raw in
             guard let group = find(signature, raw), var at = start(of: group, raw) else { return [] }

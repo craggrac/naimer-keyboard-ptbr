@@ -52,6 +52,9 @@ struct TypoCorrector {
         let overSeen: Double
         /// Than the next word with other keys, or a word typed with a key repeated on purpose.
         let overNext: Double
+        /// For a word with the column beside in place of one typed: than any word that keeps every key typed, one missed
+        /// inside it, by the counts alone.
+        let overKept: Double
         /// Than the next word with the same keys (which matters only where no decoder reads them again).
         let overTwin: Double
     }
@@ -67,7 +70,8 @@ struct TypoCorrector {
     // How much likelier (log) the correction has to be. Chosen on 3,000 subtitle lines the trigram was not made from, a
     // random slip put in each word of four letters or more. On 20,000 others: 48% of the slips corrected (41% by the
     // counts alone; a third of them spell another word people write), one in 200 as another word, and under one in 1,000
-    // of the words typed changed, nearly all slips of the text itself.
+    // of the words typed changed, nearly all slips of the text itself. Asking overNext of overKept too takes 0.5 points
+    // from the slips corrected and one in seven of the wrong words.
     /// Than a rare word with the keys typed, by the counts alone or after the words before: one of them is enough. The
     /// list has slips of its own, seen a few times, and the trigram gives any word it has seen a floor: after words it
     /// seldom saw before the one meant, only the counts tell the two apart.
@@ -94,7 +98,8 @@ struct TypoCorrector {
         guard let judged = judge(typed, after: line, context: context) else { return nil }
         guard judged.best.score >= Self.unlisted(keys: typed.count),
               judged.overSeen >= Self.overTyped.counts || judged.overTyped >= Self.overTyped.trigram,
-              judged.overNext >= Self.overNext, reread || judged.overTwin >= Self.overTwin else { return nil }
+              min(judged.overNext, judged.overKept) >= Self.overNext,
+              reread || judged.overTwin >= Self.overTwin else { return nil }
         return judged.best
     }
 
@@ -116,10 +121,19 @@ struct TypoCorrector {
         let best = found[0]
         func over(_ other: Double?) -> Double { best.score - (other ?? -.infinity) }
         let next = found.first { $0.signature != best.signature }?.score
+        // the trigram knows few words after the ones before: one it has seen there buries one it has not, though the
+        // keys say nothing against it (o tecldo: tecido, with a key changed, or teclado, with all of them)
+        let kept = best.slip != .beside ? nil : found.filter { Self.keeps(typed, $0) }.map(\.count).max()
         return Judgement(best: best, overTyped: over(asTyped.map { likely($0.word, $0.count) }.max()),
                          overSeen: asTyped.map { seen(best.count) + best.slip.log - seen($0.count) }.min() ?? .infinity,
                          overNext: over((drawn.map { likely($0.word, $0.count) + Self.drawn } + [next].compactMap { $0 }).max()),
+                         overKept: kept.map { log(best.count / $0) } ?? .infinity,
                          overTwin: over(found.dropFirst().first { $0.signature == best.signature }?.score))
+    }
+
+    /// `meant` has every key of `typed`, in order, and one more inside.
+    private static func keeps(_ typed: [UInt8], _ meant: Reading) -> Bool {
+        meant.slip == .missed && meant.signature.first == typed.first && meant.signature.last == typed.last
     }
 
     /// The words the keys typed are with one key repeated on purpose, the last letter or last vowel drawn out (nãoo,
@@ -154,16 +168,23 @@ struct TypoCorrector {
     // ---- offering
 
     /// What to offer for a selected word: the words with its keys and the likeliest ones one slip away, which come first
-    /// when they are likelier than the word itself.
+    /// when they are likelier than the word itself. A word that keeps every key typed goes before one that changes a key
+    /// and is not far likelier.
     func alternatives(for selected: String, limit: Int = 8) -> [String] {
         let same = index.alternatives(for: selected, limit: limit)
         let word = selected.precomposedStringWithCanonicalMapping.lowercased()
         guard let typed = NaimerColumns.signature(for: word).map({ Array($0.utf8) }),
               (3...Self.lengths.upperBound).contains(typed.count), !typed.contains(UInt8(ascii: "-")) else { return same }
-        let near = neighbours(typed, atLeast: Self.commonEnough).sorted { $0.score > $1.score }.prefix(Self.offered)
+        var near = neighbours(typed, atLeast: Self.commonEnough).sorted { $0.score > $1.score }
+        if let first = near.first, first.slip == .beside, let kept = near.firstIndex(where: { Self.keeps(typed, $0) }),
+           log(first.count / near[kept].count) < Self.overNext {
+            near.insert(near.remove(at: kept), at: 0)
+        }
+        near = Array(near.prefix(Self.offered))
         let count = index.entries(typed).first { $0.word == word }?.count ?? 0
-        let likelier = near.prefix { $0.score > log((count + 0.1) / index.total) }.map(\.word)
-        let others = near.dropFirst(likelier.count).map(\.word)
+        let itself = log((count + 0.1) / index.total)
+        let likelier = near.filter { $0.score > itself }.map(\.word)
+        let others = near.filter { $0.score <= itself }.map(\.word)
         return Array((likelier + same.prefix(max(0, limit - near.count)) + others).prefix(limit))
     }
 

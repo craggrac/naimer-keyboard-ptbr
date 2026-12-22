@@ -89,15 +89,25 @@ entrar). Depois de `.` `:` `/` `-` `@` ele espera o espaço ou o ⏎, porque pod
 - **Quando troca sozinho:** só se ninguém escreve o que foi digitado, e uma única palavra comum, a um erro de
   distância, é muito mais provável ali. Conta quanto se usa cada palavra e, se o build traz o modelo, as duas palavras
   anteriores. Repetir a última letra ou vogal (testee, nãoo) conta como de propósito, a não ser que outra palavra seja
-  muito mais provável (coiaas → coisas).
+  muito mais provável (coiaas → coisas). Uma palavra que troca uma das teclas digitadas também precisa ser muito mais
+  usada que qualquer outra que aproveite todas elas e só tenha uma a mais no meio: por isso "o tecldo" não vira "o
+  tecido". Fica como está, e "teclado" é a primeira opção ao selecionar.
 - **Apagar logo depois** desfaz a troca: volta a palavra como foi digitada, com o espaço. O apagar seguinte apaga
-  normalmente, e essa sequência de teclas não é mais corrigida até o iOS fechar o teclado.
+  normalmente, e essa sequência de teclas não é mais corrigida até o iOS fechar o teclado. Começar outra palavra e
+  fechá-la encerra a chance de desfazer.
+- **Apagar antes de a troca aparecer** (o PC ainda não respondeu ao espaço, ou o ⏎ ainda espera o modelo) cancela o
+  espaço, o sinal ou o ⏎, e a palavra fica aberta, sem troca. O que você digita em seguida entra na ordem. Se o campo
+  mudou nesse meio-tempo, nada disso mexe no novo.
 - **Na dúvida,** ele não mexe. Selecione a palavra: as que estão a um erro de distância aparecem entre as alternativas.
 - **Se ele trocou pela palavra errada** e você já seguiu digitando, selecione-a: as outras palavras que aquelas teclas
   podiam ser vêm primeiro. Escolher uma delas também impede que essa sequência de teclas seja trocada de novo.
-- **O que fica como está:** palavras e gírias que as pessoas usam, risadas (kkkk, hahaha), letras esticadas (nãoo,
+- **O que o corretor não toca:** palavras e gírias que as pessoas usam, risadas (kkkk, hahaha), letras esticadas (nãoo,
   muuuito), nomes com maiúscula no meio da frase, siglas, endereços, @, #, números, palavras com hífen ou com letra
   acentuada do 123, as que você escolheu ou redigitou à mão, e tudo o que sai do ABC ou do modo literal.
+- **Gírias com as teclas de outra palavra:** vc, vê e fé são as mesmas teclas, e blz e boa também. Nada no toque diz
+  qual você quis: quem escolhe é o PC ou o modelo do iPhone, e ele pode errar. Selecione a palavra: a gíria está entre as
+  alternativas. A que você escolhe ou redigita fica exatamente assim, com qualquer coisa digitada depois. Digitadas de
+  novo, as mesmas teclas tendem a voltar como a sua escolha, mas isso não é garantido.
 - **Limites:** um erro que forma outra palavra comum não é corrigido, nem dois erros na mesma palavra. Um nome raro em
   minúsculas pode ser trocado: apague para desfazer. Enviar pelo botão do app, sem espaço nem ⏎, não fecha a palavra.
 - **Com o PC,** só o campo muda. O PC continua com a palavra que ele digitou, as respostas que já vinham são encaixadas

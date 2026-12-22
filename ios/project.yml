@@ -63,7 +63,6 @@ targets:
           - $(SRCROOT)/../decoder/lang/pt/words-casual.tsv
           - $(SRCROOT)/../decoder/lang/pt/dictionary.txt
           - $(SRCROOT)/../decoder/lang/pt/misspelled-casual.tsv
-          - $(SRCROOT)/../decoder/lang/pt/misspelled-formal.tsv
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ptbr-index.bin
         basedOnDependencyAnalysis: false

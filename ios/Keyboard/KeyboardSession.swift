@@ -20,7 +20,8 @@
 // A slip of the thumb in a word (TypoCorrector.swift) is corrected as the word is closed by a space, a mark or return
 // (before the return is typed), on the phone, whoever reads the columns: with the PC, in the field alone (PCLine moves
 // its later answers); on the iPhone, in the keys of the run, which the decoder reads again. A backspace right after it
-// puts the word back as typed, and those keys are left alone from then on.
+// puts the word back as typed, and those keys are left alone from then on. One typed before what closed the word was
+// answered (by the PC, or by the decoder a return waits for) takes that back: the word is open again, never corrected.
 import Foundation
 
 enum PCKey {
@@ -144,7 +145,10 @@ final class KeyboardSession {
 
     private var nextID: Int
     private var pending: [Int: Pending] = [:]
-    private var afterPending: [() -> Void] = []
+    /// What waits for the keys sent to be answered, in order, and what each types.
+    private var afterPending: [(edit: Edit, run: () -> Void)] = []
+    /// What the rest of them type, while one of them runs.
+    private var behind: [Edit] = []
     private var epoch = 0 {
         didSet { undo = nil }
     }
@@ -422,7 +426,7 @@ final class KeyboardSession {
                 return
             }
             acceptPosts = true
-            typeOwn(item.own)
+            typeOwn(item.own, key: id)
         case "edit":
             guard let text = pcText(text, replacing: d, typing: then ? nil : item.own) else {
                 refused(typing: item.literal)
@@ -438,8 +442,9 @@ final class KeyboardSession {
             }
             acceptPosts = true
             if then {
-                typeOwn(item.own)
-            } else if case let .text(own) = item.own, let closer = own.first, ClosedWord.closes(closer), text.last == closer {
+                typeOwn(item.own, key: id)
+            } else if case let .text(own) = item.own, let closer = own.first, ClosedWord.closes(closer), text.last == closer,
+                      !takenBack(id) {
                 undo = correctWord(before: 1)
             }
         default:
@@ -543,7 +548,14 @@ final class KeyboardSession {
     private func runAfterPending() {
         let work = afterPending
         afterPending.removeAll()
-        for item in work { item() }
+        run(work)
+    }
+
+    private func run(_ work: [(edit: Edit, run: () -> Void)]) {
+        for (index, item) in work.enumerated() {
+            behind = work[(index + 1)...].map(\.edit)
+            item.run()
+        }
     }
 
     /// Types the keys still waiting for the PC as they read here, in order, if the field is still as they left it.
@@ -571,7 +583,7 @@ final class KeyboardSession {
                 self.resync()
             }
             // after the PC starts over: a key sent before would belong to the run that just ended
-            for item in waiting { item() }
+            run(waiting)
         } else {
             // the PC's run ends where its last answer left the field; the keys it never answered start the iPhone's
             epoch += 1
@@ -650,15 +662,41 @@ final class KeyboardSession {
 
     // ---- slips of the thumb
 
-    /// Types what a key types online: a space, a mark or return corrects the word it closes first.
-    private func typeOwn(_ edit: Edit) {
-        guard case let .text(text) = edit, let closer = text.first, ClosedWord.closes(closer) else {
+    /// Types what the key `id` types online: a space, a mark or return corrects the word it closes first, unless a
+    /// backspace typed since takes it back.
+    private func typeOwn(_ edit: Edit, key id: Int) {
+        guard case let .text(text) = edit, let closer = text.first, ClosedWord.closes(closer), !takenBack(id) else {
             performLocal(edit)
             return
         }
         let corrected = correctWord(before: 0)
         performLocal(edit)
         undo = corrected.map { Undo(typed: $0.typed, word: $0.word, after: $0.after + [closer], signature: $0.signature) }
+    }
+
+    /// Whether the keys typed after the key `id`, all still waiting, delete the character it types: nobody saw the word
+    /// it closed corrected, and it is open again.
+    private func takenBack(_ id: Int) -> Bool {
+        let sent = pending.keys.filter { $0 > id }.sorted().compactMap { pending[$0]?.own }
+        return Self.takesBack(1, sent + afterPending.map(\.edit) + behind + exactBacklog)
+    }
+
+    /// Whether `edits` ever delete the first of the `count` characters typed before them.
+    private static func takesBack(_ count: Int, _ edits: [Edit]) -> Bool {
+        var left = count
+        for edit in edits {
+            left += length(edit)
+            if left <= 0 { return true }
+        }
+        return false
+    }
+
+    /// Characters `edit` adds to the field.
+    private static func length(_ edit: Edit) -> Int {
+        switch edit {
+        case let .text(text): return text.count
+        case .delete: return -1
+        }
     }
 
     /// Corrects in the field the word the PC's line ends with, `count` characters before the cursor (what closed it).
@@ -691,7 +729,7 @@ final class KeyboardSession {
 
     /// Backspace right after a correction: the word as typed again, what closed it still there. True if it did that.
     private func undoCorrection() -> Bool {
-        guard exact == .off, pending.isEmpty, localBacklog.isEmpty, verifyContext() else { return false }
+        guard pending.isEmpty, localBacklog.isEmpty, verifyContext() else { return false }
         if localRun.epoch == epoch, let was = localRun.undoable {
             let shown = localRun.shown
             localRun.undoCorrection()
@@ -710,6 +748,26 @@ final class KeyboardSession {
             acceptPosts = false
             resync()
         }
+        return true
+    }
+
+    /// Backspace over a correction on show once the keys still waiting for the PC are answered (a letter typed after it
+    /// and its backspace): it takes the correction back then, what is typed next behind it.
+    private func undoOnceAnswered(shifted: Bool) -> Bool {
+        guard let undo, online, !pending.isEmpty, verifyContext() else { return false }
+        let waiting = pending.keys.sorted().compactMap { pending[$0]?.own } + afterPending.map(\.edit)
+        let deleted = -waiting.reduce(0) { $0 + Self.length($1) }
+        guard deleted >= 0, !Self.takesBack(deleted + 1, waiting),
+              (host.before ?? "").dropLast(deleted).hasSuffix(String(undo.word + undo.after)) else { return false }
+        afterPending.append((.delete, { [weak self] in
+            guard let self, !self.undoCorrection() else { return }
+            guard self.online else {
+                self.typeOffline(.delete, [.delete])
+                return
+            }
+            self.sendKey(code: PCKey.delete, mods: shifted ? 1 : 0, own: .delete, literal: .delete, local: [.delete])
+            self.keyUp(PCKey.delete)
+        }))
         return true
     }
 
@@ -1078,7 +1136,7 @@ final class KeyboardSession {
     /// PC's line (it reads the field again from there).
     private func typeHere(_ text: String) {
         guard pending.isEmpty, afterPending.isEmpty else {
-            afterPending.append { [weak self] in self?.typeHere(text) }
+            afterPending.append((.text(text), { [weak self] in self?.typeHere(text) }))
             return
         }
         guard online else {
@@ -1088,7 +1146,7 @@ final class KeyboardSession {
         epoch += 1
         acceptPosts = false
         link.send(["t": "break", "why": "key"])
-        typeOwn(.text(text))
+        typeOwn(.text(text), key: nextID)
         sendAbove()
     }
 
@@ -1111,7 +1169,9 @@ final class KeyboardSession {
         let shifted = takeShift()
         // deleting a selection is the whole key: no repeat into the text before it
         if exact != .waiting, clearSelectionForTyping() { return }
-        if !undoCorrection() { deleteOnce(shifted: shifted, rep: false) }
+        if exact != .off || !undoCorrection() && !undoOnceAnswered(shifted: shifted) {
+            deleteOnce(shifted: shifted, rep: false)
+        }
         deleteRepeat?.cancel()
         deleteRepeat = scheduler.after(Self.repeatDelay) { [weak self] in self?.repeatDelete() }
     }
@@ -1145,7 +1205,7 @@ final class KeyboardSession {
     /// waits too, and is told as pressed and lifted at once (or typed here, if the PC is gone by then).
     private func sendKey(code: UInt16, mods: Int, own: Edit, literal: Edit, local: [LocalInput], rep: Bool = false) {
         guard afterPending.isEmpty else {
-            afterPending.append { [weak self] in
+            afterPending.append((own, { [weak self] in
                 guard let self else { return }
                 guard self.online else {
                     self.typeOffline(literal, local)
@@ -1153,7 +1213,7 @@ final class KeyboardSession {
                 }
                 self.sendKey(code: code, mods: mods, own: own, literal: literal, local: local, rep: rep)
                 if !rep { self.keyUp(code) }
-            }
+            }))
             return
         }
         nextID += 1
@@ -1180,11 +1240,25 @@ final class KeyboardSession {
     /// Characters of the field before the run that the decoder reads as context (the proxy gives a few hundred).
     static let contextLimit = 128
 
-    /// One key for the iPhone's decoder, in order: behind a return still waiting, it waits too. Without `request`, the
-    /// caller asks for the decode once its keys are all in.
+    /// One key for the iPhone's decoder, in order: behind a return still waiting, it waits too, and a delete takes back
+    /// the last one waiting (the return, in the end). Without `request`, the caller asks for the decode once its keys
+    /// are all in.
     private func localInput(_ input: LocalInput, force: Bool = false, request: Bool = true) {
         if !localBacklog.isEmpty, !force {
-            localBacklog.append(input)
+            guard input == .delete else {
+                localBacklog.append(input)
+                return
+            }
+            localBacklog.removeLast()
+            guard localBacklog.isEmpty else { return }
+            localWait?.cancel()
+            localWait = nil
+            if localRun.epoch == epoch, verifyContext() {
+                let shown = localRun.shown
+                localRun.reopen()
+                rewrite(shown, localRun.shown)
+                if request { requestDecode() }
+            }
             return
         }
         if localRun.epoch != epoch {
@@ -1292,7 +1366,9 @@ final class KeyboardSession {
     private func correctLocalWords(ending: Bool) {
         while let closer = localRun.nextCloser(ending: ending) {
             undo = nil
-            guard corrector != nil else { continue }
+            // typed on the normal keyboard while this was read, behind the return too
+            let since = localRun.keys.count - closer + max(localBacklog.count, ending ? 1 : 0)
+            guard corrector != nil, !Self.takesBack(since, exactBacklog) else { continue }
             let head = Array(host.before ?? "").dropLast(localRun.shown.count)
             let text = Array(head) + localRun.shown[..<closer]
             guard let word = ClosedWord(endOf: text, from: head.count) else { continue }

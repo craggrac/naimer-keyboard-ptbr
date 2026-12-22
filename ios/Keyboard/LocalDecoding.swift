@@ -304,6 +304,14 @@ struct LocalRun {
         correction = nil
     }
 
+    /// The return that closed the run's last word was taken back before it was typed: the word is open again, its keys
+    /// as typed.
+    mutating func reopen() {
+        guard looked > keys.count else { return }
+        undoCorrection()
+        looked = keys.count
+    }
+
     private mutating func rewrite(_ range: Range<Int>, keys newKeys: [Character], shown newShown: [Character]) {
         keys.replaceSubrange(range, with: newKeys)
         shown.replaceSubrange(range, with: newShown)

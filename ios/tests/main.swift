@@ -1868,6 +1868,10 @@ if let sharedCorrector { testTypos(corrector: sharedCorrector) }
 
 if let sharedCorrector { testSuggestions(corrector: sharedCorrector) }
 
+// ---- where across its column each key was touched (ios/tests/TouchTests.swift)
+
+if let sharedCorrector { testTouches(corrector: sharedCorrector) }
+
 /// A person's thumb, the same every run: splitmix64 from a seed.
 struct Hand {
     var seed: UInt64
@@ -2191,6 +2195,7 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     testTyposWithTheModel(engine: realEngine)
     testSuggestionsWithTheModel(engine: realEngine)
     testReportedSlips(engine: realEngine)
+    testTouchesWithTheModel(engine: realEngine)
 
     // the PC reading the columns: the trigram alone weighs a correction, the weights stay on disk
     do {
@@ -2459,5 +2464,5 @@ if failures > 0 {
     print("\(failures) test(s) failed")
     exit(1)
 }
-print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, typos, suggestions, "
+print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, typos, suggestions, touches, "
       + "protocol with naimer_linux.py")

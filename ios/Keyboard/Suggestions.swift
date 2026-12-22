@@ -1,5 +1,6 @@
 // The options shown while a word is typed on the ten columns, as over the iPhone's own keys: how it reads now, then the
 // likeliest other words the keys may be, with the same columns (vê and vc, nos and nós) or one slip of the thumb away.
+// Where each key was touched, when it is known, says how likely the column beside is (TouchModel), as for the corrector.
 // They come from the word index and, when the build carries it, the model's word trigram, after the text before the
 // word; nothing is asked of the decoder or the PC, so a key costs a few lookups more. What a touch on one does is the
 // session's (KeyboardSession.swift).
@@ -17,13 +18,14 @@ extension TypoCorrector {
     private static let contextShare = 0.9
     /// Less likely than this there (log), a word is not worth showing: the dictionary's that nobody was seen writing.
     private static let plausible = -22.0
-    /// With fewer keys, one of them changed makes almost any short word.
+    /// With fewer keys, one of them changed makes almost any short word: only one touched near an edge is taken for another.
     private static let slipKeys = 3
 
     /// What to show for the word typed with the columns `typed` after `line`, now read as `reading`: that first, then the
-    /// others, likeliest first, in its case. `chosen`: the word last chosen by hand for these keys, before the others.
-    func suggestions(for reading: String, typed: [UInt8], after line: String, context: WordContext?,
-                     chosen: String? = nil) -> [String] {
+    /// others, likeliest first, in its case. `touches`: where each key was touched (TouchModel's offset, nil for one not
+    /// known), or empty when none is. `chosen`: the word last chosen by hand for these keys, before the others.
+    func suggestions(for reading: String, typed: [UInt8], touches: [Double?] = [], after line: String,
+                     context: WordContext?, chosen: String? = nil) -> [String] {
         let read = reading.lowercased()
         let probability = context?.following(line) ?? { _ in nil }
         var others: [(word: String, score: Double)] = []
@@ -35,15 +37,23 @@ extension TypoCorrector {
         }
         for entry in index.entries(typed) { add(entry.word, entry.count) }
         if (Self.slipKeys...Self.lengths.upperBound).contains(typed.count) {
-            for near in neighbours(typed, atLeast: Self.commonEnough) { add(near.word, near.count, slip: near.slip.log) }
+            for near in neighbours(typed, touches: touches, atLeast: Self.commonEnough) {
+                add(near.word, near.count, slip: near.typing)
+            }
+        } else if typed.count < Self.slipKeys {
+            for near in edges(typed, touches, alone: true, atLeast: Self.commonEnough) {
+                add(near.word, near.count, slip: near.typing)
+            }
         }
         others.sort { $0.score > $1.score }
         var words = [reading]
-        for word in [chosen].compactMap({ $0?.lowercased() }) + others.prefix(Self.suggested).map(\.word) {
-            guard words.count < Self.suggested else { break }
+        // the same word may be there twice, two keys beside also being two swapped
+        func offer(_ word: String) {
             let styled = SelectionWord.styled(word, like: reading)
-            if !words.contains(styled) { words.append(styled) }
+            if words.count < Self.suggested, !words.contains(styled) { words.append(styled) }
         }
+        if let chosen { offer(chosen.lowercased()) }
+        for other in others where words.count < Self.suggested { offer(other.word) }
         return words
     }
 

@@ -170,6 +170,12 @@ struct KeyGrid: Equatable {
         return i
     }
 
+    /// How far a touch at `x` of a slot `width` wide is from the slot's middle, in slots: -0.5 at its left edge, 0.5 at
+    /// its right one (and past them); nil before the keys have a size.
+    static func offset(atX x: CGFloat, slotWidth width: CGFloat) -> Double? {
+        width > 0 ? Double(min(0.5, max(-0.5, x / width - 0.5))) : nil
+    }
+
     func rowTop(_ row: Int) -> CGFloat { faceTop + CGFloat(row) * (rowHeight + splitGap) }
     func rowBottom(_ row: Int) -> CGFloat { rowTop(row) + rowHeight }
     func rowCenterY(_ row: Int) -> CGFloat { rowTop(row) + rowHeight / 2 }

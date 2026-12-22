@@ -24,9 +24,14 @@
 // answered (by the PC, or by the decoder a return waits for) takes that back: the word is open again, never corrected.
 // While a word is typed on the ten columns, up to three readings of it are offered (Suggestions.swift), the one in the
 // field first; they change only once the keys typed are read, and not under a finger. A touch is for the option it began
-// on: lifted, or as soon as another key goes down, it writes that over the word, with a space, and the PC's line or the
-// iPhone's run ends there, so nothing read later changes it. Keys still being read are read first. If the word is not
-// the one touched any more (a key repeated, the cursor or the field moved), the touch does nothing.
+// on: lifted, or as soon as another key goes down, it writes that over the word, with a space. Keys still being read are
+// read first. If the word is not the one touched any more (a key repeated, the cursor or the field moved), the touch does
+// nothing. Only that word is fixed: the ones before it are still read, by the iPhone in its run (LocalRun.choose) or by
+// the PC in its line (PCLine.choose), which knows the word as it read it. The space put after it goes if the very next
+// key is a mark that closes a word (. , ? ! : ; and the closing parenthesis), as on the iPhone's own keyboard; one the
+// person typed never does. The PC is told of that space only with the key after it, so it never sees one that goes.
+// On the iPhone's run the corrector is also told how far across its column each key was touched (never how high); the PC
+// is told nothing of it, and a word the PC read is corrected without it. The options are ranked by it whoever reads.
 import Foundation
 
 enum PCKey {
@@ -54,8 +59,10 @@ protocol TextHost: AnyObject {
 /// A key the person typed (Shift has its own calls).
 enum TypedKey: Equatable {
     /// A letter of a column: on the letter plane, `letter` is the one at the touched row (the literal choice, and the
-    /// fallback if the PC never answers); on the symbols plane, an accented letter.
-    case letter(String, column: Int)
+    /// fallback if the PC never answers); on the symbols plane, an accented letter. `touch`: how far across the column
+    /// from its middle the thumb came down, in columns (-0.5 its left edge, 0.5 its right one), nil when it is not known;
+    /// only the suggestions and the iPhone's typo corrector look at it, and the PC is not told. The height is never given.
+    case letter(String, column: Int, touch: Double? = nil)
     /// A letter of the normal keyboard (ABC), or the accent held on it: typed exactly (Shift makes it a capital).
     case exact(String)
     /// Digits and punctuation: `code` is the PC key (nil: the PC has none, it is typed here), `shift` part of it.
@@ -111,12 +118,15 @@ final class KeyboardSession {
     enum Edit: Equatable {
         case text(String)
         case delete
+        /// The space put after a suggestion, in the field since: the PC is told of it before the key after it.
+        case spaceThere
 
         /// Characters it adds to the field.
         var length: Int {
             switch self {
             case let .text(text): return text.count
             case .delete: return -1
+            case .spaceThere: return 0
             }
         }
 
@@ -125,6 +135,7 @@ final class KeyboardSession {
             switch self {
             case let .text(text): return text.allSatisfy(\.isLetter)
             case .delete: return true
+            case .spaceThere: return false
             }
         }
     }
@@ -185,6 +196,8 @@ final class KeyboardSession {
         let epoch: Int
         let word: [Character]
         let signature: [UInt8]
+        /// Where each of its keys was touched, empty when that is not known.
+        let touches: [Double?]
         let line: String
     }
 
@@ -205,7 +218,10 @@ final class KeyboardSession {
     /// What the rest of them add to the field, while one of them runs.
     private var behind: [Int] = []
     private var epoch = 0 {
-        didSet { undo = nil }
+        didSet {
+            undo = nil
+            places.removeAll()
+        }
     }
     private var expected: Snapshot?
     /// What was typed since the PC's run began (the last "above"): its edits stay within it, and its marks are the 123
@@ -214,12 +230,17 @@ final class KeyboardSession {
     /// The last correction outside the iPhone's run (which keeps its own): the PC's line, or before a return.
     private var undo: Undo?
     private var acceptPosts = false
+    /// The columns of the word the PC is reading and where each was touched, for the suggestions alone.
+    private var places: [(column: UInt8, touch: Double?)] = []
     private var selection: Selection?
     private var open: Open?
     /// The suggestion a finger is on, and the keys typed when it went down.
     private var held: (text: String, epoch: Int, keys: Int)?
     private var keysTyped = 0
     private var suggestionTakenAt: TimeInterval = -1_000_000
+    /// The field ends with the space a suggestion put there, and nothing was typed nor moved since: a mark typed now takes
+    /// its place.
+    private var ownSpace = false
     private var exact: Exact = .off
     /// Keys of the normal keyboard typed while it is `waiting`, in order.
     private var exactBacklog: [Edit] = []
@@ -335,6 +356,7 @@ final class KeyboardSession {
         exactBacklog.removeAll()
         if exact == .waiting { exact = .on }
         corrected = nil
+        ownSpace = false
         acceptPosts = false
         expected = snapshot()
         line = PCLine()
@@ -364,6 +386,7 @@ final class KeyboardSession {
     func disappear() {
         visible = false
         held = nil
+        ownSpace = false
         releaseAll()
         cancelPending()
         learnCorrected()
@@ -491,6 +514,7 @@ final class KeyboardSession {
             }
             acceptPosts = true
             typeOwn(item.own, key: id)
+            notePlace(item)
         case "edit":
             guard let text = pcText(text, replacing: d, typing: then ? nil : item.own) else {
                 refused(typing: item.literal)
@@ -500,19 +524,38 @@ final class KeyboardSession {
                 externalChange()
                 return
             }
-            guard replaceLocal(d, text) else {
+            guard replaceLocal(d, text, closed: then && !item.own.keepsWordOpen, space: !then && item.own == .spaceThere) else {
                 refused(typing: item.literal)
                 return
             }
             acceptPosts = true
+            notePlace(item)
             if then {
                 typeOwn(item.own, key: id)
             } else if case let .text(own) = item.own, let closer = own.first, ClosedWord.closes(closer), text.last == closer,
                       !takenBack(id) {
                 undo = correctWord(before: 1)
             }
+        case _ where item.own == .spaceThere:
+            // the PC did not take the space, and the field has it
+            refused(typing: item.literal)
         default:
             acceptPosts = true
+        }
+    }
+
+    /// The PC read the key of `item`: where it was touched, kept while its word is open.
+    private func notePlace(_ item: Pending) {
+        switch item.own {
+        case .delete:
+            _ = places.popLast()
+        case let .text(text) where item.own.keepsWordOpen:
+            guard let letter = text.lowercased().first, let column = NaimerColumns.column(for: letter) else { return }
+            var place: Double?
+            if case let .key(_, _, _, touch)? = item.local.first { place = touch }
+            places.append((UInt8(48 + column), place))
+        case .text, .spaceThere:
+            places.removeAll()
         }
     }
 
@@ -531,7 +574,8 @@ final class KeyboardSession {
             externalChange()
             return
         }
-        if !replaceLocal(d, text) { refused(typing: nil) }
+        // a letter typed on a word chosen ends the line first (sendKey)
+        if !replaceLocal(d, text, closed: true) { refused(typing: nil) }
     }
 
     /// The PC's `text` for the last `d` characters of its run (and the key answered, `typing` what it types), as the
@@ -661,6 +705,7 @@ final class KeyboardSession {
     }
 
     private func externalChange() {
+        ownSpace = false
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -689,15 +734,17 @@ final class KeyboardSession {
         case .delete:
             host.deleteBackward()
             _ = line.replace(1, "")
+        case .spaceThere:
+            line.takeSpace()
         }
         applying = false
         noteLocalEdit()
     }
 
     /// The PC's change: delete `d` characters before the cursor, type `text`. Never past the start of its run, nor into
-    /// a corrected word.
-    private func replaceLocal(_ d: Int, _ text: String) -> Bool {
-        guard let change = line.replace(d, text) else { return false }
+    /// a corrected word or one chosen by hand (`closed`, `space`: PCLine.replace).
+    private func replaceLocal(_ d: Int, _ text: String, closed: Bool = false, space: Bool = false) -> Bool {
+        guard let change = line.replace(d, text, closed: closed, space: space) else { return false }
         applying = true
         for _ in 0..<change.delete { host.deleteBackward() }
         if !change.insert.isEmpty { host.insert(change.insert) }
@@ -774,10 +821,11 @@ final class KeyboardSession {
     }
 
     /// What `word` of `text` was meant to be, if that is sure enough: its columns, and its spelling in the word's case.
-    private func correction(of word: ClosedWord, in text: [Character],
+    /// `touches`: where its keys were touched, empty if that is not known.
+    private func correction(of word: ClosedWord, touches: [Double?] = [], in text: [Character],
                             reread: Bool) -> (signature: [UInt8], text: [Character])? {
         guard let corrector, !profile.protects(word.signature),
-              let meant = corrector.correction(for: word.signature,
+              let meant = corrector.correction(for: word.signature, touches: touches,
                                                after: String(text[..<word.range.lowerBound].suffix(Self.contextLimit)),
                                                context: local?.context, reread: reread) else { return nil }
         return (meant.signature, Array(SelectionWord.styled(meant.word, like: String(text[word.range]))))
@@ -860,6 +908,8 @@ final class KeyboardSession {
 
     private func startSelection(_ selected: String) {
         learnCorrected()
+        ownSpace = false
+        line = PCLine()
         // keys of the normal keyboard still waiting were typed before the selection: they must not replace it
         exactBacklog.removeAll()
         cancelPending()
@@ -922,10 +972,10 @@ final class KeyboardSession {
         guard let now = openWord() else { return [] }
         open = now
         if now == was { return nil }
-        let words = corrector.suggestions(for: String(now.word), typed: now.signature, after: now.line,
+        let words = corrector.suggestions(for: String(now.word), typed: now.signature, touches: now.touches, after: now.line,
                                           context: local?.context, chosen: profile.word(for: now.signature))
-        let sameKeys = was.map { $0.epoch == epoch && $0.signature == now.signature && $0.line == now.line } ?? false
-        return sameKeys ? TypoCorrector.steady(words, over: suggestions) : words
+        guard let was, was.epoch == epoch, was.signature == now.signature, was.touches == now.touches else { return words }
+        return was.line == now.line ? TypoCorrector.steady(words, over: suggestions) : words
     }
 
     /// The word before the cursor, if every letter of it was typed on the columns since the PC's line or the iPhone's run
@@ -936,9 +986,16 @@ final class KeyboardSession {
         let head = expected.before.suffix(typed.count + Self.contextLimit).dropLast(typed.count)
         let text = Array(head) + typed
         guard let word = ClosedWord(openAt: text, from: head.count),
-              TypoCorrector.lengths.upperBound >= word.signature.count,
-              online || !localRun.pinned[(word.range.lowerBound - head.count)...].contains(true) else { return nil }
-        return Open(epoch: epoch, word: Array(text[word.range]), signature: word.signature,
+              TypoCorrector.lengths.upperBound >= word.signature.count else { return nil }
+        let start = word.range.lowerBound - head.count
+        var touches: [Double?] = []
+        if online {
+            if places.map(\.column) == word.signature { touches = places.map(\.touch) }
+        } else {
+            guard !localRun.pinned[start...].contains(true) else { return nil }
+            touches = Array(localRun.touches[start...])
+        }
+        return Open(epoch: epoch, word: Array(text[word.range]), signature: word.signature, touches: touches,
                     line: String(text[..<word.range.lowerBound].suffix(Self.contextLimit)))
     }
 
@@ -973,7 +1030,7 @@ final class KeyboardSession {
         if isLocal {
             localInput(.suggestion(word))
         } else if pending.isEmpty, afterPending.isEmpty {
-            write(word)
+            write(word, inRun: false)
         } else {
             let letters = (host.before ?? "").reversed().prefix { $0.isLetter }.count
             let typed = pending.values.reduce(letters) { $0 + $1.own.length } + afterPending.reduce(0) { $0 + $1.length }
@@ -981,24 +1038,59 @@ final class KeyboardSession {
         }
     }
 
-    /// `word` and a space in place of the letters before the cursor, chosen by hand: whoever reads the next keys starts
-    /// from there, and the same keys are read as it, or left as they are, from then on.
-    private func write(_ word: String) {
+    /// `word` and a space in place of the letters before the cursor, chosen by hand: whoever reads the next keys leaves it
+    /// and goes on reading the words before it, and the same keys are read as it, or left as they are, from then on.
+    /// `inRun`: it is the last word of the iPhone's run, not of the PC's line.
+    private func write(_ word: String, inRun: Bool) {
         guard verifyContext() else {
             externalChange()
             return
         }
         let typed = Array((host.before ?? "").reversed().prefix { $0.isLetter }.reversed())
         guard !typed.isEmpty else { return }
-        rewrite(typed, Array(word) + " ")
-        if String(typed) != word {
+        let chosen = Array(word)
+        rewrite(typed, chosen + " ")
+        if typed != chosen {
             profile.learn(word.lowercased())
         } else if let corrector, let signature = NaimerColumns.signature(for: word).map({ Array($0.utf8) }), !corrector.knows(signature) {
             profile.keep(signature)
         }
+        undo = nil
+        ownSpace = true
+        if inRun {
+            if localRun.choose(chosen, over: typed.count) { return }
+        } else if link.isReady, line.choose(chosen, over: typed.count) {
+            return
+        }
+        // the word began before the run or the line (another one read its first keys): the next one starts after it
         epoch += 1
         acceptPosts = false
         resync()
+    }
+
+    /// `edit` is typed now: whether the space a suggestion put right before the cursor goes for it, a mark. Asked once,
+    /// by the first key after the suggestion.
+    private func takesOwnSpace(_ edit: Edit) -> Bool {
+        guard ownSpace else { return false }
+        ownSpace = false
+        guard case let .text(text) = edit, ClosedWord.takesSpace(text), verifyContext() else { return false }
+        return host.before?.last == " "
+    }
+
+    /// The space a suggestion put, which the PC was not told of, goes from the field.
+    private func dropSpaceThere() {
+        line.dropSpace()
+        applying = true
+        host.deleteBackward()
+        applying = false
+        noteLocalEdit()
+    }
+
+    /// The PC is told of the space a suggestion put, in the field already, if it was not yet: another key is typed after it.
+    private func tellSpaceThere() {
+        guard line.spaced, pending.isEmpty else { return }
+        send(code: PCKey.space, mods: 0, own: .spaceThere, literal: .spaceThere, local: [], rep: false)
+        keyUp(PCKey.space)
     }
 
     // ---- the strip and the normal keyboard
@@ -1013,6 +1105,7 @@ final class KeyboardSession {
         cancelPending()
         epoch += 1
         acceptPosts = false
+        ownSpace = false
         self.selection = nil
         applying = true
         host.insert(word.prefix + SelectionWord.styled(candidate, like: word.token) + word.suffix)
@@ -1107,10 +1200,11 @@ final class KeyboardSession {
         let selected = hostSelection
         if selected.isEmpty {
             noteCorrected(edit)
-            performLocal(edit)
+            typeLiterally(edit)
             return
         }
         learnCorrected()
+        ownSpace = false
         selection = nil
         applying = true
         switch edit {
@@ -1125,10 +1219,18 @@ final class KeyboardSession {
             }
         case .delete:
             host.deleteBackward()
+        case .spaceThere:
+            break
         }
         applying = false
         line = PCLine()
         noteLocalEdit()
+    }
+
+    /// A key that types itself, with no PC and no decoder.
+    private func typeLiterally(_ edit: Edit) {
+        if takesOwnSpace(edit) { performLocal(.delete) }
+        performLocal(edit)
     }
 
     private static func isWord(_ text: String) -> Bool {
@@ -1161,8 +1263,8 @@ final class KeyboardSession {
         takeSuggestion()
         keysTyped += 1
         switch key {
-        case let .letter(letter, column):
-            letterDown(letter, column: column)
+        case let .letter(letter, column, touch):
+            letterDown(letter, column: column, touch: touch)
         case let .exact(letter):
             let shifted = takeShift()
             if exact != .off { exactDown(.text(shifted ? letter.uppercased() : letter)) }
@@ -1180,7 +1282,7 @@ final class KeyboardSession {
 
     func release(_ key: TypedKey) {
         switch key {
-        case let .letter(_, column):
+        case let .letter(_, column, _):
             keyUp(NaimerColumns.pcCodes[column])
         case .exact:
             break
@@ -1204,6 +1306,8 @@ final class KeyboardSession {
         shiftsHeld.insert(code)
         shiftAlone = shiftsHeld.count == 1
         if online {
+            // both Shift keys held are a gesture: a key told between them would break it
+            tellSpaceThere()
             link.send(["t": "shift", "code": Int(code), "down": true, "time": scheduler.now])
             pcShiftSent.insert(code)
         }
@@ -1234,6 +1338,7 @@ final class KeyboardSession {
     private func clearSelectionForTyping() -> Bool {
         guard !hostSelection.isEmpty else { return false }
         learnCorrected()
+        ownSpace = false
         cancelPending()
         epoch += 1
         acceptPosts = false
@@ -1246,7 +1351,7 @@ final class KeyboardSession {
         return true
     }
 
-    private func letterDown(_ letter: String, column: Int) {
+    private func letterDown(_ letter: String, column: Int, touch: Double?) {
         let shifted = takeShift()
         let typed = shifted ? letter.uppercased() : letter
         if exact != .off {
@@ -1254,7 +1359,7 @@ final class KeyboardSession {
             return
         }
         _ = clearSelectionForTyping()
-        let inputs = letterInputs(letter, typed: typed, column: column, shifted: shifted)
+        let inputs = letterInputs(letter, typed: typed, column: column, shifted: shifted, touch: touch)
         guard online else {
             typeOffline(.text(typed), inputs)
             local?.prepareContext()
@@ -1273,12 +1378,12 @@ final class KeyboardSession {
 
     /// A letter for the iPhone's decoder: its column's key (shifted: upper case) showing the letter touched, or, for an
     /// accented letter of the 123 plane, the letter itself, kept as typed.
-    private func letterInputs(_ letter: String, typed: String, column: Int, shifted: Bool) -> [LocalInput] {
+    private func letterInputs(_ letter: String, typed: String, column: Int, shifted: Bool, touch: Double?) -> [LocalInput] {
         guard NaimerColumns.columnLetters[column].contains(letter), let shown = typed.first else {
             return LocalInput.pinned(typed)
         }
         let key = LocalRun.columnKeys[column]
-        return [.key(shifted ? Character(key.uppercased()) : key, shown: shown, pinned: false)]
+        return [.key(shifted ? Character(key.uppercased()) : key, shown: shown, pinned: false, touch: touch)]
     }
 
     private func symbolDown(_ text: String, code: UInt16?, shift: Bool) {
@@ -1317,6 +1422,10 @@ final class KeyboardSession {
         epoch += 1
         acceptPosts = false
         link.send(["t": "break", "why": "key"])
+        if takesOwnSpace(.text(text)) {
+            performLocal(.delete)
+            line = PCLine()
+        }
         typeOwn(.text(text), key: nextID)
         sendAbove()
     }
@@ -1369,7 +1478,7 @@ final class KeyboardSession {
         if isLocal {
             local.forEach { localInput($0) }
         } else {
-            performLocal(edit)
+            typeLiterally(edit)
         }
     }
 
@@ -1388,6 +1497,31 @@ final class KeyboardSession {
             })
             return
         }
+        if ownSpace, line.spaced, pending.isEmpty {
+            // the PC knows nothing of the space: it goes without a word to it
+            if own == .delete, verifyContext() {
+                ownSpace = false
+                dropSpaceThere()
+                return
+            }
+            if takesOwnSpace(own) { dropSpaceThere() }
+        } else if case let .text(text) = own, ownSpace, ClosedWord.takesSpace(text) {
+            // the PC has it in its line, or in the text before it: the mark ends both
+            typeHere(text)
+            return
+        }
+        ownSpace = false
+        tellSpaceThere()
+        if pending.isEmpty, own.keepsWordOpen, line.endsCorrected(after: 0) {
+            // the space after a word chosen was deleted, and that word is typed on or into: the PC reads it as it is
+            epoch += 1
+            acceptPosts = false
+            resync()
+        }
+        send(code: code, mods: mods, own: own, literal: literal, local: local, rep: rep)
+    }
+
+    private func send(code: UInt16, mods: Int, own: Edit, literal: Edit, local: [LocalInput], rep: Bool) {
         nextID += 1
         let id = nextID
         let timeout = scheduler.after(Self.answerWait) { [weak self] in self?.timedOut(id) }
@@ -1413,8 +1547,8 @@ final class KeyboardSession {
     static let contextLimit = 128
 
     /// One key for the iPhone's decoder, in order: behind a return or a suggestion still waiting, it waits too, and a
-    /// delete takes back the last one waiting (the return or the suggestion, in the end). Without `request`, the caller asks for the decode once its keys
-    /// are all in.
+    /// delete takes back the last one waiting (the return or the suggestion, in the end). Without `request`, the caller
+    /// asks for the decode once its keys are all in.
     private func localInput(_ input: LocalInput, force: Bool = false, request: Bool = true) {
         if !localBacklog.isEmpty, !force {
             guard input == .delete else {
@@ -1442,17 +1576,23 @@ final class KeyboardSession {
             startLocalRun()
         }
         switch input {
-        case let .key(key, shown, pinned):
+        case let .key(key, shown, pinned, touch):
+            if takesOwnSpace(.text(String(shown))) {
+                performLocal(.delete)
+                localRun.removeLast()
+            }
             performLocal(.text(String(shown)))
-            localRun.append(key, shown: shown, pinned: pinned)
+            localRun.append(key, shown: shown, pinned: pinned, touch: touch)
             if request { requestDecode() }
         case .delete:
+            ownSpace = false
             performLocal(.delete)
             if !localRun.keys.isEmpty {
                 localRun.removeLast()
                 if request { requestDecode() }
             }
         case .enter:
+            ownSpace = false
             if !force, localRun.settled { correctLocalWords(ending: true) }
             if force || localRun.settled {
                 let last = localRun.undoable
@@ -1466,8 +1606,13 @@ final class KeyboardSession {
                 waitLocally(.enter, request: request)
             }
         case let .suggestion(word):
-            // the words before it are read first: nothing changes them once it is written
-            if force || localRun.settled { write(word) } else { waitLocally(input, request: request) }
+            // its last letters are read first: what showed may not be the whole word
+            if force || localRun.settled {
+                write(word, inRun: true)
+                if request { requestDecode() }
+            } else {
+                waitLocally(input, request: request)
+            }
         }
     }
 
@@ -1488,15 +1633,16 @@ final class KeyboardSession {
         localRun = LocalRun(epoch: epoch, serial: runSerial)
     }
 
-    /// Types a waiting return or suggestion and the keys behind it once its run is decoded (or, forced, as it is now), then asks for one
-    /// decode of them (`request`: not when the run ends right after, as the PC or the normal keyboard takes over).
+    /// Types a waiting return or suggestion and the keys behind it once its run is decoded (or, forced, as it is now), then
+    /// asks for one decode of them (`request`: not when the run ends right after, as the PC or the normal keyboard takes
+    /// over: none of them waits again then).
     private func drainLocalBacklog(force: Bool, request: Bool = true) {
         guard !localBacklog.isEmpty, force || localRun.epoch != epoch || localRun.settled else { return }
         localWait?.cancel()
         localWait = nil
         let items = localBacklog
         localBacklog.removeAll()
-        for (index, item) in items.enumerated() { localInput(item, force: index == 0, request: false) }
+        for (index, item) in items.enumerated() { localInput(item, force: index == 0 || !request, request: false) }
         if request { requestDecode() }
     }
 
@@ -1555,7 +1701,8 @@ final class KeyboardSession {
             guard let word = ClosedWord(endOf: text, from: head.count) else { continue }
             let range = (word.range.lowerBound - head.count)..<(word.range.upperBound - head.count)
             guard !localRun.pinned[range].contains(true),
-                  let meant = correction(of: word, in: text, reread: true) else { continue }
+                  let meant = correction(of: word, touches: Array(localRun.touches[range]), in: text, reread: true)
+            else { continue }
             let shown = localRun.shown
             localRun.correct(range, typed: word.signature, closer: closer, to: meant.signature, shown: meant.text)
             rewrite(shown, localRun.shown)

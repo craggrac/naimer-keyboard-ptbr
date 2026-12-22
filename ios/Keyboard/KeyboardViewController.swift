@@ -91,7 +91,9 @@ final class KeyboardViewController: UIInputViewController {
         for key in root.columns.keys {
             let letters = key.letters
             let column = key.column
-            key.onPress = { [weak self] row in self?.session.press(.letter(letters[row], column: column)) }
+            key.onPress = { [weak self] row, offset in
+                self?.session.press(.letter(letters[row], column: column, touch: offset))
+            }
             key.onRelease = { [weak self] row in self?.session.release(.letter(letters[row], column: column)) }
         }
         root.columns.abcKey.onPress = { [weak self] in self?.session.enterExact() }

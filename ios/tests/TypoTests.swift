@@ -3,7 +3,7 @@
 // are made by a seeded hand on words taken from the index or from public tweets, not from a list of known mistakes.
 import Foundation
 
-private func columns(_ word: String) -> [UInt8] { Array((NaimerColumns.signature(for: word) ?? "").utf8) }
+func columns(_ word: String) -> [UInt8] { Array((NaimerColumns.signature(for: word) ?? "").utf8) }
 
 private func text(_ signature: [UInt8]) -> String { String(decoding: signature, as: UTF8.self) }
 
@@ -55,11 +55,11 @@ func publicTweets() -> [[String]] {
 }
 
 extension Rig {
-    /// Touches the columns of a signature, any letter of each.
-    func touch(_ signature: [UInt8], hand: inout Hand) {
-        for key in signature {
+    /// Touches the columns of a signature, any letter of each, `touches` across them (empty: not known).
+    func touch(_ signature: [UInt8], at touches: [Double?] = [], hand: inout Hand) {
+        for (i, key) in signature.enumerated() {
             let letters = NaimerColumns.columnLetters[Int(key) - 48]
-            tap(.letter(letters[hand.below(letters.count)], column: Int(key) - 48))
+            tap(.letter(letters[hand.below(letters.count)], column: Int(key) - 48, touch: touches.isEmpty ? nil : touches[i]))
         }
     }
 
@@ -87,6 +87,10 @@ final class SlowCore {
     private var line: [Character] = []
     private var answers: [[String: Any]] = []
     private(set) var breaks = 0
+    /// The marks and digits its other keys type, alone and with Shift.
+    private static let marks: [UInt16: (Character, Character)] = [
+        18: ("1", "!"), 29: ("0", ")"), 43: (",", "<"), 44: ("/", "?"), 47: (".", ">"),
+    ]
 
     init(_ rig: Rig) { self.rig = rig }
 
@@ -108,6 +112,16 @@ final class SlowCore {
         default: break
         }
         return true
+    }
+
+    /// Reads its whole line otherwise, a later change behind the answers already on their way.
+    func readAgain(_ hand: inout Hand) {
+        guard !line.isEmpty else { return }
+        for i in line.indices {
+            guard let column = NaimerColumns.column(for: line[i]) else { continue }
+            line[i] = NaimerColumns.columnLetters[column][hand.below(NaimerColumns.columnLetters[column].count)].first!
+        }
+        answers.append(["post": [line.count, String(line)]])
     }
 
     private func answer(_ key: [String: Any], _ hand: inout Hand) -> [String: Any] {
@@ -134,7 +148,11 @@ final class SlowCore {
             line.append(closer)
             return out
         default:
-            guard let column = NaimerColumns.pcCodes.firstIndex(of: code) else { return ["id": id, "way": "pass"] }
+            guard let column = NaimerColumns.pcCodes.firstIndex(of: code) else {
+                let shifted = (JSONValue.int(key["mods"]) ?? 0) & 1 == 1
+                line.append(Self.marks[code].map { shifted ? $0.1 : $0.0 } ?? "#")
+                return ["id": id, "way": "pass"]
+            }
             let start = hand.next() < 0.8 ? word : 0
             var out = edit(from: start)
             let letter = NaimerColumns.homeLetters[column]
@@ -985,8 +1003,9 @@ private func testWhatIsOfferedForACorrection() {
 /// read offers the others people write: a chat spelling, a word whose accent makes it another (nós, país).
 private func testChatSpellingsOffered(_ corrector: TypoCorrector) {
     let list = (try? String(contentsOf: repoRoot.appendingPathComponent("decoder/lang/pt/words-casual.tsv"), encoding: .utf8)) ?? ""
-    let common = list.split(separator: "\n").dropFirst(3).map { $0.split(separator: "\t") }.prefix { Double($0[1])! >= 5000 }
-        .map { String($0[0]) }.filter { NaimerColumns.signature(for: $0) != nil }
+    let rows: [[Substring]] = list.split(separator: "\n").dropFirst(3).map { (line: Substring) in line.split(separator: "\t") }
+    let often: [String] = rows.prefix { (row: [Substring]) -> Bool in Double(row[1])! >= 5000 }.map { String($0[0]) }
+    let common: [String] = often.filter { NaimerColumns.signature(for: $0) != nil }
     check(common.contains("vc") && common.contains("nós") && common.count > 2000, "chat: the words people write often")
     // a slip of a word of the dictionary far commoner is left out, as voçê is: of these, only más, for mas
     checkEqual(common.filter { word in corrector.index.entries(columns(word)).allSatisfy { $0.word != word } }, ["más"],
@@ -1197,9 +1216,11 @@ func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
         var right = 0, slipped = 0, fixed = 0, words = 0
         var keyMs: [Double] = []
     }
-    func type(slips: Bool, corrects: Bool) -> (Result, [String]) {
+    // `spread`: the touches are given too, simulated (Thumb): those of a slip to the column beside fell past its edge
+    func type(slips: Bool, corrects: Bool, spread: Double? = nil) -> (Result, [String]) {
         var result = Result(), fields: [String] = []
         var hand = Hand(seed: 0x7E57)
+        var thumb = spread.map { Thumb(spread: $0, seed: 0x7E57) }
         let worker = ManualWorker()
         let shared = engine(worker)
         for words in tweets {
@@ -1208,7 +1229,8 @@ func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
             for (index, word) in words.enumerated() {
                 let (typed, slip) = hand.typed(word, at: index, slips: slips)
                 if slip { slipped.insert(index) }
-                rig.touch(typed, hand: &hand)
+                let touches = thumb?.touches(for: typed, meant: columns(word)) ?? []
+                rig.touch(typed, at: touches, hand: &hand)
                 let start = DispatchTime.now().uptimeNanoseconds
                 rig.tap(index + 1 == words.count ? .enter : .space)
                 worker.runAll()
@@ -1249,4 +1271,13 @@ func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
     for line in changed { print("tiny typos: typed right, changed: \(line)") }
     check(after.fixed >= before.fixed + after.slipped / 5, "tiny typos: a fifth of the slips more are read right")
     check(clean.right >= plain.right - 1, "tiny typos: words typed right stay")
+    // the same keys, with where a simulated thumb touched them: no real touch was recorded for this
+    let (cleanTouched, _) = type(slips: false, corrects: true, spread: 0.2)
+    let (touched, _) = type(slips: true, corrects: true, spread: 0.2)
+    print("tiny typos, simulated touches (0.2 columns): " + String(
+        format: "read right %.1f%% → %.1f%%; the slipped words %d → %d of %d; typed right: %.1f%% → %.1f%%",
+        percent(after.right, after.words), percent(touched.right, touched.words), after.fixed, touched.fixed, after.slipped,
+        percent(clean.right, clean.words), percent(cleanTouched.right, cleanTouched.words)))
+    check(touched.fixed >= after.fixed, "tiny typos: touches lose no slip corrected without them")
+    check(cleanTouched.right >= clean.right - 1, "tiny typos: words touched right stay")
 }

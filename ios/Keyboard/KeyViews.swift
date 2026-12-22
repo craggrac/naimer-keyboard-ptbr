@@ -171,7 +171,9 @@ final class ColumnKeyView: PressableView {
     let letters: [String]
     /// The letter rows it covers (KeyboardLayout.rows(ofColumn:)).
     let rows: Int
-    var onPress: (Int) -> Void = { _ in }
+    /// The row touched, and how far across the column from its middle (KeyGrid.offset); nil when its letters are
+    /// separate keys, which type themselves wherever they are touched.
+    var onPress: (Int, Double?) -> Void = { _, _ in }
     var onRelease: (Int) -> Void = { _ in }
 
     var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
@@ -309,7 +311,7 @@ final class ColumnKeyView: PressableView {
         let row = row(at: point)
         pressedRow = row
         paint()
-        onPress(row)
+        onPress(row, split ? nil : KeyGrid.offset(atX: point.x, slotWidth: bounds.width))
     }
 
     override func released() {

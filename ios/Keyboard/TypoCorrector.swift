@@ -5,12 +5,34 @@
 // list, and weighed by how often people write them, after the words before when the build carries the model's word
 // trigram. It answers with a word only when that word is far likelier than what was typed and than any other; the
 // less certain ones are only offered when the word is selected (alternatives).
+// Where across its column each key was touched (TouchModel), when the keyboard knows it, takes the place of the one
+// rate every column beside has: a key touched at the edge may well be the column over it, one touched in the middle
+// hardly is. Without it (nil: the PC's words, a key with no touch) every answer is as it was before there was any.
 import Foundation
 
 /// How likely a word is after the text before it (the public trigram of tiny/naimer.bin).
 protocol WordContext: AnyObject {
     /// Probabilities after `line`; nil for a word the trigram does not know.
     func following(_ line: String) -> (String) -> Double?
+}
+
+/// What the horizontal place of a touch says of the column meant. A touch is at `offset` columns from the middle of the
+/// one it fell in: -0.5 at its left edge, 0.5 at its right one. The height never comes here. The thumb is taken to land
+/// around the middle of the column it aims at, as a normal curve does, and now and then on the one beside for no reason
+/// the place shows.
+enum TouchModel {
+    /// How far from the middle of the column aimed at touches fall (standard deviation, in columns).
+    static let spread = 0.23
+    /// How likely a touch is beside for another reason than its place, against one in the middle (log).
+    static let stray = -9.0
+
+    /// How much likelier (log) a touch at `offset` is if the column on that `side` (-1 left, 1 right) was meant than if
+    /// the one touched was: 0 at the edge between the two, about `stray` in the middle and across it.
+    static func beside(offset: Double, side: Double) -> Double {
+        func fall(_ distance: Double) -> Double { exp(-distance * distance / (2 * spread * spread)) + exp(stray) }
+        let toward = min(0.5, max(0, offset * side))
+        return log(fall(1 - toward) / fall(toward))
+    }
 }
 
 struct TypoCorrector {
@@ -40,6 +62,8 @@ struct TypoCorrector {
         /// The columns it is typed with, as NaimerColumns.signature writes them.
         let signature: [UInt8]
         let slip: Slip
+        /// Log of how likely the keys typed are if it was meant: how often its slip is made, or what the touches say.
+        let typing: Double
         /// Log of how likely the word is there and typed with this slip.
         var score: Double
     }
@@ -57,12 +81,15 @@ struct TypoCorrector {
         let overKept: Double
         /// Than the next word with the same keys (which matters only where no decoder reads them again).
         let overTwin: Double
+        /// The keys typed are a word people write, or too few for a slip nothing shows: only the touches near an edge speak
+        /// for another.
+        let atTheEdge: Bool
     }
 
-    /// Shorter words have too many neighbours; longer ones are no words.
+    /// Shorter words have too many neighbours (without a touch near an edge); longer ones are no words.
     static let lengths = 4...24
-    /// A word seen this many times is one people write: typed, it stays; one seen less is never written over what was
-    /// typed, nor offered.
+    /// A word seen this many times is one people write: typed, it stays (unless touched near an edge); one seen less is
+    /// never written over what was typed, nor offered.
     static let commonEnough = 200.0
     /// The likeliest words one slip away that the trigram is asked about.
     static let weighed = 12
@@ -76,6 +103,13 @@ struct TypoCorrector {
     /// list has slips of its own, seen a few times, and the trigram gives any word it has seen a floor: after words it
     /// seldom saw before the one meant, only the counts tell the two apart.
     private static let overTyped = (counts: 3.5, trigram: 5.0)
+    /// Than what was typed where people write it, or it is under four keys: a slip corrected there is only of keys touched
+    /// near an edge. This, `nearEdge` and TouchModel's numbers were chosen on 6,000 subtitle lines neither the trigram nor
+    /// the network was made from, typed by a simulated thumb (errors of 0.15 to 0.3 columns), not on people's touches.
+    private static let overWritten = 3.0
+    /// The least a touch near an edge has to say for the column over it (log) for a word people write to be doubted, or for
+    /// two keys of a word to be.
+    private static let nearEdge = -6.0
     /// Than any other word one slip away, or one drawn out.
     private static let overNext = 2.5
     /// How often a word is typed with its last letter or vowel drawn out by one key (log): more than with a key hit
@@ -93,9 +127,17 @@ struct TypoCorrector {
     // ---- correcting
 
     /// The word to write instead of the one typed with these columns after `line`, nil when that is not sure enough.
+    /// `touches`: where each key was touched (TouchModel's offset, nil for one not known), or empty when none is.
     /// `reread`: a decoder reads the corrected keys again, so only the keys have to be right, not the spelling.
-    func correction(for typed: [UInt8], after line: String, context: WordContext?, reread: Bool) -> Reading? {
-        guard let judged = judge(typed, after: line, context: context) else { return nil }
+    func correction(for typed: [UInt8], touches: [Double?] = [], after line: String, context: WordContext?,
+                    reread: Bool) -> Reading? {
+        guard let judged = judge(typed, touches: touches, after: line, context: context) else { return nil }
+        if judged.atTheEdge {
+            guard judged.overTyped < .infinity || judged.best.score >= Self.unlisted(keys: typed.count),
+                  judged.overTyped >= Self.overWritten, judged.overNext >= Self.overNext,
+                  reread || judged.overTwin >= Self.overTwin else { return nil }
+            return judged.best
+        }
         guard judged.best.score >= Self.unlisted(keys: typed.count),
               judged.overSeen >= Self.overTyped.counts || judged.overTyped >= Self.overTyped.trigram,
               min(judged.overNext, judged.overKept) >= Self.overNext,
@@ -103,11 +145,16 @@ struct TypoCorrector {
         return judged.best
     }
 
-    func judge(_ typed: [UInt8], after line: String, context: WordContext?) -> Judgement? {
-        guard Self.lengths.contains(typed.count) else { return nil }
+    func judge(_ typed: [UInt8], touches: [Double?] = [], after line: String, context: WordContext?) -> Judgement? {
+        guard typed.count <= Self.lengths.upperBound else { return nil }
         let asTyped = index.entries(typed)
-        guard !knows(typed), let drawn = drawnOut(typed) else { return nil }
-        var found = neighbours(typed, atLeast: Self.commonEnough)
+        let atTheEdge = typed.count < Self.lengths.lowerBound || asTyped.contains { $0.count >= Self.commonEnough }
+        if atTheEdge, touches.isEmpty { return nil }
+        // a laugh (kkkk, hahaha, rsrs)
+        if !atTheEdge, Set(typed).count <= 2 { return nil }
+        guard let drawn = drawnOut(typed) else { return nil }
+        var found = atTheEdge ? edges(typed, touches, alone: true, atLeast: Self.commonEnough)
+                              : neighbours(typed, touches: touches, atLeast: Self.commonEnough)
         guard !found.isEmpty else { return nil }
         if found.count > Self.weighed {
             found.sort { $0.score > $1.score }
@@ -116,7 +163,7 @@ struct TypoCorrector {
         let probability = context?.following(line) ?? { _ in nil }
         func seen(_ count: Double) -> Double { log((count + 0.1) / index.total) }
         func likely(_ word: String, _ count: Double) -> Double { probability(word).map { log($0) } ?? seen(count) }
-        for i in found.indices { found[i].score = likely(found[i].word, found[i].count) + found[i].slip.log }
+        for i in found.indices { found[i].score = likely(found[i].word, found[i].count) + found[i].typing }
         found.sort { $0.score > $1.score }
         let best = found[0]
         func over(_ other: Double?) -> Double { best.score - (other ?? -.infinity) }
@@ -125,10 +172,11 @@ struct TypoCorrector {
         // keys say nothing against it (o tecldo: tecido, with a key changed, or teclado, with all of them)
         let kept = best.slip != .beside ? nil : found.filter { Self.keeps(typed, $0) }.map(\.count).max()
         return Judgement(best: best, overTyped: over(asTyped.map { likely($0.word, $0.count) }.max()),
-                         overSeen: asTyped.map { seen(best.count) + best.slip.log - seen($0.count) }.min() ?? .infinity,
+                         overSeen: asTyped.map { seen(best.count) + best.typing - seen($0.count) }.min() ?? .infinity,
                          overNext: over((drawn.map { likely($0.word, $0.count) + Self.drawn } + [next].compactMap { $0 }).max()),
-                         overKept: kept.map { log(best.count / $0) } ?? .infinity,
-                         overTwin: over(found.dropFirst().first { $0.signature == best.signature }?.score))
+                         overKept: kept.map { log(best.count / $0) + best.typing - Slip.beside.log } ?? .infinity,
+                         overTwin: over(found.first { $0.signature == best.signature && $0.word != best.word }?.score),
+                         atTheEdge: atTheEdge)
     }
 
     /// `meant` has every key of `typed`, in order, and one more inside.
@@ -137,10 +185,8 @@ struct TypoCorrector {
     }
 
     /// The words the keys typed are with one key repeated on purpose, the last letter or last vowel drawn out (nãoo,
-    /// siim); nil when they are surely that: a laugh (kkkk, hahaha, rsrs), or any letter drawn out by two keys or more
-    /// (amooo, muuuito).
+    /// siim); nil when they are surely that, a letter drawn out by two keys or more (amooo, muuuito).
     private func drawnOut(_ typed: [UInt8]) -> [WordIndex.Entry]? {
-        if Set(typed).count <= 2 { return nil }
         var words: [WordIndex.Entry] = []
         var from = 0
         while from < typed.count {
@@ -193,22 +239,56 @@ struct TypoCorrector {
 
     // ---- the words one slip away
 
-    /// The words seen at least `atLeast` times whose keys are one slip away from `typed`, scored by their counts.
-    func neighbours(_ typed: [UInt8], atLeast: Double) -> [Reading] {
-        var out: [Reading] = []
-        func look(_ signature: [UInt8], _ slip: Slip) {
-            for entry in index.entries(signature) where entry.count >= atLeast {
-                out.append(Reading(word: entry.word, count: entry.count, signature: signature, slip: slip,
-                                   score: log(entry.count / index.total) + slip.log))
-            }
+    private static let first = UInt8(ascii: "0"), last = UInt8(ascii: "9")
+
+    /// Adds the words of `signature` seen at least `atLeast` times.
+    private func look(_ signature: [UInt8], _ slip: Slip, typing: Double, atLeast: Double, into out: inout [Reading]) {
+        for entry in index.entries(signature) where entry.count >= atLeast {
+            out.append(Reading(word: entry.word, count: entry.count, signature: signature, slip: slip, typing: typing,
+                               score: log(entry.count / index.total) + typing))
         }
-        let first = UInt8(ascii: "0"), last = UInt8(ascii: "9")
+    }
+
+    /// The words whose keys are those of `typed` but for two touched near the edge of the column meant, or (`alone`) one.
+    func edges(_ typed: [UInt8], _ touches: [Double?], alone: Bool, atLeast: Double) -> [Reading] {
+        var near: [(at: Int, key: UInt8, typing: Double)] = []
+        for (i, touch) in touches.enumerated() {
+            guard let touch else { continue }
+            let side = touch < 0 ? -1.0 : 1.0
+            let key = touch < 0 ? typed[i] &- 1 : typed[i] + 1
+            let typing = TouchModel.beside(offset: touch, side: side)
+            if typing >= Self.nearEdge, (Self.first...Self.last).contains(key) { near.append((i, key, typing)) }
+        }
+        var out: [Reading] = []
+        var keys = typed
+        for (n, one) in near.enumerated() {
+            keys[one.at] = one.key
+            if alone { look(keys, .beside, typing: one.typing, atLeast: atLeast, into: &out) }
+            for other in near[(n + 1)...] {
+                keys[other.at] = other.key
+                look(keys, .beside, typing: one.typing + other.typing, atLeast: atLeast, into: &out)
+                keys[other.at] = typed[other.at]
+            }
+            keys[one.at] = typed[one.at]
+        }
+        return out
+    }
+
+    /// The words seen at least `atLeast` times whose keys are one slip away from `typed` (or two, both touched near an
+    /// edge), scored by their counts.
+    func neighbours(_ typed: [UInt8], touches: [Double?] = [], atLeast: Double) -> [Reading] {
+        var out: [Reading] = []
+        func look(_ signature: [UInt8], _ slip: Slip, typing: Double? = nil) {
+            self.look(signature, slip, typing: typing ?? slip.log, atLeast: atLeast, into: &out)
+        }
+        let first = Self.first, last = Self.last
         var keys = typed
         for i in typed.indices {
             let key = typed[i]
-            for beside in [key &- 1, key + 1] where (first...last).contains(beside) {
+            let touch = touches.isEmpty ? nil : touches[i]
+            for (beside, side) in [(key &- 1, -1.0), (key + 1, 1.0)] where (first...last).contains(beside) {
                 keys[i] = beside
-                look(keys, .beside)
+                look(keys, .beside, typing: touch.map { TouchModel.beside(offset: $0, side: side) })
             }
             keys[i] = key
             if i + 1 < typed.count, typed[i + 1] != key {
@@ -232,6 +312,7 @@ struct TypoCorrector {
             }
             if i < typed.count { longer[i] = typed[i] }
         }
+        if !touches.isEmpty { out += edges(typed, touches, alone: false, atLeast: atLeast) }
         return out
     }
 }

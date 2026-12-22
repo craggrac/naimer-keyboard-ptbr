@@ -887,7 +887,8 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(rig.pc.keys.count, 2, "a double tap types no digit")
         rig.scheduler.advance(KeyboardSession.secondTap + 0.01)
         rig.tap(rig.digitKey("5"))
-        rig.pc.answer(try XCTUnwrap(rig.pc.keys.last), way: "pass")
+        XCTAssertEqual(rig.pc.keys.count, 4, "the PC is told of the space, then of the digit")
+        for key in rig.pc.keys.suffix(2) { rig.pc.answer(key, way: "pass") }
         XCTAssertEqual(rig.host.text, "oi vc 5")
 
         // slid off: nothing; slid back: written
@@ -913,6 +914,7 @@ final class KeyboardControllerTests: XCTestCase {
         fast.tap(column: 1, row: 0)
         fast.layout()
         fast.root.suggestions.end("left")
+        fast.pc.answer(try XCTUnwrap(fast.pc.keys.dropLast().last), way: "pass")
         fast.pc.answer(try XCTUnwrap(fast.pc.keys.last), way: "edit", text: "s")
         XCTAssertEqual(fast.host.text, "vc s", "the option, then the letter")
         // two fingers on two options: the first
@@ -944,6 +946,34 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertTrue(alone.root.suggestions.light.isHidden)
         alone.root.suggestions.end("finger")
         XCTAssertEqual(alone.host.text, "wdfghwdfgh")
+    }
+
+    func testAMarkTypedNextTakesTheSpaceOfAnOption() throws {
+        for (marks, want) in [(["."], "vc."), ([",", "!"], "vc,!"), ([")"], "vc)"), (["("], "vc (")] {
+            let rig = ControllerRig(width: 375)
+            try type("fe", on: rig)
+            rig.root.suggestions.begin("finger", at: rig.optionPoint(1))
+            rig.root.suggestions.end("finger")
+            XCTAssertEqual(rig.host.text, "vc ")
+            let told = rig.pc.keys.count
+            rig.tap(rig.bottomKey(.plane))
+            for mark in marks { rig.tap(rig.symbolKey(mark)) }
+            for key in rig.pc.keys[told...] { rig.pc.answer(key, way: "pass") }
+            XCTAssertEqual(rig.host.text, want)
+        }
+        // the person's own space stays
+        let rig = ControllerRig(width: 375)
+        try type("fe", on: rig)
+        rig.root.suggestions.begin("finger", at: rig.optionPoint(1))
+        rig.root.suggestions.end("finger")
+        let told = rig.pc.keys.count
+        rig.tap(rig.bottomKey(.delete))
+        XCTAssertEqual(rig.host.text, "vc")
+        rig.tap(rig.bottomKey(.space))
+        rig.tap(rig.bottomKey(.plane))
+        rig.tap(rig.symbolKey(","))
+        for key in rig.pc.keys[told...] { rig.pc.answer(key, way: "pass") }
+        XCTAssertEqual(rig.host.text, "vc ,")
     }
 
     func testAnOptionOnTheIPhoneIsNeverReadAgain() throws {
@@ -1609,6 +1639,53 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertFalse(sending.host.text.contains("\n"), "return waits")
         worker.runAll()
         XCTAssertEqual(sending.host.text, "obrigado\n", "corrected before the return")
+    }
+
+    /// How far across its column a key is touched reaches the corrector, at every width; how high never matters.
+    func testTheHorizontalPlaceOfATouchReachesTheCorrectorAndTheHeightDoesNot() throws {
+        for width in [320, 390, 428] as [CGFloat] {
+            let rig = ControllerRig(width: width)
+            for index in 0..<10 {
+                let key = rig.column(index)
+                let typed = key.onPress
+                var offsets: [Double?] = []
+                key.onPress = { _, offset in offsets.append(offset) }
+                let parts = [0.05, 0.5, 0.95] as [CGFloat]
+                for part in parts {
+                    for y in [1, key.bounds.midY, key.bounds.height - 1] {
+                        key.begin("finger", at: CGPoint(x: key.bounds.width * part, y: y))
+                        key.end("finger")
+                    }
+                }
+                key.onPress = typed
+                for (n, offset) in offsets.enumerated() {
+                    XCTAssertEqual(try XCTUnwrap(offset), Double(parts[n / 3]) - 0.5, accuracy: 1e-6, "column \(index), \(width)pt")
+                }
+            }
+
+            // doce and você are one column apart in their first key
+            for (part, want) in [(0.5, "doce "), (0.95, "você ")] as [(CGFloat, String)] {
+                let worker = ManualWorker()
+                let decoder = FakeDecoder(words: ["doce", "você"])
+                let phone = ControllerRig(width: width, online: false, mode: .local,
+                                          localEngine: LocalEngine(worker: worker) { decoder })
+                for (n, character) in "doce".enumerated() {
+                    let key = phone.column(try XCTUnwrap(NaimerColumns.column(for: character)))
+                    key.begin("finger", at: CGPoint(x: key.bounds.width * (n == 0 ? part : 0.5), y: key.bounds.height * CGFloat(n) / 4))
+                    key.end("finger")
+                }
+                phone.tap(phone.bottomKey(.space))
+                worker.runAll()
+                XCTAssertEqual(phone.host.text, want, "\(width)pt: d touched at \(part) of its column")
+            }
+        }
+        // separate letters type themselves wherever they are touched
+        let literal = ControllerRig(width: 390, online: false, mode: .pc)
+        XCTAssertTrue(literal.session.typesLiterally)
+        let key = literal.column(2)
+        key.begin("finger", at: CGPoint(x: key.bounds.width * 0.95, y: key.grid.rowCenterY(1)))
+        key.end("finger")
+        XCTAssertEqual(literal.host.text, "d")
     }
 
     func testRealDecoderTypesAPhraseAndIsMeasured() throws {

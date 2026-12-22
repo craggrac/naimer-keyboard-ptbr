@@ -25,6 +25,7 @@ shopt -u nullglob
   "$IOS"/Keyboard/KeyboardSession.swift "$IOS"/Keyboard/KeyboardLayout.swift "$IOS"/Keyboard/SymbolPlane.swift \
   "$IOS"/Keyboard/LocalDecoding.swift "$IOS"/Keyboard/TypoCorrector.swift "$IOS"/Keyboard/TypedText.swift \
   "$IOS"/Keyboard/Suggestions.swift \
-  "${TINY[@]}" "$HERE"/TestSupport.swift "$HERE"/TypoTests.swift "$HERE"/SuggestionTests.swift "$HERE"/main.swift -o "$OUT"
+  "${TINY[@]}" "$HERE"/TestSupport.swift "$HERE"/TypoTests.swift "$HERE"/SuggestionTests.swift \
+  "$HERE"/TouchTests.swift "$HERE"/main.swift -o "$OUT"
 # the weights are optional (never in git): with them, main.swift also types through the real decoder and measures it
 NAIMER_TINY_MODEL=${NAIMER_TINY_MODEL:-$TINY_DIR/naimer.bin} "$OUT"

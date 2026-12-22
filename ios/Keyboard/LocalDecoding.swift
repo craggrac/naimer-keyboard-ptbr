@@ -198,9 +198,10 @@ final class LocalProfile {
 
 /// What a key adds to a local run: a compact key and the character the field shows for it until it is decoded (the
 /// letter touched) or for good (`pinned`: a character chosen on the 123 plane), the delete key, or return or a suggestion
-/// for the word being typed (which wait for the run to be decoded before they are typed).
+/// for the word being typed (which wait for the run to be decoded before they are typed). `touch`: where across its
+/// column a letter was touched (TouchModel's offset), nil when it is not known.
 enum LocalInput: Equatable {
-    case key(Character, shown: Character, pinned: Bool)
+    case key(Character, shown: Character, pinned: Bool, touch: Double? = nil)
     case delete
     case enter
     case suggestion(String)
@@ -225,8 +226,12 @@ struct LocalRun {
     let serial: Int
     private(set) var keys: [Character] = []
     private(set) var shown: [Character] = []
-    /// Keys whose character was chosen exactly: the decoder reads their column, the field keeps the character.
+    /// Keys whose character was chosen exactly (on the 123 plane, or a whole word among the suggestions): the decoder
+    /// reads their column, the field keeps the character.
     private(set) var pinned: [Bool] = []
+    /// Where across its column each key was touched, for the typo corrector and the suggestions; nil when it is not known (or the key
+    /// is one the corrector wrote).
+    private(set) var touches: [Double?] = []
     /// The first keys whose characters came from a decoder's answer.
     private(set) var decodedPrefix = 0
     /// Every key is decoded (or the decoder gave up on them).
@@ -242,6 +247,7 @@ struct LocalRun {
         var end: Int
         let typedKeys: [Character]
         let typedShown: [Character]
+        let typedTouches: [Double?]
         let signature: [UInt8]
     }
 
@@ -255,10 +261,20 @@ struct LocalRun {
         columnKeys.firstIndex(of: Character(key.lowercased()))
     }
 
-    mutating func append(_ key: Character, shown character: Character, pinned exact: Bool) {
+    /// The key that gives the decoder a letter of a word chosen: the letter itself, which it keeps, unless that names a key
+    /// (t is R F V's): then its own column's, the field alone keeping the letter.
+    private static func key(chosen letter: Character) -> Character {
+        guard let lower = letter.lowercased().first, columnKeys.contains(lower),
+              let column = NaimerColumns.column(for: lower) else { return letter }
+        let key = columnKeys[column]
+        return letter.isUppercase ? Character(key.uppercased()) : key
+    }
+
+    mutating func append(_ key: Character, shown character: Character, pinned exact: Bool, touch: Double? = nil) {
         keys.append(key)
         shown.append(character)
         pinned.append(exact)
+        touches.append(touch)
         settled = false
     }
 
@@ -267,6 +283,7 @@ struct LocalRun {
         keys.removeLast()
         shown.removeLast()
         pinned.removeLast()
+        touches.removeLast()
         decodedPrefix = min(decodedPrefix, keys.count)
         looked = min(looked, keys.count)
         settled = keys.isEmpty
@@ -297,8 +314,9 @@ struct LocalRun {
         if keys[range.lowerBound].isUppercase { meant[0] = Character(meant[0].uppercased()) }
         let was = Correction(range: range.lowerBound..<(range.lowerBound + meant.count),
                              end: min(closer + 1, keys.count) + meant.count - range.count,
-                             typedKeys: Array(keys[range]), typedShown: Array(shown[range]), signature: typed)
-        rewrite(range, keys: meant, shown: text)
+                             typedKeys: Array(keys[range]), typedShown: Array(shown[range]),
+                             typedTouches: Array(touches[range]), signature: typed)
+        rewrite(range, keys: meant, shown: text, touches: Array(repeating: nil, count: meant.count))
         correction = was
     }
 
@@ -308,7 +326,7 @@ struct LocalRun {
     /// Puts the keys of `undoable` back as typed.
     mutating func undoCorrection() {
         guard let undoable else { return }
-        rewrite(undoable.range, keys: undoable.typedKeys, shown: undoable.typedShown)
+        rewrite(undoable.range, keys: undoable.typedKeys, shown: undoable.typedShown, touches: undoable.typedTouches)
         correction = nil
     }
 
@@ -320,10 +338,29 @@ struct LocalRun {
         looked = keys.count
     }
 
-    private mutating func rewrite(_ range: Range<Int>, keys newKeys: [Character], shown newShown: [Character]) {
+    /// The run's last word, `count` letters, is `word`, chosen by hand, and a space follows it: its letters stay whatever
+    /// is read later, and the words before it are read again with it. False, with nothing changed, if the run does not
+    /// end with that whole word.
+    mutating func choose(_ word: [Character], over count: Int) -> Bool {
+        let start = keys.count - count
+        guard count > 0, start >= 0, shown[start...].allSatisfy(\.isLetter), start == 0 || !shown[start - 1].isLetter else {
+            return false
+        }
+        let seen = min(looked, start)
+        rewrite(start..<keys.count, keys: word.map(Self.key(chosen:)), shown: word,
+                touches: Array(repeating: nil, count: word.count), pinned: true)
+        looked = seen
+        correction = nil
+        append(" ", shown: " ", pinned: false)
+        return true
+    }
+
+    private mutating func rewrite(_ range: Range<Int>, keys newKeys: [Character], shown newShown: [Character],
+                                  touches newTouches: [Double?], pinned exact: Bool = false) {
         keys.replaceSubrange(range, with: newKeys)
         shown.replaceSubrange(range, with: newShown)
-        pinned.replaceSubrange(range, with: repeatElement(false, count: newKeys.count))
+        pinned.replaceSubrange(range, with: repeatElement(exact, count: newKeys.count))
+        touches.replaceSubrange(range, with: newTouches)
         looked += newKeys.count - range.count
         decodedPrefix = min(decodedPrefix, range.lowerBound)
         settled = false
@@ -389,12 +426,14 @@ struct LocalRun {
         keys.removeFirst(cut)
         shown.removeFirst(cut)
         pinned.removeFirst(cut)
+        touches.removeFirst(cut)
         decodedPrefix = max(0, decodedPrefix - cut)
         looked = max(0, looked - cut)
         if let was = correction {
             correction = was.range.lowerBound < cut ? nil : Correction(
                 range: (was.range.lowerBound - cut)..<(was.range.upperBound - cut), end: was.end - cut,
-                typedKeys: was.typedKeys, typedShown: was.typedShown, signature: was.signature)
+                typedKeys: was.typedKeys, typedShown: was.typedShown, typedTouches: was.typedTouches,
+                signature: was.signature)
         }
     }
 }

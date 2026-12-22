@@ -38,9 +38,19 @@ como no teclado do iPhone. A altura do teclado não muda, e os números ficam no
   palavras com as mesmas teclas (vê e vc, nos e nós) e as que estão a um toque errado de distância (a partir de três
   teclas). A palavra que você já escolheu à mão para essas teclas vem antes das outras. Se nada mais é plausível, aparece
   só a leitura.
-- **Tocar numa opção** troca só a palavra atual e põe um espaço. Dali em diante nem o PC nem o modelo mudam mais essa
-  palavra, nem as anteriores. Se as últimas teclas ainda estão sendo lidas, a troca espera por elas (no máximo 1,5 s), e
-  o que você digita em seguida entra depois. Apagar antes de ela entrar a cancela.
+- **Onde o dedo caiu na coluna** também conta, com o PC ou sem ele: um toque perto da borda põe na frente as palavras da
+  coluna vizinha, até nas de uma ou duas teclas ou com dois toques na beirada; um toque no meio as põe para trás. Essa
+  posição não é gravada nem vai ao PC.
+- **Tocar numa opção** troca só a palavra atual e põe um espaço. Essa palavra não muda mais. As anteriores continuam
+  sendo relidas e podem mudar com o contexto, menos as que você também escolheu. Se as últimas teclas ainda estão sendo
+  lidas, a troca espera por elas (no máximo 1,5 s), e o que você digita em seguida entra depois. Apagar antes de ela
+  entrar a cancela.
+- **Com o PC,** só o campo mostra a palavra escolhida: o PC relê a frase com a palavra como ele a leu. Digitar
+  `;` ou `:` (que o PC não tem) ou mexer dentro da palavra escolhida faz o PC recomeçar dali, e o que ficou antes não
+  muda mais.
+- **O espaço que a opção pôs** some se a tecla seguinte for `.` `,` `?` `!` `:` `;` ou `)`, nas colunas, no 123 ou no
+  ABC. O espaço que você digita nunca some, nem o da opção depois de qualquer outra tecla, de mexer no cursor ou de trocar
+  de campo.
 - **O que você escolhe** entra no perfil temporário, como uma alternativa de palavra selecionada. Tocar na primeira opção
   de uma palavra que ninguém escreve também impede que o corretor mexa nela.
 - **O toque vale para a opção que estava lá quando ele começou.** As opções só mudam depois que a tecla foi lida, e
@@ -49,7 +59,7 @@ como no teclado do iPhone. A altura do teclado não muda, e os números ficam no
 - **Um segundo toque no mesmo lugar,** até 0,3 s depois, não escreve o número que voltou para ali.
 - **Quando não há opções:** no ABC, no modo literal, no meio de uma palavra, numa palavra começada antes de o cursor se
   mover, e junto de números, @, endereços e hífen: em 19h30 os números continuam na faixa.
-- O espaço é sempre um, e fica se você digitar um sinal logo depois. Nenhuma pontuação entra sozinha.
+- Nenhuma pontuação entra sozinha.
 
 ## 123 e #+=: caracteres especiais
 
@@ -110,7 +120,11 @@ entrar). Depois de `.` `:` `/` `-` `@` ele espera o espaço ou o ⏎, porque pod
 
 - **O que ele conserta:** um erro por palavra de quatro toques ou mais: coluna vizinha, tecla faltando, tecla repetida
   ou duas trocadas de lugar.
-- **Quando troca sozinho:** só se ninguém escreve o que foi digitado, e uma única palavra comum, a um erro de
+- **Onde o dedo caiu, de um lado a outro da coluna** (só quando o iPhone decide): um toque perto da borda pode ter sido
+  para a coluna vizinha; no meio, quase nunca. Assim ele também conserta palavras curtas, dois toques na beirada na mesma
+  palavra e um erro que forma outra palavra comum, se a outra for bem mais provável ali. A altura do toque nunca conta para
+  isso, a posição não é gravada e não vai ao PC.
+- **Quando troca sozinho:** fora os toques na beirada, só se ninguém escreve o que foi digitado, e uma única palavra comum, a um erro de
   distância, é muito mais provável ali. Conta quanto se usa cada palavra e, se o build traz o modelo, as duas palavras
   anteriores. Repetir a última letra ou vogal (testee, nãoo) conta como de propósito, a não ser que outra palavra seja
   muito mais provável (coiaas → coisas). Uma palavra que troca uma das teclas digitadas também precisa ser muito mais
@@ -125,15 +139,15 @@ entrar). Depois de `.` `:` `/` `-` `@` ele espera o espaço ou o ⏎, porque pod
 - **Na dúvida,** ele não mexe. Selecione a palavra: as que estão a um erro de distância aparecem entre as alternativas.
 - **Se ele trocou pela palavra errada** e você já seguiu digitando, selecione-a: as outras palavras que aquelas teclas
   podiam ser vêm primeiro. Escolher uma delas também impede que essa sequência de teclas seja trocada de novo.
-- **O que o corretor não toca:** palavras e gírias que as pessoas usam, risadas (kkkk, hahaha), letras esticadas (nãoo,
+- **O que o corretor não toca:** palavras e gírias que as pessoas usam (a não ser por um toque na beirada), risadas (kkkk, hahaha), letras esticadas (nãoo,
   muuuito), nomes com maiúscula no meio da frase, siglas, endereços, @, #, números, palavras com hífen ou com letra
   acentuada do 123, as que você escolheu ou redigitou à mão, e tudo o que sai do ABC ou do modo literal.
 - **Gírias com as teclas de outra palavra:** vc, vê e fé são as mesmas teclas, e blz e boa também. Nada no toque diz
   qual você quis: quem escolhe é o PC ou o modelo do iPhone, e ele pode errar. Selecione a palavra: a gíria está entre as
   alternativas. A que você escolhe ou redigita fica exatamente assim, com qualquer coisa digitada depois. Digitadas de
   novo, as mesmas teclas tendem a voltar como a sua escolha, mas isso não é garantido.
-- **Limites:** um erro que forma outra palavra comum não é corrigido, nem dois erros na mesma palavra. Um nome raro em
-  minúsculas pode ser trocado: apague para desfazer. Enviar pelo botão do app, sem espaço nem ⏎, não fecha a palavra.
+- **Limites:** sem toque na beirada, um erro que forma outra palavra comum não é corrigido, nem dois erros na mesma
+  palavra; com o PC, nunca. Um nome raro em minúsculas pode ser trocado: apague para desfazer. Enviar pelo botão do app, sem espaço nem ⏎, não fecha a palavra.
 - **Com o PC,** só o campo muda. O PC continua com a palavra que ele digitou, as respostas que já vinham são encaixadas
   em volta da correção, e ele lê o texto corrigido na próxima vez que ler o campo.
 
@@ -219,10 +233,15 @@ digitam com o `TinyDecoder` real:
 - uma alternativa escolhida à mão volta para as mesmas teclas;
 - com o PC travado, as teclas que ele não respondeu viram PT-BR no iPhone;
 - com o modelo lento, o ⏎ sai depois de 1,5 s e a resposta atrasada não mexe na linha já enviada;
-- nos mesmos tweets, quantas vezes a palavra certa está entre as 3 opções ao fim da digitação, e quanto elas custam por
-  tecla (`ios/tests/SuggestionTests.swift`);
+- nos mesmos tweets, digitados certos, com erros e por um dedo simulado, com e sem a posição do toque: quantas palavras
+  saem certas sem tocar em nada, quantas vezes a certa está entre as 3 opções, quantas saem certas tocando nela, e quanto
+  as opções custam por tecla (`ios/tests/SuggestionTests.swift`);
 - tweets públicos que o modelo não viu (`tools/ptbr/tweets-test.txt`) são digitados com e sem erros de toque, com e sem
-  o corretor (`ios/tests/TypoTests.swift`), e o teste mostra quantas palavras saem certas em cada caso.
+  o corretor (`ios/tests/TypoTests.swift`), e o teste mostra quantas palavras saem certas em cada caso;
+- os mesmos tweets são digitados por um dedo **simulado**, que erra o meio da coluna com um desvio normal, com e sem a
+  posição horizontal do toque (`ios/tests/TouchTests.swift`). Não são toques de gente. `NAIMER_TOUCH_SPREADS=0.15,0.2,0.3`
+  escolhe os desvios (em colunas), `NAIMER_TOUCH_TEXT=/arquivo.txt` outro texto, uma frase por linha, e
+  `NAIMER_TOUCH_LINES=500` quantas.
 
 Eles também medem carga, ms por tecla e memória (anônima e mapeada) em frases públicas.
 

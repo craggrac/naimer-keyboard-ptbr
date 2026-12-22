@@ -78,6 +78,31 @@ No modo local:
   Automático com o PC respondendo, ele nem sai do disco. Se o iOS avisar que falta memória, o teclado solta o
   modelo e o carrega de novo na próxima tecla.
 
+## Corretor de digitação
+
+Um toque errado muda a sequência de colunas, e aí nem o PC nem o modelo acham a palavra. O teclado corrige isso no
+próprio iPhone, com o PC ou sem ele, quando você **fecha a palavra**: espaço, `,` `!` `?` `;` `)` `"` ou ⏎ (antes de o ⏎
+entrar). Depois de `.` `:` `/` `-` `@` ele espera o espaço ou o ⏎, porque pode ser um endereço.
+
+- **O que ele conserta:** um erro por palavra de quatro toques ou mais: coluna vizinha, tecla faltando, tecla repetida
+  ou duas trocadas de lugar.
+- **Quando troca sozinho:** só se ninguém escreve o que foi digitado, e uma única palavra comum, a um erro de
+  distância, é muito mais provável ali. Conta quanto se usa cada palavra e, se o build traz o modelo, as duas palavras
+  anteriores. Repetir a última letra ou vogal (testee, nãoo) conta como de propósito, a não ser que outra palavra seja
+  muito mais provável (coiaas → coisas).
+- **Apagar logo depois** desfaz a troca: volta a palavra como foi digitada, com o espaço. O apagar seguinte apaga
+  normalmente, e essa sequência de teclas não é mais corrigida até o iOS fechar o teclado.
+- **Na dúvida,** ele não mexe. Selecione a palavra: as que estão a um erro de distância aparecem entre as alternativas.
+- **Se ele trocou pela palavra errada** e você já seguiu digitando, selecione-a: as outras palavras que aquelas teclas
+  podiam ser vêm primeiro. Escolher uma delas também impede que essa sequência de teclas seja trocada de novo.
+- **O que fica como está:** palavras e gírias que as pessoas usam, risadas (kkkk, hahaha), letras esticadas (nãoo,
+  muuuito), nomes com maiúscula no meio da frase, siglas, endereços, @, #, números, palavras com hífen ou com letra
+  acentuada do 123, as que você escolheu ou redigitou à mão, e tudo o que sai do ABC ou do modo literal.
+- **Limites:** um erro que forma outra palavra comum não é corrigido, nem dois erros na mesma palavra. Um nome raro em
+  minúsculas pode ser trocado: apague para desfazer. Enviar pelo botão do app, sem espaço nem ⏎, não fecha a palavra.
+- **Com o PC,** só o campo muda. O PC continua com a palavra que ele digitou, as respostas que já vinham são encaixadas
+  em volta da correção, e ele lê o texto corrigido na próxima vez que ler o campo.
+
 ## Teclado normal (ABC)
 
 Embaixo de K, L e P fica uma tecla larga **ABC** ("Corrigir com teclado normal"). Ela abre o teclado normal do
@@ -98,8 +123,9 @@ de baixo ficam 123, 🌐 (quando o iPhone não tem o dele), **10 colunas**, espa
   coluna já é dele.
 
 **Perfil temporário:** as alternativas que você toca e as palavras que você redigita ficam numa lista na memória do
-teclado, com no máximo 64 itens, e o modelo as prefere. A lista some quando o iOS fecha o teclado. Nada do que você
-digita é gravado, registrado ou enviado.
+teclado, com no máximo 64 itens, e o modelo as prefere. As teclas das palavras corrigidas e das correções desfeitas
+ficam em outras duas, do mesmo tamanho. As listas somem quando o iOS fecha o teclado e nunca são gravadas, registradas
+ou enviadas.
 
 ## Pôr o modelo no IPA
 
@@ -158,7 +184,9 @@ digitam com o `TinyDecoder` real:
 - uma palavra redigitada no teclado normal (ABC) volta para as mesmas teclas;
 - uma alternativa escolhida à mão volta para as mesmas teclas;
 - com o PC travado, as teclas que ele não respondeu viram PT-BR no iPhone;
-- com o modelo lento, o ⏎ sai depois de 1,5 s e a resposta atrasada não mexe na linha já enviada.
+- com o modelo lento, o ⏎ sai depois de 1,5 s e a resposta atrasada não mexe na linha já enviada;
+- tweets públicos que o modelo não viu (`tools/ptbr/tweets-test.txt`) são digitados com e sem erros de toque, com e sem
+  o corretor (`ios/tests/TypoTests.swift`), e o teste mostra quantas palavras saem certas em cada caso.
 
 Eles também medem carga, ms por tecla e memória (anônima e mapeada) em frases públicas.
 

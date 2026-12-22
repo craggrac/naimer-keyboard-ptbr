@@ -7,6 +7,7 @@
 // and 123), the two panels of special characters (every key of both, over the columns and over ABC), layout at 428 points
 // and narrower and sideways, light and dark, no mark on any column, each column's letters one compact group in its
 // middle, drawn at the size they are meant to be.
+// A slip of the thumb corrected as the space is typed, taken back by the delete key, and offered on a selected word.
 // testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
 // The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
 // carries tiny/naimer.bin (never in the public workflow), the real one on its background queue, measured: latency per
@@ -1367,6 +1368,76 @@ final class KeyboardControllerTests: XCTestCase {
         rig.selectionChanged()
         XCTAssertTrue(rig.root.stripShown, "alternatives in local mode too")
         XCTAssertFalse(rig.root.strip.retypeChip.isHidden)
+    }
+
+    /// Touches the columns of `word`, the PC (when it is there) reading them as those letters.
+    private func touch(_ word: String, on rig: ControllerRig, online: Bool) throws {
+        for (count, character) in word.enumerated() {
+            let column = try XCTUnwrap(NaimerColumns.column(for: character))
+            rig.tap(column: column, row: count % NaimerColumns.columnLetters[column].count)
+            if online {
+                rig.pc.answer(try XCTUnwrap(rig.pc.keys.last), way: "edit", d: count, text: String(word.prefix(count + 1)))
+            }
+        }
+    }
+
+    func testASlipIsCorrectedByTheSpaceAndTakenBackByDelete() throws {
+        let rig = ControllerRig(width: 428)
+        try touch("obrugado", on: rig, online: true)
+        XCTAssertEqual(rig.host.text, "obrugado", "nothing before the word is closed")
+        rig.tap(rig.bottomKey(.space))
+        rig.pc.answer(try XCTUnwrap(rig.pc.keys.last), way: "pass")
+        XCTAssertEqual(rig.host.text, "obrigado ", "with the PC: corrected in the field")
+        try saveShot(rig.snapshot(), "428-light-corrected")
+        let sent = rig.pc.keys.count
+        rig.tap(rig.bottomKey(.delete))
+        XCTAssertEqual(rig.host.text, "obrugado ", "the delete key takes it back")
+        XCTAssertEqual(rig.pc.keys.count, sent, "with no key to the PC")
+        try touch("obrugado", on: rig, online: true)
+        rig.tap(rig.bottomKey(.space))
+        rig.pc.answer(try XCTUnwrap(rig.pc.keys.last), way: "pass")
+        XCTAssertEqual(rig.host.text, "obrugado obrugado ", "and the word is left alone from then on")
+
+        // selected, it is offered what it may have been
+        XCTAssertTrue(rig.host.select("obrugado"))
+        rig.selectionChanged()
+        XCTAssertEqual(rig.root.strip.candidates.first, "obrigado", "got \(rig.root.strip.candidates)")
+        try saveShot(rig.snapshot(), "428-light-typo-offered")
+        let chip = try XCTUnwrap(rig.root.strip.chips.first { $0.title == "obrigado" })
+        chip.sendActions(for: .touchUpInside)
+        XCTAssertEqual(rig.host.text, "obrigado obrugado ", "and picking it replaces the word")
+
+        // the normal keyboard types what is touched
+        let exact = ControllerRig(width: 428)
+        exact.tap(exact.abcKey)
+        for letter in "obrugado" { exact.tap(exact.letterKey(String(letter))) }
+        exact.tap(exact.bottomKey(.space))
+        XCTAssertEqual(exact.host.text, "obrugado ", "never on ABC")
+    }
+
+    func testASlipIsCorrectedOnTheIPhoneBeforeReturn() throws {
+        let worker = ManualWorker()
+        let decoder = FakeDecoder(words: ["obrigado"])
+        let rig = ControllerRig(width: 320, style: .dark, online: false, mode: .local,
+                                localEngine: LocalEngine(worker: worker) { decoder })
+        try touch("obrugado", on: rig, online: false)
+        worker.runAll()
+        let typed = rig.host.text
+        rig.tap(rig.bottomKey(.space))
+        worker.runAll()
+        XCTAssertEqual(rig.host.text, "obrigado ", "corrected, and read again by the decoder")
+        try saveShot(rig.snapshot(), "320-dark-corrected-local")
+        rig.tap(rig.bottomKey(.delete))
+        worker.runAll()
+        XCTAssertEqual(rig.host.text, typed + " ", "the delete key takes it back")
+
+        let sending = ControllerRig(width: 320, online: false, mode: .local,
+                                    localEngine: LocalEngine(worker: worker) { decoder })
+        try touch("obrugado", on: sending, online: false)
+        sending.tap(sending.bottomKey(.enter))
+        XCTAssertFalse(sending.host.text.contains("\n"), "return waits")
+        worker.runAll()
+        XCTAssertEqual(sending.host.text, "obrigado\n", "corrected before the return")
     }
 
     func testRealDecoderTypesAPhraseAndIsMeasured() throws {

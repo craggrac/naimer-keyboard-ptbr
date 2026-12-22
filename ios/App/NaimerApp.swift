@@ -75,7 +75,7 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     Text("Automático: o PC decide quando responde; sem ele (sem Acesso Total, sem Tailscale, PC desligado), o iPhone decide. Só no iPhone: nunca chama o PC; funciona sem Acesso Total e sem rede. Anterior: o teclado de antes, o PC ou a letra tocada.")
                     Text("No iPhone, cada toque mostra a letra tocada e, em seguida, o modelo reescreve a frase em andamento. Palavras mais antigas, as que você corrige e o que está antes do cursor não mudam mais. O ⏎ espera a última palavra ser decidida.")
-                    Text("Alternativas que você toca e palavras que você redigita ficam numa lista na memória do teclado, só enquanto ele está aberto, para o modelo preferi-las. Nada do que você digita é guardado ou enviado.")
+                    Text("Alternativas que você toca e palavras que você redigita ficam numa lista na memória do teclado, só enquanto ele está aberto, para o modelo preferi-las. As teclas das palavras corrigidas também, para oferecer outra opção e não repetir uma troca desfeita. Nada do que você digita é gravado, e as teclas só saem do iPhone para o seu PC, quando ele decide.")
                     Text("Sem Acesso Total, o iOS pode não deixar o teclado ler esta escolha: ele usa Automático.")
                         .foregroundStyle(.secondary)
                 }
@@ -97,9 +97,17 @@ struct ContentView: View {
                     Text("Tocar em qualquer altura de uma coluna (entre as letras ou nos espaços em volta) acende a coluna inteira e vale o mesmo toque: Q, A e Z valem o mesmo, e viação e viadão usam as mesmas teclas. Sem o PC e sem o modelo local, as letras viram teclas separadas nos mesmos lugares e cada uma escreve a própria letra.")
                     Text("Acima das colunas fica a fileira de números, de 1 a 0: cada número sai exatamente como está, nunca vira letra. Ao selecionar uma palavra, as alternativas aparecem no lugar dos números. Com o iPhone deitado, ou quando as letras viram teclas separadas, os números ficam só no 123.")
                     Text("ABC abre o teclado normal do iPhone: 26 letras, cada uma escreve ela mesma, sem PC e sem modelo. Segure uma letra para os acentos (á ã â, é ê, ç…). Ele continua aberto entre palavras e em outros campos, até você tocar em 10 colunas.")
-                    Text("Selecione uma palavra em qualquer app, mesmo antiga no texto: aparecem alternativas reais em PT-BR para aquela seleção (por exemplo viação ↔ viadão). Tocar numa alternativa substitui só a seleção. Se faltar uma opção, toque em Redigitar (ou em ABC): abre o teclado normal com a palavra ainda selecionada, nada é apagado antes, e a primeira letra troca só a palavra, sem mexer na pontuação em volta.")
+                    Text("Selecione uma palavra em qualquer app, mesmo antiga no texto: aparecem alternativas reais em PT-BR para aquela seleção (por exemplo viação ↔ viadão), inclusive palavras a um toque errado de distância. Tocar numa alternativa substitui só a seleção. Se faltar uma opção, toque em Redigitar (ou em ABC): abre o teclado normal com a palavra ainda selecionada, nada é apagado antes, e a primeira letra troca só a palavra, sem mexer na pontuação em volta.")
                     Text("Na fileira de baixo: ⇧ esquerdo, 123, espaço, ⇧ direito, apagar e ⏎. ⇧ esquerdo e depois ⇧ direito: troca a última palavra. Direito e depois esquerdo: a linha inteira. Segure os dois ⇧ e digite as teclas de uma palavra de antes: ela é corrigida.")
                     Text("Segure uma tecla: sai a letra dela. Um ⇧ sozinho: a próxima letra sai maiúscula. 123 abre os números e a pontuação, e #+= ali abre os outros símbolos ([ ] { } # % * + = € …); ABC volta ao teclado em que você estava, colunas ou normal. 🌐 troca de teclado.")
+                }
+                Section("Correção de toques errados") {
+                    Text("Se o dedo cai na coluna do lado, pula uma tecla, repete uma ou troca duas de lugar, o teclado corrige a palavra quando você a termina: com espaço, com , ! ? ; ) \" … ou com ⏎ (antes de o ⏎ entrar). Depois de ponto ou dois-pontos ele espera o espaço ou o ⏎, porque pode ser um endereço.")
+                    Text("Para desfazer, toque em apagar logo depois da troca: volta a palavra como foi digitada, com o espaço ou o sinal. O apagar seguinte apaga normalmente, e essas teclas não são mais corrigidas enquanto o iOS mantiver o teclado aberto.")
+                    Text("Ele só troca quando uma palavra comum é muito mais provável que o que você digitou. Na dúvida, não mexe: selecione a palavra e escolha. Se trocou pela palavra errada e você já seguiu digitando, selecione-a também: as outras opções daquelas teclas vêm primeiro. Gírias, risadas (kkkk), letras esticadas (nãoo), nomes com maiúscula no meio da frase, endereços, números e palavras que você escolheu ou redigitou ficam como estão. Palavras de até três teclas não são corrigidas.")
+                    Text("Vale com o PC (Automático e Anterior) e com o modelo no iPhone (Automático e Só no iPhone). Não vale no teclado ABC nem quando cada tecla escreve a própria letra, sem PC e sem modelo.")
+                    Text("Enviar pelo botão do app, sem espaço nem ⏎, não corrige a última palavra.")
+                        .foregroundStyle(.secondary)
                 }
                 Section("Teste aqui") {
                     TextEditor(text: $sample).frame(minHeight: 140)

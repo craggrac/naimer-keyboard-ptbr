@@ -8,8 +8,8 @@
 // the 123 plane. ABC (or Redigitar on a selected word) brings up the normal keyboard, 26 letters of their own, until
 // "10 colunas". 123 opens the iPhone's two panels of special characters over either keyboard, and ABC there goes back
 // to the one it came from (SymbolsPanel.swift). Selecting a word in any app shows real PT-BR words with the same keys
-// (viação ↔ viadão) and Redigitar, in the digits' place. The logic is KeyboardSession; the views are KeyViews; this
-// wires them to iOS.
+// (viação ↔ viadão) or one slip of the thumb away, and Redigitar, in the digits' place. A sure slip is corrected as its
+// word is closed (TypoCorrector.swift). The logic is KeyboardSession; the views are KeyViews; this wires them to iOS.
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
@@ -69,13 +69,15 @@ final class KeyboardViewController: UIInputViewController {
 
         view.addSubview(root)
 
-        let index = environment.wordIndex ?? WordIndex.bundled(in: Bundle(for: KeyboardViewController.self))
+        let corrector = (environment.wordIndex ?? WordIndex.bundled(in: Bundle(for: KeyboardViewController.self)))
+            .map(TypoCorrector.init(index:))
         let session = KeyboardSession(host: environment.host ?? ProxyHost(controller: self),
                                       link: environment.link ?? Link(),
                                       scheduler: environment.scheduler,
                                       local: environment.localEngine ?? Self.bundledEngine,
-                                      profile: environment.profile ?? .shared) { token in
-            index?.alternatives(for: token, limit: 8) ?? []
+                                      profile: environment.profile ?? .shared,
+                                      corrector: corrector) { token in
+            corrector?.alternatives(for: token, limit: KeyboardSession.offered) ?? []
         }
         self.session = session
         session.onStrip = { [weak self] strip in self?.show(strip) }

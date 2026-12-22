@@ -131,7 +131,8 @@ if let index = realIndex {
 } else {
     check(false, "WordIndex opens the real index built from decoder/lang/pt")
 }
-let alternatives: (String) -> [String] = { realIndex?.alternatives(for: $0, limit: 8) ?? [] }
+let sharedCorrector = realIndex.map(TypoCorrector.init(index:))
+let alternatives: (String) -> [String] = { sharedCorrector?.alternatives(for: $0, limit: KeyboardSession.offered) ?? [] }
 
 // ---- the ten columns as ten keys
 
@@ -601,14 +602,16 @@ final class Rig {
     let host = FakeTextHost()
     let link: Link
     let session: KeyboardSession
+    let corrector: TypoCorrector?
     var toasts: [String] = []
 
     init(text: String = "", online: Bool = true, fullAccess: Bool = true, local: LocalEngine? = nil,
-         mode: KeyboardMode = .auto, profile: LocalProfile = LocalProfile()) {
+         mode: KeyboardMode = .auto, profile: LocalProfile = LocalProfile(), corrects: Bool = true) {
         link = Link(scheduler: scheduler, makeTransport: pc.makeTransport)
         link.host = "pc"
+        self.corrector = corrects ? sharedCorrector : nil
         session = KeyboardSession(host: host, link: link, scheduler: scheduler, local: local, profile: profile,
-                                  alternatives: alternatives)
+                                  corrector: self.corrector, alternatives: alternatives)
         host.set(text)
         session.fullAccess = fullAccess
         session.mode = mode
@@ -1841,6 +1844,10 @@ do {
     checkEqual(rig.host.text, "z%s", "then the letter, as the PC reads it")
 }
 
+// ---- slips of the thumb (ios/tests/TypoTests.swift)
+
+if let sharedCorrector { testTypos(corrector: sharedCorrector) }
+
 /// A person's thumb, the same every run: splitmix64 from a seed.
 struct Hand {
     var seed: UInt64
@@ -1910,10 +1917,10 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     let modelURL = URL(fileURLWithPath: modelPath)
     var loads = 0
     func realEngine(_ worker: DecodeWorker) -> LocalEngine {
-        LocalEngine(worker: worker) {
+        LocalEngine(worker: worker, loadContext: { try TinyWordContext(modelURL: modelURL) }, load: {
             loads += 1
             return try LocalEngine.decoder(at: modelURL)
-        }
+        })
     }
 
     // latency and memory, first (before any other decoder of this process): public sentences typed key by key, each
@@ -2160,6 +2167,31 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         checkEqual(rig.host.text, touched + "\njá", "tiny: the late answer stays out of the line sent; the next one is read")
         check(rig.session.localSettled, "tiny: settled")
     }
+
+    testTyposWithTheModel(engine: realEngine)
+    testReportedSlips(engine: realEngine)
+
+    // the PC reading the columns: the trigram alone weighs a correction, the weights stay on disk
+    do {
+        let worker = ManualWorker()
+        let engine = realEngine(worker)
+        let rig = Rig(local: engine)
+        let before = residentMB()
+        rig.tap(.letter("o", column: 8))
+        rig.pc.answer(rig.lastKey, way: "edit", text: "o")
+        worker.runAll()
+        check(engine.context != nil && engine.state == .idle, "tiny typos, PC: the trigram without the weights")
+        rig.typeLetters("brugado")
+        for (count, key) in rig.pc.keys.dropFirst().enumerated() {
+            rig.pc.answer(key, way: "edit", d: count + 1, text: String("obrugado".prefix(count + 2)))
+        }
+        rig.tap(.space)
+        rig.pc.answer(rig.lastKey, way: "pass")
+        checkEqual(rig.host.text, "obrigado ", "tiny typos, PC: corrected")
+        print("tiny typos, PC: " + String(format: "+%.1f MB anonymous for the trigram", residentMB().anon - before.anon))
+        engine.unload()
+        check(engine.context == nil, "tiny typos, PC: a memory warning lets it go")
+    }
 } else {
     print("tiny: no weights at \(modelPath.isEmpty ? "(unset)" : modelPath): the real decoder is not typed with")
 }
@@ -2259,7 +2291,7 @@ if let pc = HarnessPC() {
     let scheduler = ManualScheduler()
     let host = FakeTextHost()
     let link = Link(scheduler: scheduler) { _, _ in pc.transport }
-    let session = KeyboardSession(host: host, link: link, scheduler: scheduler, alternatives: alternatives)
+    let session = KeyboardSession(host: host, link: link, scheduler: scheduler, corrector: sharedCorrector, alternatives: alternatives)
     var readyAfterLine: [Bool] = []
     pc.afterLine = { _ in readyAfterLine.append(link.isReady) }
     link.host = "127.0.0.1"
@@ -2367,6 +2399,26 @@ if let pc = HarnessPC() {
         pc.core("break").count > breaksBefore && pc.core("above").last?["before"] as? String == typedSoFar + ","
     }
     checkEqual(host.text, typedSoFar + ",", "protocol: a later change putting a mark nobody typed is not taken")
+
+    // a slip of the thumb closed by a space: corrected on the phone with the keys as naimer-core knows them; backspace
+    // takes it back without a word to naimer-core
+    session.press(.space)
+    session.release(.space)
+    pc.wait("the answer to a space") { session.pendingCount == 0 }
+    let beforeSlip = host.text
+    for character in "obirgado" { press(String(character), NaimerColumns.column(for: character)!) }
+    let slip = String(host.text.dropFirst(beforeSlip.count))
+    session.press(.space)
+    session.release(.space)
+    pc.wait("the answer to the space after a slip") { session.pendingCount == 0 }
+    checkEqual(host.text, beforeSlip + "obrigado ", "protocol: a slip corrected as the space is typed")
+    let keysBeforeUndo = pc.core("key").count
+    session.press(.delete)
+    session.release(.delete)
+    checkEqual(host.text, beforeSlip + slip + " ", "protocol: backspace puts it back as naimer-core typed it")
+    press("a", 0)
+    checkEqual(host.text.count, beforeSlip.count + slip.count + 2, "protocol: and naimer-core goes on (\(host.text))")
+    checkEqual(pc.core("key").count, keysBeforeUndo + 1, "protocol: with the next letter alone")
     let beforeDrop = host.text
 
     session.press(.letter("p", column: 9))
@@ -2386,5 +2438,5 @@ if failures > 0 {
     print("\(failures) test(s) failed")
     exit(1)
 }
-print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, "
+print("OK: columns, selection, real index, geometry and hit areas, presses, link, typing session, local decoder, typos, "
       + "protocol with naimer_linux.py")

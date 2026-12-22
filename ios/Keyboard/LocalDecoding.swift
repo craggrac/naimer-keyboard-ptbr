@@ -15,6 +15,27 @@ protocol SentenceDecoder: AnyObject {
 
 extension TinyDecoder: SentenceDecoder {}
 
+/// The model's public word trigram alone, for the typo corrector: its tables are read in place from the mapped file (no
+/// network, no weights expanded) and never change, so the main thread may ask it while the decoder reads.
+final class TinyWordContext: WordContext {
+    /// Characters of the line that hold its last two words.
+    private static let reach = 64
+    private let lm: TinyLM
+
+    init(modelURL: URL) throws {
+        lm = try TinyLM(file: TinyFile(url: modelURL))
+    }
+
+    func following(_ line: String) -> (String) -> Double? {
+        let last = line.suffix(Self.reach).split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        let lm = self.lm
+        let history = TinyText.lmTokens(String(last)).suffix(2).map { lm.id($0) ?? TinyLM.UNK }
+        let b = history.last ?? TinyLM.BOS
+        let seen = lm.triContext(history.count == 2 ? history[0] : TinyLM.BOS, b)
+        return { word in lm.id(word).map { lm.prob(ctx: seen, b, $0) } }
+    }
+}
+
 /// Where decoding runs: a serial background queue on the phone, by hand in the tests.
 protocol DecodeWorker: AnyObject {
     /// Runs `work` off the main thread, after every job given before it, then `done` with its result on the main thread.
@@ -46,21 +67,28 @@ final class LocalEngine {
 
     private(set) var state: State = .idle
     var onState: (State) -> Void = { _ in }
+    /// The model's word trigram for the typo corrector, once a key asked for it (prepareContext).
+    private(set) var context: WordContext?
+    private var contextAsked = false
     private let worker: DecodeWorker
     private let load: () throws -> SentenceDecoder
+    private let loadContext: (() throws -> WordContext)?
     private let slot = Slot()
     /// Tells a load's answer from one that an unload made stale.
     private var generation = 0
 
-    init(worker: DecodeWorker, load: @escaping () throws -> SentenceDecoder) {
+    init(worker: DecodeWorker, loadContext: (() throws -> WordContext)? = nil,
+         load: @escaping () throws -> SentenceDecoder) {
         self.worker = worker
+        self.loadContext = loadContext
         self.load = load
     }
 
     /// The engine for the weights in `bundle` (tiny/naimer.bin packed into the extension), nil when the build has none.
     static func bundled(in bundle: Bundle) -> LocalEngine? {
         guard let url = bundle.url(forResource: "naimer", withExtension: "bin") else { return nil }
-        return LocalEngine(worker: QueueWorker()) { try decoder(at: url) }
+        return LocalEngine(worker: QueueWorker(), loadContext: { try TinyWordContext(modelURL: url) },
+                           load: { try decoder(at: url) })
     }
 
     /// The keyboard's decoder for the weights at `url`: letters only, so a column never reads as a mark.
@@ -86,9 +114,22 @@ final class LocalEngine {
         })
     }
 
-    /// Lets the weights go (iOS warned the extension about its memory); the next decode loads them again. Decodes
-    /// asked before it still run with them.
+    /// Maps the word trigram (not the weights: the PC may be reading the columns), if nothing did yet.
+    func prepareContext() {
+        guard let loadContext, !contextAsked else { return }
+        contextAsked = true
+        let mine = generation
+        worker.perform({ try? loadContext() }, done: { [weak self] context in
+            guard let self, self.contextAsked, self.generation == mine else { return }
+            self.context = context
+        })
+    }
+
+    /// Lets the weights and the trigram go (iOS warned the extension about its memory); the next keys load them again.
+    /// Decodes asked before it still run with them.
     func unload() {
+        context = nil
+        contextAsked = false
         guard state == .ready || state == .loading else { return }
         generation += 1
         state = .idle
@@ -104,13 +145,39 @@ final class LocalEngine {
     }
 }
 
-/// Words the person corrected by hand (an alternative picked, a word retyped), for the decoder to prefer: in memory
-/// only, for as long as the keyboard's process lives. Nothing else they type is kept.
+/// Words the person corrected by hand (an alternative picked, a word retyped), for the decoder to prefer, and the keys
+/// the typo corrector changed or had to put back: in memory only, for as long as the keyboard's process lives. Nothing
+/// else they type is kept.
 final class LocalProfile {
     static let shared = LocalProfile()
     static let limit = 64
 
     private(set) var phrases: [String] = []
+    /// The signatures of `phrases`, and those of the words as typed that a correction was undone for.
+    private var chosen: Set<[UInt8]> = []
+    private var kept: [[UInt8]] = []
+    /// The keys of words corrected, and those typed.
+    private var changed: [(meant: [UInt8], typed: [UInt8])] = []
+
+    /// The typo corrector leaves words typed with these keys alone.
+    func protects(_ signature: [UInt8]) -> Bool { chosen.contains(signature) || kept.contains(signature) }
+
+    /// A correction of the word typed with these keys was undone.
+    func keep(_ signature: [UInt8]) {
+        kept.removeAll { $0 == signature }
+        kept.append(signature)
+        if kept.count > Self.limit { kept.removeFirst() }
+    }
+
+    /// The word typed with these keys was corrected to one of the keys `meant`.
+    func corrected(_ typed: [UInt8], to meant: [UInt8]) {
+        changed.removeAll { $0.meant == meant }
+        changed.append((meant, typed))
+        if changed.count > Self.limit { changed.removeFirst() }
+    }
+
+    /// The keys last typed where the corrector wrote a word of these, nil if it wrote none.
+    func typed(for meant: [UInt8]) -> [UInt8]? { changed.last { $0.meant == meant }?.typed }
 
     func learn(_ phrase: String) {
         let phrase = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,6 +185,7 @@ final class LocalProfile {
         phrases.removeAll { $0 == phrase }
         phrases.append(phrase)
         if phrases.count > Self.limit { phrases.removeFirst(phrases.count - Self.limit) }
+        chosen = Set(phrases.compactMap { NaimerColumns.signature(for: $0).map { Array($0.utf8) } })
     }
 }
 
@@ -155,6 +223,19 @@ struct LocalRun {
     private(set) var decodedPrefix = 0
     /// Every key is decoded (or the decoder gave up on them).
     private(set) var settled = true
+    /// The typo corrector has seen every word closed before this key (one past the last: the run's last word too).
+    private(set) var looked = 0
+    private(set) var correction: Correction?
+
+    /// A word whose keys the typo corrector changed, for the backspace that takes it back.
+    struct Correction {
+        var range: Range<Int>
+        /// Where the run ended with what closed the word.
+        var end: Int
+        let typedKeys: [Character]
+        let typedShown: [Character]
+        let signature: [UInt8]
+    }
 
     init(epoch: Int, serial: Int) {
         self.epoch = epoch
@@ -179,7 +260,57 @@ struct LocalRun {
         shown.removeLast()
         pinned.removeLast()
         decodedPrefix = min(decodedPrefix, keys.count)
+        looked = min(looked, keys.count)
         settled = keys.isEmpty
+    }
+
+    // ---- the typo corrector
+
+    /// The next key, among those decoded, that closes a word no one looked at; `ending`: the end of the run closes one.
+    mutating func nextCloser(ending: Bool) -> Int? {
+        while looked < decodedPrefix {
+            looked += 1
+            if ClosedWord.closes(keys[looked - 1]) {
+                correction = nil
+                return looked - 1
+            }
+        }
+        guard ending, looked == keys.count else { return nil }
+        looked += 1
+        correction = nil
+        return keys.count
+    }
+
+    /// The keys at `range`, a word typed with the columns of `typed` and closed at `closer`, were meant to be those of
+    /// `signature`: the decoder reads the run again with them, and until then the field shows `text`.
+    mutating func correct(_ range: Range<Int>, typed: [UInt8], closer: Int, to signature: [UInt8],
+                          shown text: [Character]) {
+        var meant = signature.map { Self.columnKeys[Int($0) - 48] }
+        if keys[range.lowerBound].isUppercase { meant[0] = Character(meant[0].uppercased()) }
+        let was = Correction(range: range.lowerBound..<(range.lowerBound + meant.count),
+                             end: min(closer + 1, keys.count) + meant.count - range.count,
+                             typedKeys: Array(keys[range]), typedShown: Array(shown[range]), signature: typed)
+        rewrite(range, keys: meant, shown: text)
+        correction = was
+    }
+
+    /// The last correction, while the run still ends with what closed its word.
+    var undoable: Correction? { correction.flatMap { $0.end == keys.count ? $0 : nil } }
+
+    /// Puts the keys of `undoable` back as typed.
+    mutating func undoCorrection() {
+        guard let undoable else { return }
+        rewrite(undoable.range, keys: undoable.typedKeys, shown: undoable.typedShown)
+        correction = nil
+    }
+
+    private mutating func rewrite(_ range: Range<Int>, keys newKeys: [Character], shown newShown: [Character]) {
+        keys.replaceSubrange(range, with: newKeys)
+        shown.replaceSubrange(range, with: newShown)
+        pinned.replaceSubrange(range, with: repeatElement(false, count: newKeys.count))
+        looked += newKeys.count - range.count
+        decodedPrefix = min(decodedPrefix, range.lowerBound)
+        settled = false
     }
 
     enum Answer: Equatable {
@@ -243,5 +374,11 @@ struct LocalRun {
         shown.removeFirst(cut)
         pinned.removeFirst(cut)
         decodedPrefix = max(0, decodedPrefix - cut)
+        looked = max(0, looked - cut)
+        if let was = correction {
+            correction = was.range.lowerBound < cut ? nil : Correction(
+                range: (was.range.lowerBound - cut)..<(was.range.upperBound - cut), end: was.end - cut,
+                typedKeys: was.typedKeys, typedShown: was.typedShown, signature: was.signature)
+        }
     }
 }

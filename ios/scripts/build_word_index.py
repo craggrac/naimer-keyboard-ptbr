@@ -4,16 +4,20 @@
 The index keeps the words of decoder/lang/pt/ (the Hunspell dictionary and the frequency list) grouped by
 their ten-key column signature -- the same columns the PC keyboard uses (QAZ, WSX, EDC, RFV, TGB, YHN,
 UJM, IK, OL, P).  A selected word is looked up by that signature, so viação and viadão (ç and d share a
-column) are offered as alternatives to one another, without any hardcoded pairs.
+column) are offered as alternatives to one another, without any hardcoded pairs.  The keyboard's typo corrector
+(ios/Keyboard/TypoCorrector.swift) looks up the signatures one slip away from what was typed, and weighs the words it
+finds by how often people write them.
 
 Format (little endian):
   0..3   "NMPT"
-  4      version (1)
+  4      version (2)
   5..7   reserved (0)
   8..11  group count (UInt32)
-  12..   offsets: group count + 1 UInt32 offsets into the group data
+  12..15 the sum of every word's count (UInt32)
+  16..   offsets: group count + 1 UInt32 offsets into the group data
   data   groups sorted by signature; each group:
-           count (UInt8), then count * (length UInt8, UTF-8 word)
+           count (UInt8), then count * (length UInt8, UTF-8 word, frequency UInt8)
+         frequency is round(8 * log2(count + 1)): 0 for a dictionary word the frequency list does not have.
          The signature is not stored: every word of a group has the same one, so it is recomputed from
          the first word while binary searching.
 
@@ -23,13 +27,14 @@ Usage:
 With no paths it reads decoder/lang/pt/ from this repository and writes ios/Generated/ptbr-index.bin.
 """
 import argparse
+import math
 import os
 import struct
 import sys
 import unicodedata
 
 MAGIC = b"NMPT"
-VERSION = 1
+VERSION = 2
 MAX_WORDS_PER_GROUP = 12
 MAX_WORD_BYTES = 255
 
@@ -126,8 +131,12 @@ def build_groups(freq, dictionary, misspelled):
 
     for sig, items in groups.items():
         items.sort(key=lambda item: (not item[2], -item[1], item[0]))
-        groups[sig] = [word for word, _, _ in items[:MAX_WORDS_PER_GROUP]]
+        groups[sig] = [(word, count) for word, count, _ in items[:MAX_WORDS_PER_GROUP]]
     return groups
+
+
+def frequency_byte(count):
+    return min(255, round(8 * math.log2(count + 1)))
 
 
 def encode(groups):
@@ -137,12 +146,14 @@ def encode(groups):
         offsets.append(len(out_groups))
         words = groups[sig]
         out_groups.append(len(words))
-        for word in words:
+        for word, count in words:
             raw = word.encode("utf-8")
             out_groups.append(len(raw))
             out_groups.extend(raw)
+            out_groups.append(frequency_byte(count))
     offsets.append(len(out_groups))
-    header = MAGIC + bytes((VERSION, 0, 0, 0)) + struct.pack("<I", len(groups))
+    total = sum(count for words in groups.values() for _, count in words)
+    header = MAGIC + bytes((VERSION, 0, 0, 0)) + struct.pack("<II", len(groups), total)
     table = b"".join(struct.pack("<I", off) for off in offsets)
     return header + table + bytes(out_groups)
 

@@ -303,6 +303,38 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
             if row == 2 { checkClose(slots[1].faceMinX, 1.5 * u + layout.columnGap / 2, "\(name): Z under S's middle") }
         }
 
+        // the special characters: both panels tile each row edge to edge, faces one gap apart, none narrower than a
+        // letter; the third row the same on both, its turning key and delete where Shift and delete are on ABC
+        for page in SymbolPage.allCases {
+            for row in 0..<3 {
+                let what = "\(name): \(page) row \(row)"
+                let slots = SymbolPlane.slots(row: row, page: page, width: width, gap: layout.columnGap)
+                checkEqual(slots.count, row == 2 ? 7 : 10, "\(what): its keys")
+                checkClose(slots.first?.minX ?? -1, 0, "\(what) from the left edge")
+                checkClose(slots.last?.maxX ?? -1, width, "\(what) to the right edge")
+                for (i, slot) in slots.enumerated() {
+                    if i > 0 {
+                        checkClose(slot.minX, slots[i - 1].maxX, "\(what): key \(i) touches the one before")
+                        check(slot.faceMinX - slots[i - 1].faceMaxX >= layout.columnGap - 0.001, "\(what): key \(i) apart")
+                    }
+                    check(slot.minX <= slot.faceMinX && slot.faceMaxX <= slot.maxX, "\(what): key \(i)'s face in its area")
+                    check(slot.faceMaxX - slot.faceMinX >= u - layout.columnGap - 0.001, "\(what): key \(i) as wide as a letter")
+                    for x in [slot.minX, (slot.faceMinX + slot.faceMaxX) / 2, slot.maxX - 0.01] {
+                        checkEqual(ExactRows.index(atX: x, in: slots), i, "\(what): x \(x) is key \(i)")
+                    }
+                }
+                checkEqual(ExactRows.index(atX: -3, in: slots), 0, "\(what): left of the edge")
+                checkEqual(ExactRows.index(atX: width + 3, in: slots), slots.count - 1, "\(what): right of the edge")
+                if row == 2 {
+                    let letters = ExactRows.slots(row: 2, width: width, gap: layout.columnGap)
+                    checkEqual([slots.first?.key, slots.last?.key], [.turn, .delete], "\(what): #+= and delete at the ends")
+                    checkEqual([slots[0].maxX, slots[0].faceMaxX, slots[6].minX, slots[6].faceMinX],
+                               [letters[0].maxX, letters[0].faceMaxX, letters[8].minX, letters[8].faceMinX],
+                               "\(what): in the places of Shift and delete")
+                }
+            }
+        }
+
         // the bottom rows: ten columns' worth, edge to edge, every point a key. The ten columns': both Shift keys,
         // delete, 123, space, return; the normal keyboard's: 123, "10 colunas", space, return
         for exact in [false, true] {
@@ -335,6 +367,16 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                     }
                 }
                 checkEqual(row.index(atX: width + 2, width: width), slots.count - 1, "\(name): past the right edge")
+
+                // over it, the special characters': ABC, space, return; ABC over all of 123, so a second tap goes back
+                let symbols = BottomRow(globe: globe, exact: exact, symbols: true)
+                checkClose(symbols.weights.reduce(0, +), 10, "the special characters' bottom row weighs ten columns")
+                checkEqual(symbols.keys, globe ? [.plane, .globe, .space, .enter] : [.plane, .space, .enter],
+                           "the special characters' bottom row, as the iPhone's")
+                let plane = slots[row.keys.firstIndex(of: .plane)!]
+                for x in [plane.minX, plane.midX, plane.maxX - 0.01] {
+                    checkEqual(symbols.keys[symbols.index(atX: x, width: width)], .plane, "\(name): ABC over 123 (\(x))")
+                }
             }
         }
     }
@@ -357,6 +399,26 @@ checkEqual(DigitRow.keys.map { key -> String in
     return "?"
 }, ["118", "219", "320", "421", "523", "622", "726", "828", "925", "029"],
            "the digit row: 1 to 0, each on its Mac key code, with no Shift of its own")
+
+// ---- the special characters: the two panels, as on the iPhone's PT-BR keyboard
+
+func characters(_ page: SymbolPage) -> [String] { SymbolPlane.rows(page).map { $0.map(\.text).joined(separator: " ") } }
+checkEqual(characters(.numbers), ["1 2 3 4 5 6 7 8 9 0", "- / : ; ( ) R$ & @ \""], "123")
+checkEqual(characters(.symbols), ["[ ] { } # % ^ * + =", "_ \\ | ~ < > $ € £ •"], "#+=")
+checkEqual(SymbolPlane.marks.map(\.text), [".", ",", "?", "!", "'"], "the third row, on both")
+/// Every character of the two panels, once.
+let allSymbols: [SymbolKey] = SymbolPage.allCases.flatMap { SymbolPlane.rows($0).joined() } + SymbolPlane.marks
+checkEqual(allSymbols.count, 45, "45 characters")
+checkEqual(Set(allSymbols.map(\.text)).count, allSymbols.count, "each on one key")
+checkEqual(Set(allSymbols.map(\.name)).count, allSymbols.count, "each with a name of its own for VoiceOver")
+check(!allSymbols.contains { $0.name.isEmpty }, "none without a name")
+check(!allSymbols.contains { $0.text.contains(where: \.isLetter) && $0.text != "R$" }, "no letters: ABC has the accents")
+do {
+    // the PC's key for a character is the one that types it there (US layout), Shift and all; no two share one
+    let coded = allSymbols.filter { $0.code != nil }
+    checkEqual(coded.map(\.text).joined(), "1234567890-/()@\".,?!'", "the characters the PC has a key for")
+    checkEqual(Set(coded.map { "\($0.code!) \($0.shift)" }).count, coded.count, "each its own PC key")
+}
 
 for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
     let height = KeyboardLayout.preferredHeight(width: width)
@@ -454,6 +516,10 @@ check(tracker.owns("four") && !tracker.owns("five"), "the touch pressing the key
 checkEqual(tracker.cancel("five"), [], "the system taking another touch changes nothing")
 checkEqual(tracker.cancel("four"), [.cancel], "taking the one pressing cancels the press")
 checkEqual(tracker.end("four"), [], "and its lift later changes nothing")
+_ = tracker.begin("six")
+checkEqual(tracker.finish(), [.release], "another key taking over ends the press as a lift")
+checkEqual(tracker.end("six"), [], "and the finger lifting later changes nothing")
+checkEqual(tracker.finish(), [], "nothing to finish")
 checkEqual(Set(ExactRows.accents.keys), ["a", "e", "i", "o", "u", "c", "n"], "letters with accents held")
 checkEqual(ExactRows.accents["c"], ["c", "ç"], "c held gives ç")
 checkEqual(ExactRows.accents["a"]?.contains("ã"), true, "a held gives ã")
@@ -1649,6 +1715,132 @@ do {
     checkEqual(rig.host.text, "1234567890", "literally: each digit as touched")
 }
 
+// every character of the special characters' panels, exactly as touched and in its place among the keys around it,
+// whoever reads the columns; Shift, tapped or held, changes none and is used up by it
+extension Rig {
+    /// The PC answers every key waiting, and those sent as it does: a column with its letter of `letters`, any other
+    /// key let through.
+    func answerAll(from first: Int = 0, _ letters: [Int: String]) {
+        var next = first
+        while next < pc.keys.count {
+            let key = pc.keys[next]
+            next += 1
+            if let letter = letters[JSONValue.int(key["code"]) ?? -1] {
+                pc.answer(key, way: "edit", text: letter)
+            } else {
+                pc.answer(key, way: "pass")
+            }
+        }
+    }
+}
+for symbol in allSymbols {
+    let name = "\(symbol.text)"
+
+    // online, typed between letters the PC has not answered yet: in order, nothing lost
+    let online = Rig()
+    online.type([("z", 0)])
+    online.tap(symbol.typed)
+    online.type([("x", 1)])
+    online.tap(symbol.typed)
+    online.tap(.space)
+    online.type([("e", 2)])
+    checkEqual(online.host.text, "", "\(name): waits for the key before it")
+    online.answerAll([0: "a", 1: "s", 2: "d"])
+    checkEqual(online.host.text, "a\(symbol.text)s\(symbol.text) d", "\(name) online: exactly, among the keys as typed")
+    checkEqual(online.session.pendingCount, 0, "\(name): no key left waiting")
+    checkEqual(online.sent("key").count, online.sent("up").count, "\(name): every key the PC saw go down went up")
+    checkEqual(online.pc.keys.compactMap { JSONValue.int($0["code"]) }.filter { ![0, 1, 2, 49].contains($0) },
+               symbol.code.map { [Int($0), Int($0)] } ?? [], "\(name): the PC's own key for it, or none")
+
+    // Shift: tapped, held; the PC is told the character's own Shift only
+    let shifted = Rig()
+    shifted.session.shiftDown(PCKey.leftShift)
+    shifted.session.shiftUp(PCKey.leftShift)
+    shifted.tap(symbol.typed)
+    check(!shifted.session.shiftLit, "\(name): a Shift tapped is used up")
+    shifted.session.shiftDown(PCKey.rightShift)
+    shifted.tap(symbol.typed)
+    shifted.session.shiftUp(PCKey.rightShift)
+    check(!shifted.session.shiftLit, "\(name): nor is a Shift held kept for the next letter")
+    shifted.type([("z", 0)])
+    checkEqual(JSONValue.int(shifted.lastKey["mods"]), 0, "\(name): the letter after it is lower case")
+    if symbol.code != nil {
+        checkEqual(shifted.pc.keys.prefix(2).map { JSONValue.int($0["mods"]) ?? -1 }, Array(repeating: symbol.shift ? 1 : 0, count: 2),
+                   "\(name): only its own Shift")
+    }
+    shifted.answerAll([0: "a"])
+    checkEqual(shifted.host.text, "\(symbol.text)\(symbol.text)a", "\(name) with Shift: itself")
+
+    // the PC not answering: typed here, in order
+    let stalled = Rig()
+    stalled.type([("z", 0)])
+    stalled.tap(symbol.typed)
+    stalled.type([("x", 1)])
+    stalled.scheduler.advance(KeyboardSession.answerWait + 0.01)
+    checkEqual(stalled.host.text, "z\(symbol.text)x", "\(name): the PC silent: typed here, in order")
+
+    // ABC over the columns' last keys: the character, then the normal keyboard's letters
+    let exact = Rig()
+    exact.type([("z", 0)])
+    exact.tap(symbol.typed)
+    exact.session.enterExact()
+    exact.tap(symbol.typed)
+    exact.typeExact("k")
+    exact.answerAll([0: "a"])
+    checkEqual(exact.host.text, "a\(symbol.text)\(symbol.text)k", "\(name) on ABC: exactly, after the columns' keys")
+    exact.tap(symbol.typed)
+    check(exact.session.typesExactly, "\(name): the normal keyboard stays up")
+    checkEqual(exact.host.text, "a\(symbol.text)\(symbol.text)k\(symbol.text)", "\(name) on ABC: at once")
+
+    // no PC and no decoder; the iPhone's decoder, which reads only the letters around it
+    let literal = Rig(online: false, fullAccess: false)
+    literal.type([("z", 0)])
+    literal.tap(symbol.typed)
+    literal.type([("x", 1)])
+    checkEqual(literal.host.text, "z\(symbol.text)x", "\(name) literally")
+    let (worker, _, engine) = localEngine(["venda", "sem"])
+    let local = Rig(online: false, fullAccess: false, local: engine)
+    local.typeLetters("fdhcq ")
+    local.tap(symbol.typed)
+    local.typeLetters(" wdm")
+    worker.runAll()
+    checkEqual(local.host.text, "venda \(symbol.text) sem", "\(name) with the iPhone's decoder: exactly, the words around it read")
+
+    // over a selection: it replaces it, as on any keyboard
+    let selected = Rig(text: "a viação, ok")
+    selected.select("viação")
+    selected.tap(symbol.typed)
+    selected.answerAll([:])
+    checkEqual(selected.host.text, "a \(symbol.text), ok", "\(name) over a selected word")
+}
+// delete, return and a held delete behind a character that still waits for the PC: in order too, with one release
+do {
+    let rig = Rig()
+    rig.type([("z", 0)])
+    rig.tap(.symbol("€", code: nil, shift: false))
+    rig.tap(.symbol("#", code: nil, shift: false))
+    rig.tap(.delete)
+    rig.tap(.enter)
+    rig.session.press(.letter("x", column: 1))
+    rig.answerAll([0: "a", 1: "s"])
+    checkEqual(rig.host.text, "a€\ns", "delete and return after the characters they were typed after")
+    let ups = rig.sent("up").count
+    rig.session.release(.letter("x", column: 1))
+    checkEqual(rig.sent("up").count, ups, "the finger lifting after its key was told as lifted: not told twice")
+    checkEqual(ups, rig.pc.keys.count, "and every key told went up once")
+}
+// a change of the PC not taken, with a character and a letter waiting: the letter goes to the PC's new line
+do {
+    let rig = Rig()
+    rig.type([("z", 0)])
+    rig.tap(.symbol("%", code: nil, shift: false))
+    rig.type([("x", 1)])
+    rig.pc.answer(rig.lastKey, way: "edit", text: ".")
+    checkEqual(rig.host.text, "z%", "the key refused typed as touched, then the character")
+    rig.answerAll(from: 1, [1: "s"])
+    checkEqual(rig.host.text, "z%s", "then the letter, as the PC reads it")
+}
+
 /// A person's thumb, the same every run: splitmix64 from a seed.
 struct Hand {
     var seed: UInt64
@@ -1814,6 +2006,22 @@ if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
         checkEqual(typed.count, line.count, "tiny: one character per key, digits included (\(rig.host.text))")
         for (index, (got, want)) in zip(typed, line).enumerated() where got.isNumber || want.isNumber {
             checkEqual(got, want, "tiny: character \(index) of \(rig.host.text): digits exactly, letters never digits")
+        }
+    }
+
+    // every special character after a word the decoder reads: exactly as touched, the word read around it
+    do {
+        let worker = ManualWorker()
+        let engine = realEngine(worker)
+        for symbol in allSymbols {
+            let rig = Rig(online: false, fullAccess: false, local: engine)
+            rig.typeLetters("lbrkgqcl ")
+            rig.tap(symbol.typed)
+            rig.typeLetters(" wdm")
+            worker.runAll()
+            // the last word has the keys of sem and seu: which one is the model's choice
+            check(["sem", "seu"].contains { rig.host.text == "obrigado \(symbol.text) \($0)" },
+                  "tiny: \(symbol.text) exactly, the words around it read (\(rig.host.text))")
         }
     }
 
@@ -2133,6 +2341,17 @@ if let pc = HarnessPC() {
     checkEqual(host.text, beforeDigits + "12", "protocol: the digit row's keys typed exactly through naimer_linux.py")
     checkEqual(pc.core("key").suffix(2).map { JSONValue.int($0["code"]) ?? -1 }, [18, 19],
                "protocol: naimer-core got the digits' keys")
+
+    // every character of the special characters' panels through the real PC side, a letter after each: exactly, in order
+    for symbol in allSymbols {
+        let before = host.text
+        session.press(symbol.typed)
+        session.release(symbol.typed)
+        session.press(.letter("a", column: 0))
+        session.release(.letter("a", column: 0))
+        pc.wait("the answers to \(symbol.text)") { session.pendingCount == 0 }
+        checkEqual(host.text, before + symbol.text + "a", "protocol: \(symbol.text) typed exactly, then the letter")
+    }
 
     // letters only through the real PC side: a mark of the 123 plane reaches naimer-core as its own key and is typed
     // exactly; a later change with a mark nobody typed is not taken, and naimer-core reads the field again

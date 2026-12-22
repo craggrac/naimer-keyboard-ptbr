@@ -13,7 +13,7 @@ The Swift test is the phone. Through this process's stdin and stdout:
          "#closed"            -> the connection is over
 The fake core: letters (the ten home-row codes) answer an edit that retypes the word so far, guessing one letter per
 column; space answers the dictionary's word for the column signature and lets the space through; delete takes the last
-key back; "above", "break" and "front" end the word.
+key back; any other key is let through and ends the word, as "above", "break" and "front" do.
 """
 import json
 import os
@@ -105,6 +105,8 @@ class FakeCore:
             word = ''.join(GUESS[c] for c in self.run)
             d, self.shown = self.shown, len(word)
             return {'way': 'edit', 'd': d, 'text': word, 'then': False}
+        # a digit or a mark: let through, the word before it over
+        self.end_word()
         return {'way': 'pass'}
 
 

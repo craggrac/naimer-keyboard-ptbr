@@ -6,8 +6,10 @@
 // reads them on the iPhone itself (LocalDecoding.swift). With neither, the letters become separate keys in the same
 // places and type themselves exactly (and the digits are on the 123 plane only). A digit types itself exactly, as on
 // the 123 plane. ABC (or Redigitar on a selected word) brings up the normal keyboard, 26 letters of their own, until
-// "10 colunas". Selecting a word in any app shows real PT-BR words with the same keys (viação ↔ viadão) and Redigitar,
-// in the digits' place. The logic is KeyboardSession; the views are KeyViews; this wires them to iOS.
+// "10 colunas". 123 opens the iPhone's two panels of special characters over either keyboard, and ABC there goes back
+// to the one it came from (SymbolsPanel.swift). Selecting a word in any app shows real PT-BR words with the same keys
+// (viação ↔ viadão) and Redigitar, in the digits' place. The logic is KeyboardSession; the views are KeyViews; this
+// wires them to iOS.
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
@@ -92,7 +94,7 @@ final class KeyboardViewController: UIInputViewController {
         root.digits = DigitRowView { [unowned self] key in
             self.makeSymbolKey(key, style: .quiet, fontSize: KeyboardLayout.digitFontSize, id: "digit")
         }
-        root.symbols = SymbolsPanel(keys: SymbolPlane.rows) { [unowned self] key in self.makeSymbolKey(key) }
+        root.symbols = SymbolsPanel { [unowned self] key in self.makePanelKey(key) }
         root.exactKeys = ExactPanel { [unowned self] key in self.makeExactKey(key) }
         root.strip.onPick = { [weak self] candidate in self?.session.pick(candidate) }
         root.strip.onRetype = { [weak self] in self?.session.retype() }
@@ -118,35 +120,54 @@ final class KeyboardViewController: UIInputViewController {
             view.onRelease = { [weak self] in self?.session.shiftUp(PCKey.leftShift) }
             return view
         case .delete:
-            let view = KeyView(title: nil, symbol: "delete.left", style: .special, fontSize: 16)
-            view.accessibilityLabel = "Apagar"
-            view.accessibilityIdentifier = "exact-delete"
-            view.onPress = { [weak self] in self?.session.press(.delete) }
-            view.onRelease = { [weak self] in self?.session.release(.delete) }
-            return view
+            return makeDeleteKey(id: "exact-delete")
         }
     }
 
-    /// A key of the 123 plane (`id` "key") or of the digit row ("digit"): it types its character exactly.
-    private func makeSymbolKey(_ key: TypedKey, style: KeyView.Style = .letter, fontSize: CGFloat = 21,
-                               id: String = "key") -> KeyView {
-        let title: String
+    private func makeDeleteKey(id: String) -> KeyView {
+        let view = KeyView(title: nil, symbol: "delete.left", style: .special, fontSize: 16)
+        view.accessibilityLabel = "Apagar"
+        view.accessibilityIdentifier = id
+        view.onPress = { [weak self] in self?.session.press(.delete) }
+        view.onRelease = { [weak self] in self?.session.release(.delete) }
+        return view
+    }
+
+    /// A key of the special characters' panels; the panel titles the key that turns it.
+    private func makePanelKey(_ key: SymbolPanelKey) -> KeyView {
         switch key {
-        case let .letter(letter, _): title = letter
-        case let .symbol(text, _, _): title = text
-        default: title = ""
+        case let .symbol(symbol):
+            return makeSymbolKey(symbol.typed, name: symbol.name, style: .letter, fontSize: 21, id: "key")
+        case .turn:
+            let view = KeyView(title: "", style: .special, fontSize: 16)
+            view.accessibilityIdentifier = "symbols-turn"
+            view.onPress = { [weak self] in
+                guard let symbols = self?.root.symbols else { return }
+                symbols.page = symbols.page.other
+            }
+            return view
+        case .delete:
+            return makeDeleteKey(id: "symbols-delete")
         }
+    }
+
+    /// A key of the special characters' panels (`id` "key") or of the digit row ("digit"): it types its character
+    /// exactly. VoiceOver says `name`, or the character itself.
+    private func makeSymbolKey(_ key: TypedKey, name: String? = nil, style: KeyView.Style, fontSize: CGFloat,
+                               id: String) -> KeyView {
+        guard case let .symbol(title, _, _) = key else { preconditionFailure("not a symbol: \(key)") }
         let view = KeyView(title: title, style: style, fontSize: fontSize)
-        view.accessibilityLabel = title
+        view.accessibilityLabel = name ?? title
         view.accessibilityIdentifier = "\(id)-\(title)"
         view.onPress = { [weak self] in self?.session.press(key) }
         view.onRelease = { [weak self] in self?.session.release(key) }
         return view
     }
 
-    /// The bottom row of the keys showing (the ten columns', or the normal keyboard's), if it is not up already.
+    /// The bottom row of the keys showing (the ten columns', the normal keyboard's or the special characters'), if it
+    /// is not up already.
     private func installBottomRow() {
-        let row = BottomRow(globe: globe, exact: session.typesExactly)
+        let row = BottomRow(globe: globe, exact: session.typesExactly, symbols: root.showsSymbols)
         if root.bottom?.row.keys == row.keys { return }
         root.bottom?.cancelPresses()
         root.bottom = BottomRowView(row: row) { [unowned self] kind in self.makeBottomKey(kind) }
@@ -185,11 +206,7 @@ final class KeyboardViewController: UIInputViewController {
             key.onPress = { [weak self] in self?.session.press(.space) }
             key.onRelease = { [weak self] in self?.session.release(.space) }
         case .delete:
-            key = KeyView(title: nil, symbol: "delete.left", style: .special, fontSize: 16)
-            key.accessibilityLabel = "Apagar"
-            key.accessibilityIdentifier = "key-delete"
-            key.onPress = { [weak self] in self?.session.press(.delete) }
-            key.onRelease = { [weak self] in self?.session.release(.delete) }
+            key = makeDeleteKey(id: "key-delete")
         case .enter:
             key = KeyView(title: nil, symbol: "return", style: .special, fontSize: 16)
             key.accessibilityLabel = "Retorno"
@@ -209,7 +226,7 @@ final class KeyboardViewController: UIInputViewController {
         showShift(session.shiftLit)
     }
 
-    /// The normal keyboard (with its bottom row) or the ten columns; the 123 plane closes either way.
+    /// The normal keyboard (with its bottom row) or the ten columns; the special characters close either way.
     private func showExact(_ on: Bool) {
         if root.showsExact != on {
             root.cancelPresses()
@@ -236,38 +253,35 @@ final class KeyboardViewController: UIInputViewController {
         root.bottom?.key(.shiftRight)?.lit = on
         root.columns.keys.forEach { $0.uppercase = on }
         root.exactKeys?.uppercase = on
-        for key in (root.symbols?.rows ?? []).joined() {
-            if let title = key.accessibilityLabel, title.count == 1, title.first?.isLetter == true {
-                key.setTitle(on ? title.uppercased() : title)
-            }
-        }
     }
 
+    /// 123: the special characters, from the numbers. ABC there: back to the keyboard they opened over, whichever it is.
     private func togglePlane() {
         if root.showsSymbols {
             root.symbols?.cancelPresses()
         } else {
             root.digits?.cancelPresses()
             root.columns.cancelPresses()
-            root.exactKeys?.cancelPresses()
+            // a letter of the normal keyboard types when lifted: one still held goes in before the symbols
+            root.exactKeys?.finishPresses()
+            root.symbols?.page = .numbers
         }
         root.showsSymbols.toggle()
-        showPlane()
+        installBottomRow()
+        // the key VoiceOver was on is gone with its row
+        UIAccessibility.post(notification: .layoutChanged, argument: root.bottom?.key(.plane))
     }
 
-    /// The 123 key says where it goes: the symbols, or back to the letters showing before them (the normal keyboard's
-    /// ABC, or the ten columns: "ABC" there would be the key that opens the normal keyboard).
+    /// The 123 key says where it goes: the special characters, or (ABC, as on the iPhone's own) back to the letters
+    /// they opened over, the normal keyboard's or the ten columns; VoiceOver says which.
     private func showPlane() {
         guard let key = root.bottom?.key(.plane) else { return }
         if !root.showsSymbols {
             key.setTitle("123")
             key.accessibilityLabel = "Números e símbolos"
-        } else if root.showsExact {
-            key.setTitle("ABC")
-            key.accessibilityLabel = "Letras"
         } else {
-            key.setTitle("10 col")
-            key.accessibilityLabel = "Voltar às 10 colunas"
+            key.setTitle("ABC")
+            key.accessibilityLabel = root.showsExact ? "Letras" : "Voltar às 10 colunas"
         }
     }
 

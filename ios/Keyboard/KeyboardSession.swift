@@ -528,12 +528,15 @@ final class KeyboardSession {
             }
         }
         if toDecoder.isEmpty {
-            runAfterPending()
+            let waiting = afterPending
+            afterPending.removeAll()
             if resync || hadPending {
                 epoch += 1
                 acceptPosts = false
                 self.resync()
             }
+            // after the PC starts over: a key sent before would belong to the run that just ended
+            for item in waiting { item() }
         } else {
             // the PC's run ends where its last answer left the field; the keys it never answered start the iPhone's
             epoch += 1
@@ -917,7 +920,9 @@ final class KeyboardSession {
     }
 
     private func symbolDown(_ text: String, code: UInt16?, shift: Bool) {
-        let shifted = takeShift()
+        // a character is itself whatever Shift is: a Shift tapped is used up, and the PC is not told of it (it would
+        // keep another character in its line, 1 as !)
+        _ = takeShift()
         if exact != .off {
             exactDown(.text(text))
             return
@@ -932,25 +937,26 @@ final class KeyboardSession {
             typeHere(text)
             return
         }
-        sendKey(code: code, mods: (shift || shifted) ? 1 : 0, own: .text(text), literal: .text(text),
+        sendKey(code: code, mods: shift ? 1 : 0, own: .text(text), literal: .text(text),
                 local: LocalInput.pinned(text))
     }
 
     /// A character of the 123 plane the PC has no key for: typed here exactly once the keys before it are, ending the
     /// PC's line (it reads the field again from there).
     private func typeHere(_ text: String) {
-        whenSettled { [weak self] in
-            guard let self else { return }
-            guard self.online else {
-                self.typeOffline(.text(text), LocalInput.pinned(text))
-                return
-            }
-            self.epoch += 1
-            self.acceptPosts = false
-            self.link.send(["t": "break", "why": "key"])
-            self.performLocal(.text(text))
-            self.sendAbove()
+        guard pending.isEmpty, afterPending.isEmpty else {
+            afterPending.append { [weak self] in self?.typeHere(text) }
+            return
         }
+        guard online else {
+            typeOffline(.text(text), LocalInput.pinned(text))
+            return
+        }
+        epoch += 1
+        acceptPosts = false
+        link.send(["t": "break", "why": "key"])
+        performLocal(.text(text))
+        sendAbove()
     }
 
     private func whitespaceDown(_ text: String, code: UInt16) {
@@ -1002,15 +1008,21 @@ final class KeyboardSession {
         }
     }
 
-    private func whenSettled(_ work: @escaping () -> Void) {
-        if pending.isEmpty {
-            work()
-        } else {
-            afterPending.append(work)
-        }
-    }
-
+    /// A key for the PC, in order: behind a character typed here that still waits for the keys before it (typeHere), it
+    /// waits too, and is told as pressed and lifted at once (or typed here, if the PC is gone by then).
     private func sendKey(code: UInt16, mods: Int, own: Edit, literal: Edit, local: [LocalInput], rep: Bool = false) {
+        guard afterPending.isEmpty else {
+            afterPending.append { [weak self] in
+                guard let self else { return }
+                guard self.online else {
+                    self.typeOffline(literal, local)
+                    return
+                }
+                self.sendKey(code: code, mods: mods, own: own, literal: literal, local: local, rep: rep)
+                if !rep { self.keyUp(code) }
+            }
+            return
+        }
         nextID += 1
         let id = nextID
         let timeout = scheduler.after(Self.answerWait) { [weak self] in self?.timedOut(id) }

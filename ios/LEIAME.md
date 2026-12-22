@@ -27,6 +27,24 @@ não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático
 - **Sem a fileira de números:** no modo literal (sem PC e sem modelo, quando as letras viram teclas separadas), no
   ABC e no 123. Os números continuam no 123, e a altura do teclado é a mesma em todos os modos.
 
+## 123 e #+=: caracteres especiais
+
+Dois painéis, como no teclado do iPhone em português do Brasil, nos lugares das letras e com a mesma altura:
+
+| | 123 | #+= |
+|---|---|---|
+| 1ª fileira | `1 2 3 4 5 6 7 8 9 0` | `[ ] { } # % ^ * + =` |
+| 2ª fileira | `- / : ; ( ) R$ & @ "` | `_ \ \| ~ < > $ € £ •` |
+| 3ª fileira | **#+=** `. , ? ! '` apagar | **123** `. , ? ! '` apagar |
+
+- Embaixo ficam **ABC**, 🌐 (quando o iPhone não tem o dele), espaço e ⏎. **ABC** volta ao teclado de onde você veio,
+  as dez colunas ou o normal, sem trocar de modo. 123 abre sempre nos números.
+- Cada caractere sai exatamente como tocado, com PC, sem PC ou no teclado normal. ⇧ não muda nenhum: um ⇧ de um toque
+  é gasto por ele, e a letra seguinte sai minúscula.
+- O que ainda espera o PC entra antes do caractere, e o que vem depois dele entra depois. Uma letra do teclado normal
+  ainda pressionada quando você toca em 123 é escrita antes.
+- Apagar repete se segurado, mesmo que o painel mude. As letras acentuadas ficam no ABC: segure a letra.
+
 ## Só letras nas colunas
 
 Em todos os modos, as colunas só viram letras, com ou sem acento (⇧ dá maiúscula). Vírgula, ponto, ?, ;, : e os
@@ -34,9 +52,8 @@ outros sinais nunca saem de uma coluna, nem quando o modelo acha que a frase ter
 exatamente onde foram tocados. Os números também nunca saem de uma coluna: só da fileira de números ou do 123.
 
 - **Com o PC:** o PC lê as dez teclas do iPhone, e também as do teclado dele, só como letras. Um sinal do 123 vai ao
-  PC como a tecla própria dele (`,` `.` `?` `/` `'` `"` `-`…) e fica como foi digitado. `;`, `:` e as letras
-  acentuadas do 123 não têm tecla no PC: saem no iPhone mesmo, depois das teclas anteriores, e o PC recomeça a frase
-  dali. A tecla P solta pelo PC sai `p` (não `;`). Se uma resposta do PC, ou uma correção que ele mande depois,
+  PC como a tecla própria dele (`,` `.` `?` `/` `'` `"` `-`…) e fica como foi digitado. `;`, `:`, `R$`, `&` e os do
+  #+= não vão ao PC: saem no iPhone mesmo, depois das teclas anteriores, e o PC recomeça a frase dali. A tecla P solta pelo PC sai `p` (não `;`). Se uma resposta do PC, ou uma correção que ele mande depois,
   trouxer um sinal que você não digitou, o teclado não aceita: escreve as teclas como foram tocadas e o PC lê o campo
   de novo.
 - **Só no iPhone:** o modelo local lê as colunas só como letras, e o que vem do 123 vai para ele como foi digitado.
@@ -55,7 +72,7 @@ No modo local:
 - o ⏎ espera a última palavra ser decidida (no máximo 1,5 s) antes de entrar, porque um app de chat pode enviar a
   mensagem na hora. O que você digita depois dele espera junto, na ordem;
 - ⇧ dá maiúscula, e ela fica mesmo que o modelo diga outra coisa. Números (da fileira de cima ou do 123),
-  pontuação e letras acentuadas do 123 ficam exatamente como foram digitados;
+  pontuação e símbolos ficam exatamente como foram digitados;
 - se o modelo não carregar, aparece um aviso e o teclado volta a escrever a letra tocada;
 - o modelo só é carregado na primeira tecla que o iPhone precisa decidir, não quando o teclado aparece: em
   Automático com o PC respondendo, ele nem sai do disco. Se o iOS avisar que falta memória, o teclado solta o
@@ -68,7 +85,7 @@ iPhone: Q a P, A a L meia tecla para dentro, ⇧ Z a M e apagar, cada letra uma 
 de baixo ficam 123, 🌐 (quando o iPhone não tem o dele), **10 colunas**, espaço e ⏎.
 
 - nada passa pelo PC ou pelo modelo: as letras saem como tocadas. ⇧ dá maiúscula, apagar repete se segurado,
-  segurar uma letra mostra os acentos (á à â ã, é ê, í, ó ô õ, ú ü, ç, ñ) e o 123 tem números, pontuação e acentos;
+  segurar uma letra mostra os acentos (á à â ã, é ê, í, ó ô õ, ú ü, ç, ñ) e o 123 tem números, pontuação e símbolos;
 - ele continua aberto depois de espaço, ⏎ e em outro campo, até você tocar em **10 colunas**;
 - as últimas teclas das colunas, se o PC ou o modelo ainda estiver lendo, são decididas antes (no máximo 1,5 s);
   o que você toca no teclado normal enquanto isso espera e entra depois, na ordem. Depois, nada que o PC ou o modelo

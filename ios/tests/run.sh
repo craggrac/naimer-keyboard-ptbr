@@ -22,7 +22,7 @@ shopt -u nullglob
 "$SWIFTC" -O -swift-version 5 \
   "$IOS"/Shared/Columns.swift "$IOS"/Shared/SelectionWord.swift "$IOS"/Shared/WordIndex.swift \
   "$IOS"/Shared/Scheduler.swift "$IOS"/Shared/Link.swift "$IOS"/Shared/KeyboardMode.swift \
-  "$IOS"/Keyboard/KeyboardSession.swift "$IOS"/Keyboard/KeyboardLayout.swift "$IOS"/Keyboard/LocalDecoding.swift \
+  "$IOS"/Keyboard/KeyboardSession.swift "$IOS"/Keyboard/KeyboardLayout.swift "$IOS"/Keyboard/SymbolPlane.swift "$IOS"/Keyboard/LocalDecoding.swift \
   "${TINY[@]}" "$HERE"/TestSupport.swift "$HERE"/main.swift -o "$OUT"
 # the weights are optional (never in git): with them, main.swift also types through the real decoder and measures it
 NAIMER_TINY_MODEL=${NAIMER_TINY_MODEL:-$TINY_DIR/naimer.bin} "$OUT"

@@ -4,8 +4,9 @@
 // middle, bottom and junctions of every column and of the ABC key, one key per press, answers, selection, the normal
 // keyboard (ABC, Redigitar: 26 keys of their own, Shift, a held delete, accents held, 123, 10 colunas) with and without
 // the PC, the digit row over the whole columns (each digit exactly; the strip in its place; gone literally, on ABC
-// and 123), layout at 428 points and narrower and sideways, light and dark, no mark on any column, each column's letters
-// one compact group in its middle, drawn at the size they are meant to be.
+// and 123), the two panels of special characters (every key of both, over the columns and over ABC), layout at 428 points
+// and narrower and sideways, light and dark, no mark on any column, each column's letters one compact group in its
+// middle, drawn at the size they are meant to be.
 // testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
 // The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
 // carries tiny/naimer.bin (never in the public workflow), the real one on its background queue, measured: latency per
@@ -175,6 +176,22 @@ final class ControllerRig {
         key.end("finger")
         return popup.variants
     }
+
+    var symbols: SymbolsPanel {
+        guard let panel = root.symbols else { fatalError("no special characters") }
+        return panel
+    }
+
+    /// The special characters' key for `text`, on the panel showing.
+    func symbolKey(_ text: String) -> KeyView {
+        guard let key = symbols.rows.joined().first(where: { $0.accessibilityIdentifier == "key-\(text)" }) else {
+            fatalError("no \(text) on \(symbols.page)")
+        }
+        return key
+    }
+
+    /// The special characters' delete.
+    var symbolsDelete: KeyView { symbols.rows[2][6] }
 
     /// A key's face, in `view`'s coordinates.
     func face(of key: PressableView, in view: UIView) -> CGRect {
@@ -685,7 +702,13 @@ final class KeyboardControllerTests: XCTestCase {
                     XCTAssertTrue(rig.view.bounds.contains(face), "\(name): \(key.letters.joined()) inside the keyboard")
                     for label in key.labels {
                         let frame = key.convert(label.frame, to: rig.view)
-                        XCTAssertTrue(face.insetBy(dx: 0, dy: 6).contains(frame), "\(name): \(label.text ?? "") on its column")
+                        // edge by edge: a label is exactly as wide as its face, and `contains` compares a union's
+                        // width, which rounds
+                        let what = "\(name): \(label.text ?? "") on its column"
+                        XCTAssertGreaterThanOrEqual(frame.minX, face.minX - 0.01, what)
+                        XCTAssertLessThanOrEqual(frame.maxX, face.maxX + 0.01, what)
+                        XCTAssertGreaterThanOrEqual(frame.minY, face.minY + 6 - 0.01, what)
+                        XCTAssertLessThanOrEqual(frame.maxY, face.maxY - 6 + 0.01, what)
                         XCTAssertGreaterThanOrEqual(face.width, label.intrinsicContentSize.width,
                                                     "\(name): \(label.text ?? "") not cut")
                     }
@@ -931,16 +954,14 @@ final class KeyboardControllerTests: XCTestCase {
                 XCTAssertFalse(rig.root.symbols?.isHidden ?? true, "\(name): 123")
                 XCTAssertTrue(rig.exact.isHidden, name)
                 XCTAssertEqual(rig.bottomKey(.plane).label.text, "ABC", "\(name): back to the normal keyboard's letters")
-                if let e = rig.root.symbols?.rows.joined().first(where: { $0.accessibilityIdentifier == "key-é" }) {
-                    rig.tap(e)
-                } else {
-                    XCTFail("\(name): no é on the 123 plane")
-                }
+                rig.tap(rig.symbols.turnKey)
+                rig.tap(rig.symbolKey("€"))
+                XCTAssertTrue(rig.session.typesExactly, "\(name): 123 does not leave the normal keyboard")
                 rig.tap(rig.bottomKey(.plane))
                 rig.layout()
                 XCTAssertFalse(rig.exact.isHidden, "\(name): the normal keyboard again")
                 XCTAssertEqual(rig.bottomKey(.plane).label.text, "123", name)
-                XCTAssertEqual(rig.host.text, "bomqwertyuiopasdfghjklzxcvbnmAbé dia", "\(name): é typed exactly")
+                XCTAssertEqual(rig.host.text, "bomqwertyuiopasdfghjklzxcvbnmAb€ dia", "\(name): € typed exactly")
                 XCTAssertEqual(rig.pc.keys.count, keysBefore, "\(name): no key to the PC")
 
                 // 10 colunas: the ten columns, and the first touch is the PC's (online) or its letter (no PC)
@@ -952,10 +973,10 @@ final class KeyboardControllerTests: XCTestCase {
                 rig.tap(column: 0, row: 0)
                 if online {
                     XCTAssertEqual(rig.pc.current?.sent("above").last?["before"] as? String,
-                                   "bomqwertyuiopasdfghjklzxcvbnmAbé", "\(name): the PC reads the field at the cursor")
+                                   "bomqwertyuiopasdfghjklzxcvbnmAb€", "\(name): the PC reads the field at the cursor")
                     XCTAssertEqual(JSONValue.int(rig.pc.keys.last?["code"]), 0, "\(name): the first touch is the PC's key")
                 } else {
-                    XCTAssertEqual(rig.host.text, "bomqwertyuiopasdfghjklzxcvbnmAbéq dia", "\(name): the letter touched")
+                    XCTAssertEqual(rig.host.text, "bomqwertyuiopasdfghjklzxcvbnmAb€q dia", "\(name): the letter touched")
                 }
             }
         }
@@ -1115,13 +1136,204 @@ final class KeyboardControllerTests: XCTestCase {
         rig.layout()
         XCTAssertEqual(rig.pc.current?.sent("up").count, ups + 1, "a column held when the plane changes is released")
         XCTAssertTrue(rig.root.columns.isHidden)
-        XCTAssertEqual(rig.bottomKey(.plane).label.text, "10 col", "back to the columns: not ABC, the normal keyboard's")
-        let symbols = rig.root.symbols
-        XCTAssertNotNil(symbols)
+        XCTAssertEqual(rig.bottomKey(.plane).label.text, "ABC", "back to the letters")
+        XCTAssertEqual(rig.bottomKey(.plane).accessibilityLabel, "Voltar às 10 colunas", "which are the ten columns")
         let hit = rig.view.hitTest(CGPoint(x: 5, y: rig.root.layout.keysArea.midY), with: nil) as? KeyView
         XCTAssertNotNil(hit, "the 123 plane takes the touches")
         rig.tap(rig.bottomKey(.plane))
         XCTAssertFalse(rig.root.columns.isHidden)
+        XCTAssertFalse(rig.session.typesExactly, "ABC there goes back to the columns, not to the normal keyboard")
+    }
+
+    // ---- the special characters
+
+    func testTheSpecialCharactersPanelsAreLaidOutAsTheIPhones() {
+        for width in [428, 390, 375, 320, 667, 926] as [CGFloat] {
+            for globe in [false, true] {
+                for exact in [false, true] {
+                    let rig = ControllerRig(width: width, globe: globe)
+                    if exact { rig.tap(rig.abcKey) }
+                    rig.layout()
+                    let height = rig.view.bounds.height
+                    let plane = rig.bottomKey(.plane).convert(rig.bottomKey(.plane).bounds, to: rig.view)
+                    rig.tap(rig.bottomKey(.plane))
+                    rig.layout()
+                    XCTAssertEqual(rig.view.bounds.height, height, "\(width): the keyboard does not change height")
+                    XCTAssertEqual(rig.root.bottom?.row.keys, globe ? [.plane, .globe, .space, .enter] : [.plane, .space, .enter])
+                    XCTAssertTrue(rig.view.hitTest(CGPoint(x: plane.midX, y: plane.midY), with: nil) === rig.bottomKey(.plane),
+                                  "\(width): ABC where 123 was")
+                    for page in SymbolPage.allCases {
+                        let name = "\(Int(width))pt \(exact ? "ABC" : "columns") \(page)"
+                        XCTAssertEqual(rig.symbols.page, page, name)
+                        let panel = rig.symbols
+                        XCTAssertEqual(panel.rows.map { $0.map { $0.label.text ?? "" } },
+                                       SymbolPlane.rows(page).map { $0.map(\.text) }
+                                       + [[page == .numbers ? "#+=" : "123"] + SymbolPlane.marks.map(\.text) + [""]], name)
+                        for (r, keys) in panel.rows.enumerated() {
+                            var lastMaxX = -CGFloat.infinity
+                            for key in keys {
+                                let what = "\(name): \(key.accessibilityIdentifier ?? "?")"
+                                let face = rig.face(of: key, in: panel)
+                                XCTAssertGreaterThanOrEqual(face.minX - lastMaxX, rig.root.layout.columnGap - 0.01, "\(what) apart")
+                                XCTAssertEqual(face.minY, panel.grid.rowTop(r), accuracy: 0.01, what)
+                                XCTAssertEqual(face.height, panel.grid.rowHeight, accuracy: 0.01, what)
+                                XCTAssertTrue(panel.bounds.contains(face), "\(what) inside the keyboard")
+                                lastMaxX = face.maxX
+                                for x in [key.frame.minX + 0.25, face.midX, key.frame.maxX - 0.25] {
+                                    for y in [key.frame.minY + 0.25, face.midY, key.frame.maxY - 0.25] {
+                                        XCTAssertTrue(rig.hit(CGPoint(x: x, y: y), in: panel) === key, "(\(x), \(y)) is \(what)")
+                                    }
+                                }
+                                XCTAssertTrue(key.isAccessibilityElement && key.accessibilityTraits.contains(.keyboardKey), what)
+                                XCTAssertFalse((key.accessibilityLabel ?? "").isEmpty, "\(what) has a name")
+                                XCTAssertFalse(key.isHidden, what)
+                                // the whole title shows (a label shrinks at most to its minimum scale)
+                                XCTAssertLessThanOrEqual(key.label.intrinsicContentSize.width * key.label.minimumScaleFactor,
+                                                         key.label.bounds.width, "\(what) not cut")
+                            }
+                            XCTAssertEqual(keys.last?.frame.maxX ?? -1, width, accuracy: 0.01, "\(name): row \(r) to the edge")
+                        }
+                        XCTAssertEqual(panel.subviews.filter { !$0.isHidden }.count, 27, "\(name): only this panel's keys show")
+                        rig.tap(panel.turnKey)
+                        rig.layout()
+                    }
+                    XCTAssertEqual(rig.symbols.page, .numbers, "123 turns back")
+                    XCTAssertEqual(rig.symbols.turnKey.accessibilityLabel, "Mais símbolos")
+                }
+            }
+        }
+    }
+
+    /// Every character of both panels, from the ten columns (the PC, the iPhone's decoder, neither) and from ABC: typed
+    /// exactly, and ABC back to the keyboard it came from.
+    func testEverySpecialCharacterTypesItselfFromTheColumnsAndFromABC() {
+        enum Reader: CaseIterable { case pc, decoder, nobody }
+        for width in [428, 320] as [CGFloat] {
+            for reader in Reader.allCases {
+                for exact in [false, true] {
+                    let name = "\(Int(width))pt \(reader) \(exact ? "ABC" : "columns")"
+                    let worker = ManualWorker()
+                    let engine = LocalEngine(worker: worker) { FakeDecoder() }
+                    let rig = ControllerRig(width: width, online: reader == .pc, mode: reader == .decoder ? .local : .pc,
+                                            localEngine: reader == .decoder ? engine : nil)
+                    if exact { rig.tap(rig.abcKey) }
+                    let bottom = rig.root.bottom?.row.keys
+                    let literally = rig.session.typesLiterally
+                    // an armed Shift changes no character, and is used up by the first
+                    rig.tap(exact ? rig.exactSpecial("shift") : rig.bottomKey(.shiftLeft))
+                    XCTAssertTrue(rig.session.shiftLit, name)
+                    rig.tap(rig.bottomKey(.plane))
+                    var expected = ""
+                    var answered = 0
+                    for page in SymbolPage.allCases {
+                        for symbol in SymbolPlane.rows(page).joined() + SymbolPlane.marks {
+                            rig.tap(rig.symbolKey(symbol.text))
+                            XCTAssertFalse(rig.session.shiftLit, "\(name): Shift used up")
+                            expected += symbol.text
+                            while answered < rig.pc.keys.count {
+                                rig.pc.answer(rig.pc.keys[answered], way: "pass")
+                                answered += 1
+                            }
+                        }
+                        rig.tap(rig.symbols.turnKey)
+                    }
+                    rig.tap(rig.bottomKey(.space))
+                    while answered < rig.pc.keys.count {
+                        rig.pc.answer(rig.pc.keys[answered], way: "pass")
+                        answered += 1
+                    }
+                    worker.runAll()
+                    XCTAssertEqual(rig.host.text, expected + " ", "\(name): each exactly")
+                    XCTAssertTrue(rig.root.showsSymbols, "\(name): the panel stays until ABC")
+                    rig.tap(rig.bottomKey(.plane))
+                    rig.layout()
+                    XCTAssertFalse(rig.root.showsSymbols, name)
+                    XCTAssertEqual(rig.session.typesExactly, exact, "\(name): the same keyboard as before")
+                    XCTAssertEqual(rig.session.typesLiterally, literally, "\(name): read as before")
+                    XCTAssertEqual(rig.root.columns.isHidden, exact, name)
+                    XCTAssertEqual(rig.exact.isHidden, !exact, name)
+                    XCTAssertEqual(rig.root.bottom?.row.keys, bottom, "\(name): its bottom row again")
+                    XCTAssertEqual(rig.exact.key("a")?.label.text, "a", "\(name): no Shift left over")
+                }
+            }
+        }
+    }
+
+    func testKeysHeldAcrossThePanelsAreNeitherLostNorRepeated() {
+        // the PC has not answered the column yet: its letter, the character, the next column, in order
+        let rig = ControllerRig(width: 375)
+        rig.tap(column: 0, row: 2)
+        rig.tap(rig.bottomKey(.plane))
+        rig.tap(rig.symbols.turnKey)
+        rig.tap(rig.symbolKey("%"))
+        rig.tap(rig.bottomKey(.plane))
+        rig.tap(column: 1, row: 0)
+        XCTAssertEqual(rig.host.text, "", "waiting for the PC")
+        rig.pc.answer(rig.pc.keys[0], way: "edit", text: "a")
+        XCTAssertEqual(rig.host.text, "a%")
+        rig.pc.answer(rig.pc.keys.last ?? [:], way: "edit", text: "s")
+        XCTAssertEqual(rig.host.text, "a%s", "in the order touched")
+        rig.tap(rig.bottomKey(.plane))
+        XCTAssertEqual(rig.symbols.page, .numbers, "123 opens on the numbers, whatever showed last")
+
+        // a held delete goes on as the panel turns, and stops as the letters come back
+        let abc = ControllerRig(width: 375, text: "0123456789", online: false)
+        abc.tap(abc.abcKey)
+        abc.tap(abc.bottomKey(.plane))
+        let delete = abc.symbolsDelete
+        XCTAssertEqual(delete.accessibilityLabel, "Apagar")
+        delete.begin("finger", at: CGPoint(x: delete.faceRect.midX, y: delete.faceRect.midY))
+        abc.scheduler.advance(KeyboardSession.repeatDelay + 0.001)
+        XCTAssertEqual(abc.host.text, "01234567", "held, it repeats")
+        abc.tap(abc.symbols.turnKey)
+        abc.scheduler.advance(KeyboardSession.repeatEvery)
+        XCTAssertEqual(abc.host.text, "0123456", "still held after the panel turns")
+        abc.tap(abc.bottomKey(.plane))
+        abc.scheduler.advance(2)
+        delete.end("finger")
+        XCTAssertEqual(abc.host.text, "0123456", "gone with its panel, it stops")
+
+        // a letter of the normal keyboard still down as 123 goes down: typed once, before the character
+        let key = abc.letterKey("k")
+        key.begin("finger", at: CGPoint(x: key.faceRect.midX, y: key.faceRect.midY))
+        abc.tap(abc.bottomKey(.plane))
+        key.end("finger")
+        abc.tap(abc.symbolKey("?"))
+        XCTAssertEqual(abc.host.text, "0123456k?")
+        // the accents are still on ABC
+        abc.tap(abc.bottomKey(.plane))
+        abc.layout()
+        XCTAssertTrue(abc.holdAccent("a", "ã").contains("á"))
+        XCTAssertEqual(abc.host.text, "0123456k?ã")
+
+        // a character held as the panel turns lets go: the PC is told once
+        let online = ControllerRig(width: 375)
+        online.tap(online.bottomKey(.plane))
+        let held = online.symbolKey("7")
+        held.begin("finger", at: CGPoint(x: held.faceRect.midX, y: held.faceRect.midY))
+        online.tap(online.symbols.turnKey)
+        held.end("finger")
+        XCTAssertEqual(online.pc.current?.sent("up").count, 1, "one release")
+        XCTAssertEqual(online.pc.keys.count, 1, "one key")
+    }
+
+    func testTheStripOverTheSpecialCharactersCoversNoKey() {
+        for width in [428, 320, 667] as [CGFloat] {
+            let rig = ControllerRig(width: width, text: "a viação, ok")
+            rig.tap(rig.bottomKey(.plane))
+            XCTAssertTrue(rig.host.select("viação"))
+            rig.selectionChanged()
+            XCTAssertTrue(rig.root.stripShown)
+            let bottom = rig.root.strip.convert(rig.root.strip.faceRect, to: rig.view).maxY
+            for key in rig.symbols.rows.joined() {
+                let face = rig.face(of: key, in: rig.view)
+                XCTAssertGreaterThan(face.minY, bottom, "\(Int(width))pt: the strip clear of \(key.accessibilityIdentifier ?? "?")")
+                XCTAssertGreaterThan(face.height, key.style == .letter ? key.label.font.capHeight + 4 : 0)
+            }
+            rig.tap(rig.symbolKey("("))
+            rig.pc.answer(rig.pc.keys.last ?? [:], way: "pass")
+            XCTAssertEqual(rig.host.text, "a (, ok", "over a selection it replaces it")
+        }
     }
 
     // ---- the iPhone's decoder
@@ -1269,6 +1481,11 @@ final class KeyboardControllerTests: XCTestCase {
             abc(rig)
             rig.tap(rig.exactSpecial("shift"))
         }
+        let numbers: (ControllerRig) -> Void = { rig in rig.tap(rig.bottomKey(.plane)) }
+        let moreSymbols: (ControllerRig) -> Void = { rig in
+            numbers(rig)
+            rig.tap(rig.symbols.turnKey)
+        }
         let accents: (String) -> (ControllerRig) -> Void = { letter in
             { rig in
                 abc(rig)
@@ -1291,6 +1508,8 @@ final class KeyboardControllerTests: XCTestCase {
                     ("\(prefix)-redigitar", width, style, redigitar),
                     ("\(prefix)-abc-accents", width, style, accents(width > 400 ? "a" : "o")),
                     ("\(prefix)-offline", width, style, { rig in rig.pc.current?.drop() }),
+                    ("\(prefix)-123", width, style, numbers),
+                    ("\(prefix)-symbols", width, style, moreSymbols),
                 ]
             }
         }
@@ -1308,11 +1527,15 @@ final class KeyboardControllerTests: XCTestCase {
             ("667-light-sideways", 667, .light, { _ in }),
             ("667-dark-sideways-alternatives", 667, .dark, select),
             ("667-dark-sideways-abc", 667, .dark, abc),
-            ("375-dark-123", 375, .dark, { rig in rig.tap(rig.bottomKey(.plane)) }),
+            ("375-dark-123", 375, .dark, numbers),
+            ("375-light-symbols", 375, .light, moreSymbols),
             ("375-light-abc-123", 375, .light, { rig in
                 abc(rig)
-                rig.tap(rig.bottomKey(.plane))
+                numbers(rig)
             }),
+            ("667-light-sideways-123", 667, .light, numbers),
+            ("667-dark-sideways-symbols", 667, .dark, moreSymbols),
+            ("926-light-sideways-symbols", 926, .light, moreSymbols),
         ]
         for item in cases {
             let rig = ControllerRig(width: item.width, style: item.style)
@@ -1445,6 +1668,24 @@ final class KeyboardControllerTests: XCTestCase {
                 if let ink = bitmap.ink(in: abcInside, background: components(Palette.special, traits)) {
                     XCTAssertTrue(abcLabel.insetBy(dx: -2, dy: -2).contains(ink),
                                   "\(item.name): only ABC drawn on its key (\(ink) in \(abcLabel))")
+                }
+            }
+            if item.name.hasSuffix("-123") || item.name.hasSuffix("-symbols") {
+                // every key drawn, the keyboard between it and the next, and its character inside its face
+                guard let bitmap = Bitmap(image) else { return XCTFail("\(item.name): no pixels") }
+                for row in rig.symbols.rows {
+                    for (index, key) in row.enumerated() {
+                        let what = "\(item.name): \(key.accessibilityIdentifier ?? "?")"
+                        let face = rig.face(of: key, in: rig.view)
+                        let color = components(key.style == .letter ? Palette.key : Palette.special, traits)
+                        assertColor(pixel(image, at: CGPoint(x: face.minX + 2, y: face.midY)), color, tolerance: 0.05, what)
+                        XCTAssertNotNil(bitmap.ink(in: face.insetBy(dx: 2.5, dy: 5), background: color, threshold: 0.2),
+                                        "\(what) has its character drawn")
+                        guard index + 1 < row.count else { continue }
+                        let next = rig.face(of: row[index + 1], in: rig.view)
+                        assertColor(pixel(image, at: CGPoint(x: (face.maxX + next.minX) / 2, y: face.midY)),
+                                    components(Palette.background, traits), tolerance: 0.05, "\(what): apart from the next")
+                    }
                 }
             }
             if item.name.hasSuffix("-abc") {

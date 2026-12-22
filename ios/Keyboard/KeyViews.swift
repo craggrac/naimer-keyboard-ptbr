@@ -137,6 +137,11 @@ class PressableView: UIView {
         run(tracker.cancel(), at: .zero)
     }
 
+    /// Another key takes over (123 with a letter still held): the press ends now, as a lift.
+    func finishPress() {
+        run(tracker.finish(), at: .zero)
+    }
+
     private func run(_ steps: [PressTracker.Step], at point: CGPoint) {
         for step in steps {
             switch step {
@@ -361,7 +366,7 @@ final class ColumnsPanel: UIView {
     }
 }
 
-/// A key of the bottom row, of the 123 plane or of the digit row.
+/// A key of the bottom row, the digit row or the special characters' panels.
 final class KeyView: PressableView {
     enum Style {
         case letter
@@ -530,47 +535,6 @@ final class DigitRowView: UIView {
     }
 
     func cancelPresses() { keys.forEach { $0.cancelPress() } }
-}
-
-/// The 123 plane: digits, punctuation and accented letters, three rows of separate keys in the letter rows' places.
-final class SymbolsPanel: UIView {
-    let rows: [[KeyView]]
-    var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
-        didSet { if grid != oldValue { setNeedsLayout() } }
-    }
-
-    init(keys: [[TypedKey]], makeKey: (TypedKey) -> KeyView) {
-        rows = keys.map { $0.map(makeKey) }
-        super.init(frame: .zero)
-        isMultipleTouchEnabled = true
-        rows.joined().forEach { addSubview($0) }
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        for (r, keys) in rows.enumerated() {
-            let band = grid.band(r)
-            let gap = keys.count > 10 ? min(grid.columnGap, 4) : grid.columnGap
-            for (i, key) in keys.enumerated() {
-                let slot = grid.slot(i, of: keys.count)
-                key.frame = CGRect(x: slot.minX, y: band.lowerBound, width: slot.width,
-                                   height: band.upperBound - band.lowerBound)
-                key.faceRect = CGRect(x: gap / 2, y: grid.rowTop(r) - band.lowerBound, width: max(0, slot.width - gap),
-                                      height: grid.rowHeight)
-            }
-        }
-    }
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, isUserInteractionEnabled, self.point(inside: point, with: event) else { return nil }
-        let keys = rows[min(rows.count - 1, grid.row(atY: point.y))]
-        guard !keys.isEmpty else { return nil }
-        return keys[grid.index(atX: point.x, of: keys.count)]
-    }
-
-    func cancelPresses() { rows.joined().forEach { $0.cancelPress() } }
 }
 
 /// The accents a held letter of the normal keyboard offers, side by side over the keys: the one under the finger is
@@ -823,6 +787,9 @@ final class ExactPanel: UIView {
     }
 
     func cancelPresses() { rows.joined().forEach { $0.cancelPress() } }
+
+    /// Ends every press as a lift: a letter still held is typed.
+    func finishPresses() { rows.joined().forEach { $0.finishPress() } }
 }
 
 /// A word of the strip (an alternative, Redigitar).
@@ -1012,7 +979,7 @@ final class ToastView: UIView {
 }
 
 /// The whole keyboard: the band (the digits over the whole columns, or the strip while a word is selected), the ten
-/// columns and the ABC key, the normal keyboard or the 123 plane, the bottom row, a toast.
+/// columns and the ABC key, the normal keyboard or the special characters, the bottom row, a toast.
 final class KeyboardRootView: UIView {
     let strip = StripView()
     let columns = ColumnsPanel()
@@ -1106,8 +1073,11 @@ final class KeyboardRootView: UIView {
         columns.frame = layout.keysArea
         columns.grid = layout.keysGrid
         columns.keys.forEach { $0.fontSize = layout.letterFontSize }
-        symbols?.frame = layout.keysArea
-        symbols?.grid = layout.keysGrid
+        if let symbols {
+            symbols.frame = layout.keysArea
+            symbols.grid = layout.keysGrid
+            symbols.fontSize = layout.letterFontSize
+        }
         if let exactKeys {
             exactKeys.frame = layout.keysArea
             exactKeys.grid = layout.keysGrid

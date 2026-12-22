@@ -4,8 +4,9 @@
 // 0, one over each column, while the columns are whole (the PC or the iPhone reads them) and the phone has the room;
 // the strip of a selected word's alternatives in their place while a word is selected. The ABC key opens the normal
 // keyboard (ExactRows): 26 letters of their own in staggered rows, Shift and delete, and a bottom row with 123, "10
-// colunas", space and return. The touch areas tile the whole keyboard with no dead gap: each key's area reaches
-// halfway into the gaps around its face, and the edge keys reach the screen edges.
+// colunas", space and return. 123 opens the panels of special characters (SymbolPlane.swift) in the three rows' places,
+// over a bottom row with ABC, space and return. The touch areas tile the whole keyboard with no dead gap: each key's
+// area reaches halfway into the gaps around its face, and the edge keys reach the screen edges.
 import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
@@ -127,7 +128,7 @@ struct KeyboardLayout {
 /// The digit row over the whole columns: 1 to 9 and 0, one over each column, each typing its digit exactly (the 123
 /// plane's keys: the PC's key for it, no Shift of its own).
 enum DigitRow {
-    static let keys: [TypedKey] = SymbolPlane.digits.map { .symbol($0.title, code: $0.code, shift: false) }
+    static let keys: [TypedKey] = SymbolPlane.digits.map(\.typed)
 }
 
 /// The keys above the bottom row, in their own area: ten columns (or the symbol rows), faces from `faceTop` to
@@ -240,23 +241,31 @@ enum BottomKey: Equatable {
 /// The bottom row. With the ten columns: left Shift, 123, the globe when the phone has no globe of its own, space,
 /// right Shift, delete, return; without the globe, right Shift is under J and delete and return end where the ABC key
 /// does. With the normal keyboard (`exact`), as on the iPhone's own: 123, the globe, "10 colunas", space, return (Shift
-/// and delete are beside Z and M). Weights are in columns: they add up to ten.
+/// and delete are beside Z and M). With the special characters (`symbols`), as on the iPhone's own: ABC (the 123 key,
+/// going back), the globe, space, return; ABC reaches over where 123 was on either keyboard, so a second tap there
+/// comes back (and never meets the globe). Weights are in columns: they add up to ten.
 struct BottomRow {
     let keys: [BottomKey]
     let weights: [CGFloat]
 
-    init(globe: Bool, exact: Bool = false) {
-        switch (exact, globe) {
-        case (false, true):
+    init(globe: Bool, exact: Bool = false, symbols: Bool = false) {
+        switch (symbols, exact, globe) {
+        case (true, _, true):
+            keys = [.plane, .globe, .space, .enter]
+            weights = [2.35, 1.15, 4.25, 2.25]
+        case (true, _, false):
+            keys = [.plane, .space, .enter]
+            weights = [2.5, 5.0, 2.5]
+        case (false, false, true):
             keys = [.shiftLeft, .plane, .globe, .space, .shiftRight, .delete, .enter]
             weights = [1.2, 1.15, 1.0, 2.95, 1.0, 1.2, 1.5]
-        case (false, false):
+        case (false, false, false):
             keys = [.shiftLeft, .plane, .space, .shiftRight, .delete, .enter]
             weights = [1.25, 1.25, 3.5, 1.0, 1.5, 1.5]
-        case (true, true):
+        case (false, true, true):
             keys = [.plane, .globe, .columns, .space, .enter]
             weights = [1.15, 1.0, 2.1, 3.5, 2.25]
-        case (true, false):
+        case (false, true, false):
             keys = [.plane, .columns, .space, .enter]
             weights = [1.25, 2.25, 4.0, 2.5]
         }
@@ -278,6 +287,26 @@ struct BottomRow {
         let slots = slots(width: width, height: 1)
         guard let last = slots.indices.last else { return 0 }
         return slots.firstIndex { x < $0.maxX } ?? last
+    }
+}
+
+/// One key across a row of keys of their own widths (the normal keyboard's, the special characters'): its touch area
+/// (`minX`..<`maxX`; a row's areas tile it edge to edge) and its face.
+struct KeySlot<Key: Equatable>: Equatable {
+    let key: Key
+    let minX: CGFloat
+    let maxX: CGFloat
+    let faceMinX: CGFloat
+    let faceMaxX: CGFloat
+
+    /// A row from its keys, each with where its touch area starts and its face: one key's area ends exactly where the
+    /// next one's starts; the last reaches the right edge.
+    static func tiled(_ keys: [(key: Key, start: CGFloat, faceMinX: CGFloat, faceMaxX: CGFloat)],
+                      width: CGFloat) -> [KeySlot] {
+        keys.indices.map { i in
+            KeySlot(key: keys[i].key, minX: keys[i].start, maxX: i + 1 < keys.count ? keys[i + 1].start : width,
+                    faceMinX: keys[i].faceMinX, faceMaxX: keys[i].faceMaxX)
+        }
     }
 }
 
@@ -304,19 +333,10 @@ enum ExactRows {
         "n": ["n", "ñ"],
     ]
 
-    /// One key across a row: its touch area (`minX`..<`maxX`; the row's areas tile it edge to edge) and its face.
-    struct Slot: Equatable {
-        let key: ExactKey
-        let minX: CGFloat
-        let maxX: CGFloat
-        let faceMinX: CGFloat
-        let faceMaxX: CGFloat
-    }
-
     /// The keys of row `row` across `width`, faces `gap` apart (half a gap from the screen edges), in key widths of a
     /// tenth of the width: the second row is half a key in (its edge keys reach the edges), Shift and delete take a
     /// key and a half each beside the seven letters of the third.
-    static func slots(row: Int, width: CGFloat, gap: CGFloat) -> [Slot] {
+    static func slots(row: Int, width: CGFloat, gap: CGFloat) -> [KeySlot<ExactKey>] {
         let u = width / 10
         let letters = Self.letters[max(0, min(2, row))]
         // each key: where its touch area starts (the first at the left edge), and its face
@@ -328,38 +348,12 @@ enum ExactRows {
             keys.append((.letter(text), keys.isEmpty ? 0 : x, x + gap / 2, x + u - gap / 2))
         }
         if row >= 2 { keys.append((.delete, 8.5 * u, 8.75 * u, width - gap / 2)) }
-        // one key's area ends exactly where the next one's starts; the last reaches the right edge
-        return keys.indices.map { i in
-            Slot(key: keys[i].key, minX: keys[i].start, maxX: i + 1 < keys.count ? keys[i + 1].start : width,
-                 faceMinX: keys[i].faceMinX, faceMaxX: keys[i].faceMaxX)
-        }
+        return KeySlot.tiled(keys, width: width)
     }
 
     /// The key of `slots` a touch at `x` belongs to; points past the edges go to the edge keys.
-    static func index(atX x: CGFloat, in slots: [Slot]) -> Int {
+    static func index<Key>(atX x: CGFloat, in slots: [KeySlot<Key>]) -> Int {
         slots.firstIndex { x < $0.maxX } ?? max(0, slots.count - 1)
-    }
-}
-
-/// The 123 plane: digits, punctuation and accented letters, each a key of its own, in the three rows' places.
-enum SymbolPlane {
-    static let digits: [(title: String, code: UInt16)] = [
-        ("1", 18), ("2", 19), ("3", 20), ("4", 21), ("5", 23),
-        ("6", 22), ("7", 26), ("8", 28), ("9", 25), ("0", 29),
-    ]
-    // character, Mac key code (nil: typed here, ending the PC's line), whether Shift is part of the character
-    static let marks: [(title: String, code: UInt16?, shift: Bool)] = [
-        (",", 43, false), (".", 47, false), ("?", 44, true), ("!", 18, true),
-        ("-", 27, false), ("/", 44, false), (":", nil, false), (";", nil, false),
-        ("(", 25, true), (")", 29, true), ("@", 19, true), ("\"", 39, true), ("'", 39, false),
-    ]
-
-    static var rows: [[TypedKey]] {
-        [
-            digits.map { .symbol($0.title, code: $0.code, shift: false) },
-            marks.map { .symbol($0.title, code: $0.code, shift: $0.shift) },
-            NaimerColumns.accentedLetters.map { .letter($0.letter, column: $0.column) },
-        ]
     }
 }
 
@@ -386,6 +380,14 @@ struct PressTracker {
 
     mutating func end(_ touch: AnyHashable) -> [Step] {
         guard owner == touch else { return [] }
+        owner = nil
+        return [.release]
+    }
+
+    /// Another key takes over while this one is held (123 with a letter still down): the press ends as a lift, so what
+    /// it types goes in first.
+    mutating func finish() -> [Step] {
+        guard owner != nil else { return [] }
         owner = nil
         return [.release]
     }

@@ -42,8 +42,10 @@ extension Hand {
 }
 
 /// Public tweets kept out of the model's text (tools/ptbr/tweets-test.txt), 60 of them, as the words the columns type.
+/// NAIMER_TYPO_LINES: another file of lines (its first line a comment), for a validation set apart from these tweets.
 func publicTweets() -> [[String]] {
-    let path = repoRoot.appendingPathComponent("tools/ptbr/tweets-test.txt")
+    let path = ProcessInfo.processInfo.environment["NAIMER_TYPO_LINES"].map { URL(fileURLWithPath: $0) }
+        ?? repoRoot.appendingPathComponent("tools/ptbr/tweets-test.txt")
     let file: String = (try? String(contentsOf: path, encoding: .utf8)) ?? ""
     let sentences: [[String]] = file.split(separator: "\n").dropFirst().map { (line: Substring) -> [String] in
         let words: [String] = line.split(separator: " ").map { (token: Substring) -> String in
@@ -197,6 +199,7 @@ func testTypos(corrector: TypoCorrector) {
     testPCLine()
     testTyposWithThePC()
     testTyposOnTheIPhone()
+    testSlipsTheDecoderReads(corrector)
     testCorrectionsLate()
     testBackspaceBeforeTheAnswer()
     testWhatIsOfferedForACorrection()
@@ -692,6 +695,94 @@ private func testTyposOnTheIPhone() {
         check(rig.host.text.hasSuffix("1"), "typos, iPhone, round \(round): the last key last (\(rig.host.text.suffix(20)))")
         checkEqual(rig.host.text.filter { $0 == "1" }.count, 1, "typos, iPhone, round \(round): once")
         check(rig.host.text.filter { $0 == "\n" }.count <= lines, "typos, iPhone, round \(round): no return twice")
+    }
+}
+
+/// A decoder that reads slips itself: a word it is sure of is changed, any other stays as typed and what it may have been
+/// is offered while it is open.
+private func testSlipsTheDecoderReads(_ corrector: TypoCorrector) {
+    func trusts(_ typed: String, _ word: String, _ margin: Double, touch: Double = 0) -> Bool {
+        let edit = TinyDecoder.Edit(range: 0..<typed.count, keys: FakeDecoder.keys(of: word)!, text: word, margin: margin, touch: touch)
+        return corrector.trusts(edit, for: columns(word), over: columns(typed))
+    }
+    // a key missed, a key beside: 7 as they are; one hit twice, two swapped: 3 less
+    check(trusts("resident", "residente", 7) && !trusts("resident", "residente", 6.9), "slips: a key missed")
+    check(trusts("calar", "falar", 7) && !trusts("calar", "falar", 6.9), "slips: a key beside")
+    check(trusts("obrrigado", "obrigado", 4) && !trusts("obrrigado", "obrigado", 3.9), "slips: a key hit twice")
+    check(trusts("obirgado", "obrigado", 4) && !trusts("obirgado", "obrigado", 3.9), "slips: two swapped")
+    // where the key was touched: at the edge it says more, in the middle it says no
+    check(trusts("calar", "falar", 6, touch: 0.5) && !trusts("calar", "falar", 10, touch: -2.3), "slips: the touch")
+    // laughs and letters drawn out on purpose, however sure
+    for (typed, word) in [("hahahahahha", "hahahahaha"), ("kkkkjkk", "kkkkkkk"), ("nãoo", "não"), ("caralhoo", "caralho"), ("siim", "sim")] {
+        check(!trusts(typed, word, 50), "slips: \(typed) stays")
+    }
+
+    // typed on the iPhone, closed by a space or return: `margin` is how sure the decoder is of `meant`
+    func type(_ typed: String, _ meant: String = "obrigado", margin: Double, closer: TypedKey,
+              corrects: Bool = true) -> (Rig, FakeDecoder, ManualWorker) {
+        let (worker, decoder, engine) = localEngine(["obrigado", "pela", "obirgado", "calar", "falar"])
+        decoder.slips = [FakeDecoder.keys(of: typed)!: (meant, margin, 0)]
+        let rig = Rig(online: false, fullAccess: false, local: engine, corrects: corrects)
+        rig.typeLetters(typed)
+        worker.runAll()
+        checkEqual(rig.session.suggestions.contains(meant), corrects, "slips: \(typed), \(margin): offered while it is open")
+        checkEqual(rig.session.suggestions.count <= TypoCorrector.suggested, true, "slips: no more than three")
+        rig.tap(closer)
+        worker.runAll()
+        return (rig, decoder, worker)
+    }
+    let closers: [(key: TypedKey, text: String)] = [(.space, " "), (.enter, "\n")]
+    for closer in closers {
+        let (sure, _, worker) = type("obrigdo", margin: 9, closer: closer.key)
+        checkEqual(sure.host.text, "obrigado" + closer.text, "slips: sure: written")
+        sure.tap(.delete)
+        worker.runAll()
+        check(!sure.host.text.contains("obrigado"), "slips: backspace takes it back (\(sure.host.text))")
+        checkEqual(columns(String(sure.host.text.filter(\.isLetter))), columns("obrigdo"), "slips: the keys as typed")
+        // in doubt: written only if the typo corrector on its own reads the same
+        let (both, _, _) = type("obirgado", margin: 0.1, closer: closer.key)
+        checkEqual(both.host.text, "obrigado" + closer.text, "slips: in doubt, the corrector sure of the same")
+        let (other, _, _) = type("obirgado", "obrigada", margin: 3.9, closer: closer.key)
+        checkEqual(other.host.text, "obirgado" + closer.text, "slips: in doubt, the corrector sure of another: as typed")
+        let (doubt, _, _) = type("calar", "falar", margin: 6.9, closer: closer.key)
+        checkEqual(doubt.host.text, "calar" + closer.text, "slips: in doubt, the corrector sure of none: as typed")
+        let (off, decoder, _) = type("obrigdo", margin: 9, closer: closer.key, corrects: false)
+        checkEqual(columns(String(off.host.text.filter(\.isLetter))), columns("obrigdo"), "slips: correction off")
+        check(decoder.asked.isEmpty, "slips: correction off: not asked for")
+    }
+    // the one in doubt, touched among the options; the person's keys kept after a backspace: not changed again
+    do {
+        let (worker, decoder, engine) = localEngine(["obrigado", "pela"])
+        decoder.slips = [FakeDecoder.keys(of: "obrigdo")!: ("obrigado", 1, 0)]
+        let rig = Rig(online: false, fullAccess: false, local: engine)
+        rig.typeLetters("obrigdo")
+        worker.runAll()
+        check(rig.choose("obrigado"), "slips: in doubt, chosen by hand")
+        rig.typeLetters("pela ")
+        worker.runAll()
+        checkEqual(rig.host.text, "obrigado pela ", "slips: and it stays")
+        decoder.slips = [FakeDecoder.keys(of: "obrigdo")!: ("obrigado", 20, 0)]
+        rig.typeLetters("obrigdo ")
+        worker.runAll()
+        rig.tap(.delete)
+        worker.runAll()
+        rig.typeLetters("pela obrigdo ")
+        worker.runAll()
+        checkEqual(rig.host.text.split(separator: " ").map { columns(String($0)) }.suffix(3), ["obrigdo", "pela", "obrigdo"].map(columns),
+                   "slips: taken back once, never again (\(rig.host.text))")
+    }
+    // a word the decoder saw no slip in: the typo corrector still looks at it
+    do {
+        let (worker, decoder, engine) = localEngine(["obrigado"])
+        decoder.slips = ["aaaa": ("casa", 0, 0)]
+        let rig = Rig(online: false, fullAccess: false, local: engine)
+        rig.typeLetters("obirgad")
+        rig.tap(.letter("o", column: 8, touch: 0.25))
+        worker.runAll()
+        checkEqual(decoder.asked.last?.touches ?? [], Array(repeating: nil, count: 7) + [0.25], "slips: the decoder is told where each key was touched")
+        rig.tap(.space)
+        worker.runAll()
+        checkEqual(rig.host.text, "obrigado ", "slips: none read by the decoder: the corrector's")
     }
 }
 
@@ -1207,7 +1298,7 @@ func testReportedSlips(engine: (DecodeWorker) -> LocalEngine) {
 }
 
 /// The real decoder: public tweets kept out of the model's text (tools/ptbr/tweets-test.txt), touched with a slip in
-/// some words, with and without the corrector, and touched right.
+/// some words, with and without the corrector, and touched right (publicTweets).
 func testTyposWithTheModel(engine: (DecodeWorker) -> LocalEngine) {
     let tweets = publicTweets()
     check(tweets.count == 60, "tiny typos: the tweets")

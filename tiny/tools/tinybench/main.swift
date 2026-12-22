@@ -6,7 +6,16 @@
 //       --keys: the keyboard's case, each prefix in turn, caches warm from the key before)
 //   tinybench logp MODEL CASES.jsonl OUT.jsonl     the encoder's reading log-probabilities, 8 per key position
 //   tinybench mem MODEL LINES.txt [--threads N]    peak memory (VmHWM / VmRSS) before and after loading and typing
-//   --low-memory: the encoder's weights stay int8 (TinyDecoder.expandWeights = false, the iPhone's default)
+//   tinybench edits MODEL JOBS.jsonl OUT.jsonl     decodeEdits: JOBS lines {"keys", "context", "personal", "closed",
+//       "from", "touches": a pair [left, right] for each key, [] for one not known};
+//       OUT lines {"got": text, "edits": [[start, end, keys meant, text, margin, touch]], "open": word or "", "ms"}
+//   tinybench type MODEL JOBS.jsonl OUT.jsonl      the keyboard's way with a model that reads slips: JOBS lines
+//       {"words": [compact keys of each word], "context"}; each word is typed and closed by a space (the last one by
+//       return: closed), decodeEdits read after each, and an edit of the word just closed, whatever its margin (the
+//       iPhone's session asks for one: TypoCorrector.trusts), puts its keys meant in place; OUT lines {"got": the line read at the end, "keys": the keys then, "edited": n,
+//       "close_ms": [ms of each decodeEdits], "key_ms": with --keys, one decodeEdits per key typed before it}
+//   --letters: letters only (the iPhone's decoder); --low-memory: the encoder's weights stay int8
+//   (TinyDecoder.expandWeights = false, the iPhone's default)
 
 import Foundation
 
@@ -62,6 +71,7 @@ let threads = option("--threads").flatMap { Int($0) }
 let sets = option("--set")
 let personalPath = option("--personal")
 let byKey = flag("--keys")
+let letters = flag("--letters")
 if flag("--low-memory") { TinyDecoder.expandWeights = false }
 guard args.count >= 3 else { fail("usage: tinybench decode|logp|mem MODEL ...") }
 let cmd = args[0]
@@ -69,7 +79,7 @@ let rss0 = status("VmRSS"), anon0 = status("RssAnon")
 let t0 = now()
 let dec: TinyDecoder
 do {
-    dec = try TinyDecoder(modelURL: URL(fileURLWithPath: args[1]))
+    dec = try TinyDecoder(modelURL: URL(fileURLWithPath: args[1]), lettersOnly: letters)
 } catch {
     fail("\(error)")
 }
@@ -94,6 +104,11 @@ if let sets = sets {
         case "left": p.left = Int(v)
         case "right": p.right = Int(v)
         case "ctx_chars": p.ctxChars = Int(v)
+        case "alpha_e": p.alphaE = v
+        case "kappa": p.kappa = v
+        case "keep_margin": p.keepMargin = v
+        case "edit_min": p.editMin = Int(v)
+        case "edit_max": p.editMax = Int(v)
         default: fail("unknown parameter \(a[0])")
         }
     }
@@ -174,6 +189,56 @@ case "mem":
         "resident_bytes": dec.residentBytes, "file_bytes": dec.fileBytes,
     ]
     print(String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!)
+case "edits":
+    var rows: [[String: Any]] = []
+    for job in jsonLines(args[2]) {
+        let t = now()
+        let touches = (job["touches"] as? [[Double]] ?? []).map { pair -> TinyDecoder.Touch? in
+            pair.count == 2 ? TinyDecoder.Touch(left: pair[0], right: pair[1]) : nil
+        }
+        let read = dec.decodeEdits(job["keys"] as? String ?? "", context: job["context"] as? String ?? "",
+                                   personal: job["personal"] as? [String] ?? [], closed: job["closed"] as? Bool ?? false,
+                                   from: job["from"] as? Int ?? 0, touches: touches)
+        let edits = read.edits.map { e -> [Any] in
+            [e.range.lowerBound, e.range.upperBound, e.keys, e.text, e.margin, e.touch]
+        }
+        rows.append(["got": read.text, "edits": edits, "open": read.open ?? "", "ms": now() - t])
+    }
+    writeLines(args[3], rows)
+case "type":
+    var rows: [[String: Any]] = []
+    for job in jsonLines(args[2]) {
+        let words = job["words"] as? [String] ?? []
+        let ctx = job["context"] as? String ?? ""
+        var keys = ""
+        var edited = 0
+        var ms: [Double] = [], keyMs: [Double] = []
+        for (n, w) in words.enumerated() {
+            let start = keys.count
+            if byKey {
+                for count in 1...max(1, w.count) {
+                    let t = now()
+                    _ = dec.decodeEdits(keys + w.prefix(count), context: ctx, personal: [], closed: false, from: start)
+                    keyMs.append(now() - t)
+                }
+            }
+            keys += w
+            let last = n + 1 == words.count
+            if !last { keys += " " }
+            let t = now()
+            let edits = dec.decodeEdits(keys, context: ctx, personal: [], closed: last, from: start).edits
+            ms.append(now() - t)
+            if let e = edits.first(where: { $0.range == start..<(start + w.count) }) {
+                var k = Array(keys)
+                k.replaceSubrange(e.range, with: Array(e.keys))
+                keys = String(k)
+                edited += 1
+            }
+        }
+        rows.append(["got": dec.decode(keys, context: ctx, personal: []), "keys": keys, "edited": edited, "close_ms": ms,
+                     "key_ms": keyMs])
+    }
+    writeLines(args[3], rows)
 default:
     fail("unknown command \(cmd)")
 }

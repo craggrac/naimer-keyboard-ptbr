@@ -132,6 +132,11 @@ entrar). Depois de `.` `:` `/` `-` `@` ele espera o espaço ou o ⏎, porque pod
   muito mais provável (coiaas → coisas). Uma palavra que troca uma das teclas digitadas também precisa ser muito mais
   usada que qualquer outra que aproveite todas elas e só tenha uma a mais no meio: por isso "o tecldo" não vira "o
   tecido". Fica como está, e "teclado" é a primeira opção ao selecionar.
+- **Com um modelo que lê erros de dedo** (`tiny/noisy`; o `naimer.bin` atual não lê), quando só o iPhone decide: o modelo
+  compara a palavra como digitada com a corrigida, pela frase, pelo seu vocabulário e por onde o dedo caiu. Só troca
+  quando a corrigida é muito mais provável, ou quando o corretor daqui também tem certeza dela. Na dúvida, fica o que você digitou, e a corrigida aparece entre as 3 opções
+  enquanto a palavra está aberta. Risadas e letras esticadas nunca mudam. O corretor daqui continua cuidando sozinho das palavras
+  em que o modelo não viu erro, das curtas e dos toques na beirada.
 - **Apagar logo depois** desfaz a troca: volta a palavra como foi digitada, com o espaço. O apagar seguinte apaga
   normalmente, e essa sequência de teclas não é mais corrigida até o iOS fechar o teclado. Começar outra palavra e
   fechá-la encerra a chance de desfazer.
@@ -239,7 +244,8 @@ python3 ios/scripts/add_model.py Naimer.ipa tiny/naimer.bin \
 
 `python3 ios/tests/personal_eval.py tiny/naimer.bin` mede o ganho nos seus prompts, cada um lido sem ele e sem repetições
 dele nas contagens, e nos tweets públicos. Só mostra totais. `--only options` mede só as 3 opções, com a posição do toque
-simulada: acerto sem tocar em nada, a certa entre as 3 e acerto escolhendo a certa.
+simulada: acerto sem tocar em nada, a certa entre as 3 e acerto escolhendo a certa. `--against OUTRO.bin` compara dois
+modelos nessas mesmas medidas, com e sem a posição do toque; com `--lines ARQUIVO`, em linhas públicas, sem ler prompts.
 
 ### Num Mac, compilando
 

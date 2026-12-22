@@ -10,6 +10,9 @@ literals, digits and capitals. Checks, failing the run (exit 1) past the limits:
     encoder   Swift vs numpy (same int8 weights): max |log p| difference      <= 2e-3
               numpy int8 vs torch fp32 (--run): the same best reading per key  >= 99 % (reported)
     decoder   Swift vs ref.py: the same text                                   >= 99 % of the cases
+    edits     (a model with the edits heads) Swift decodeEdits vs ref.decode_edits on lines of casual-test.txt and
+              formal-test.txt with slips put in some words, the place of the touches given in some: the same text, edits
+              and word still open  >= 99 % of the cases, their margins within 1e-2
 """
 import argparse
 import json
@@ -51,6 +54,35 @@ def public_cases(n):
     for l in extra:
         cases.append(dict(keys=cols.compact(l), want=l, context='Antes disso:\nmas então, ', personal='front'))
     return cases, {'front': pers}
+
+
+def edit_cases(sets):
+    """lines of casual-test.txt and formal-test.txt typed with a slip in about half their words of 4 keys or more"""
+    sys.path.insert(0, os.path.join(TINY, 'noisy'))
+    import noise
+    rng = np.random.default_rng(3)
+    lines = []
+    for f in ('casual-test.txt', 'formal-test.txt'):
+        lines += [' '.join(l.split()) for l in pub.lines_of(os.path.join(pub.ROOT, 'tools', 'ptbr', f))]
+    lines = [l for l in lines if all(c == ' ' or c in cols.KEY_OF for c in l)]
+    cases = []
+    for i, l in enumerate(lines[:70]):
+        words = []
+        for w in l.split(' '):
+            k = [p for p in cols.positions(w)]
+            if len(k) >= 4 and rng.random() < 0.5:
+                got = noise.slip(k, noise.KINDS[int(rng.integers(4))], rng)
+                if got is not None:
+                    k = got[0]
+            words.append(''.join(p[0].upper() if p[1] else p[0] for p in k) + ('', ',', '!?')[int(rng.integers(3))
+                                                                                       if rng.random() < 0.2 else 0])
+        keys = ' '.join(words) + (' ' if i % 5 == 3 else '')
+        # what a touch says of the columns beside, a third of the keys with none
+        touches = [[] if c == ' ' or rng.random() < 1 / 3 else [float(x) for x in rng.uniform(-3, 6, 2)] for c in keys]
+        cases.append(dict(keys=keys, context=lines[i - 1] if i % 3 == 1 else '', personal='front' if i % 4 == 2 else '',
+                          touches=touches if i % 7 < 3 else [],
+                          closed=i % 2 == 0, **{'from': int(rng.integers(len(keys) // 2 + 1)) if i % 3 == 0 else 0}))
+    return cases
 
 
 BENCH = os.path.join(TINY, 'build', 'tinybench')
@@ -100,6 +132,8 @@ def main():
         from export import load_state
         size, sd = load_state(a.run if os.path.exists(a.run) else os.path.join(pub.CACHE, 'runs', a.run))
         tm = net.build(size)
+        # a model with the edits heads: its readings are out's first len(OUT) rows, as tiny/*.swift reads them
+        sd = {k: (v[:len(net.OUT)] if k.startswith('out.') else v) for k, v in sd.items() if not k.startswith('ins.')}
         tm.load_state_dict({k: torch.from_numpy(v) for k, v in sd.items()})
         tm.eval()
         same = tot = 0
@@ -130,8 +164,27 @@ def main():
         if r != o['got']:
             diffs.append([c['keys'], r, o['got']])
     res.update(decoder_same=round(same / len(cases), 4), lines_right=round(right / len(cases), 4), diffs=diffs[:5])
-    print(json.dumps(res, ensure_ascii=False, indent=1))
     ok = worst <= 2e-3 and same / len(cases) >= 0.99
+    if 'edits' in m.meta:
+        ecases = edit_cases(sets)
+        out = run_swift(a.model, 'edits', [dict(c, personal=sets.get(c['personal'], [])) for c in ecases])
+        same_e, n_edits, n_open, margin, ediffs = 0, 0, 0, 0.0, []
+        for c, o in zip(ecases, out):
+            text, edits, word = dec.decode_edits(c['keys'], c['context'], sets.get(c['personal'], []), closed=c['closed'],
+                                                 start=c['from'], touches=c['touches'])
+            want = [text, [list(e[:4]) for e in edits], word or '']
+            got = [o['got'], [e[:4] for e in o['edits']], o['open']]
+            n_edits += len(edits)
+            n_open += word is not None
+            if want == got:
+                same_e += 1
+                margin = max([margin] + [abs(a - b) for x, y in zip(edits, o['edits']) for a, b in zip(x[4:], y[4:])])
+            else:
+                ediffs.append([c['keys'], want, got])
+        res.update(edits_cases=len(ecases), edits_same=round(same_e / len(ecases), 4), edits_found=n_edits,
+                   edits_open=n_open, edits_max_margin_diff=margin, edits_diffs=ediffs[:5])
+        ok = ok and same_e / len(ecases) >= 0.99 and margin <= 1e-2
+    print(json.dumps(res, ensure_ascii=False, indent=1))
     print('PARITY', 'OK' if ok else 'FAILED')
     sys.exit(0 if ok else 1)
 

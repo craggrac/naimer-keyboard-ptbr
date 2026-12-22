@@ -18,8 +18,17 @@ private struct Job: Decodable {
     let session: Bool
     let slips: Bool
     /// typed in the keyboard session with the options on show and the place of each touch (simulated), as
-    /// testSuggestionsWithTheModel does: "right", "slips", or the error of a simulated thumb in columns ("0.25")
+    /// testSuggestionsWithTheModel does: "right", "slips", or the error of a simulated thumb in columns ("0.25"); with a -
+    /// after it, without that place
     let options: String?
+    /// the decoder's threads; none: its own choice
+    let threads: Int?
+
+    func decoder(at model: URL, counts: TinyCounts?) throws -> TinyDecoder {
+        let decoder = try LocalEngine.decoder(at: model, counts: counts)
+        if let threads { decoder.threads = threads }
+        return decoder
+    }
 }
 
 private func wanted(_ line: String) -> [String] {
@@ -29,26 +38,28 @@ private func wanted(_ line: String) -> [String] {
 
 /// The lines of `job` typed one after the other by one thumb, whatever each is read with: a row for each, the words, those
 /// typed with other keys, those right when no option is touched, those that were the reading and those among the options as
-/// their last key was read, and those right when the word meant is touched there.
+/// their last key was read, those right when the word meant is touched there, and those typed with other keys that are
+/// right when none is.
 private func readOptions(_ job: Job, as typing: String, model: URL) throws -> [[Int]] {
     let worker = ManualWorker()
     var readers: [String?: (engine: LocalEngine, corrector: TypoCorrector?)] = [:]
     for set in Set(job.lines.map(\.set)) {
         let counts = try set.map { try TinyCounts(url: URL(fileURLWithPath: job.counts[$0]!)) }
         readers[set] = (LocalEngine(worker: worker, loadContext: { try TinyWordContext(modelURL: model) },
-                                    load: { try LocalEngine.decoder(at: model, counts: counts) }),
+                                    load: { try job.decoder(at: model, counts: counts) }),
                         realIndex.map { TypoCorrector(index: $0, personal: counts.map(PersonalWords.init)) })
     }
-    let keys: Typing.Keys = typing == "right" ? .right : typing == "slips" ? .slips : .thumb(Double(typing)!)
+    let told = !typing.hasSuffix("-"), kind = told ? typing : String(typing.dropLast())
+    let keys: Typing.Keys = kind == "right" ? .right : kind == "slips" ? .slips : .thumb(Double(kind)!)
     let lines = job.lines.map { wanted($0.text) }
     func read(chooses: Bool) -> [Suggested] {
-        measureSuggestions(lines, Typing(typing, keys, told: true), chooses: chooses, worker: worker) { number in
+        measureSuggestions(lines, Typing(kind, keys, told: told), chooses: chooses, worker: worker) { number in
             let reader = readers[job.lines[number].set]!
             return Rig(online: false, fullAccess: false, local: reader.engine, mode: .local, corrector: reader.corrector)
         }
     }
     return zip(read(chooses: false), read(chooses: true)).map { left, chose in
-        [left.words, left.slipped, left.right, chose.first, chose.three, chose.right]
+        [left.words, left.slipped, left.right, chose.first, chose.three, chose.right, left.fixed]
     }
 }
 
@@ -73,12 +84,12 @@ func evaluatePersonal(job path: String, out: String) throws {
         if job.session {
             let worker = ManualWorker()
             let engine = LocalEngine(worker: worker, loadContext: { try TinyWordContext(modelURL: model) },
-                                     load: { try LocalEngine.decoder(at: model, counts: counts) })
+                                     load: { try job.decoder(at: model, counts: counts) })
             let corrector = realIndex.map { TypoCorrector(index: $0, personal: counts.map(PersonalWords.init)) }
             for i in mine { results[0][i] = type(wanted(job.lines[i].text), engine, worker, corrector, slips: job.slips, seed: i) }
             continue
         }
-        let decoder = try LocalEngine.decoder(at: model, counts: counts)
+        let decoder = try job.decoder(at: model, counts: counts)
         for i in mine {
             let text = job.lines[i].text
             let keys = String(text.map { LocalRun.key(for: $0) ?? $0 })

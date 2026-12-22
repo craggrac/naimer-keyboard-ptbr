@@ -271,8 +271,16 @@ final class TimedDecoder: SentenceDecoder {
     }
 
     func decode(_ keys: String, context: String, personal: [String]) -> String {
+        timed { inner.decode(keys, context: context, personal: personal) }
+    }
+
+    func read(_ keys: String, context: String, personal: [String], slips: SlipQuery?) -> LocalReading {
+        timed { inner.read(keys, context: context, personal: personal, slips: slips) }
+    }
+
+    private func timed<T>(_ work: () -> T) -> T {
         let start = CFAbsoluteTimeGetCurrent()
-        let output = inner.decode(keys, context: context, personal: personal)
+        let output = work()
         lock.lock()
         times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
         lock.unlock()

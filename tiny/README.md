@@ -27,6 +27,23 @@ d.decode("Gneo genH", context: "", personal: [])    // "Tudo bem?"
 `TinyDecoder` não é thread-safe: use uma instância por fila. Chamar `decode` a cada tecla com a linha inteira é o uso
 previsto. O resultado depende só de (keys, context, personal); os caches só aceleram.
 
+**Erros de dedo** (um `naimer.bin` com as cabeças de edição, de `tiny/noisy`; `d.readsSlips`):
+
+```swift
+let r = d.decodeEdits(keys, context: "", personal: [], closed: false)
+// r.text: o mesmo de decode
+// r.edits: [Edit(range: teclas da palavra em keys, keys: as teclas pretendidas, text: a palavra, margin, touch)]
+// r.open: o que a palavra ainda aberta no fim de keys seria, se fechasse agora com um erro
+```
+
+- Cada palavra fechada (por espaço, por sinais digitados logo depois dela ou, com `closed`, pelo fim de `keys`) pode
+  sair como uma palavra do léxico a um erro de dedo das suas colunas: coluna vizinha, tecla omitida, repetida ou duas
+  trocadas.
+- **`margin`** diz o quanto (log) a linha com ela é mais provável que a melhor leitura das teclas como digitadas: rede,
+  trigrama, suas contagens e, com `touches`, onde cada tecla foi tocada (`touch` é essa última parte). Trocar ou não é
+  decisão de quem chama: o teclado só troca com margem alta (`TypoCorrector.trusts`).
+- Com um modelo sem as cabeças, `edits` é sempre vazio. Como decidem, o treino e os números: `noisy/README.md`.
+
 ## Arquivos
 
 | arquivo | o que é |
@@ -40,9 +57,10 @@ previsto. O resultado depende só de (keys, context, personal); os caches só ac
 | `py/ref.py` | o mesmo decodificador em numpy, como referência executável |
 | `py/parity.py` | paridade Swift × numpy × torch, só texto público |
 | `py/eval_private.py` | acerto nos seus prompts, latência por tecla; só totais, dados fora do repositório |
-| `tools/tinybench/` | CLI usada por esses scripts (`decode`, `logp`, `mem`, `personal`) |
+| `tools/tinybench/` | CLI usada por esses scripts (`decode`, `logp`, `mem`, `personal`, `edits`, `type`) |
 | `tests/` | testes em Swift (`TinyChecks.swift` serve também a um XCTest; `TinyBeamChecks.swift` compara o beam com o algoritmo direto) e o stub do Accelerate |
 | `tests/beam/ab.sh` | A/B do beam contra outra revisão (`BASE`, padrão `HEAD`): respostas idênticas e `stats.beam` |
+| `noisy/` | o modelo que lê erros de dedo: ruído, cabeças de edição, treino no Colab, piloto, validação (`noisy/README.md`) |
 | `build.sh`, `check.sh` | compila; roda testes e paridade |
 
 `*.swift` na raiz de `tiny/` não tem `main` e não importa nada além de Foundation e Dispatch (Accelerate no iOS).

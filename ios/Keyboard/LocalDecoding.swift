@@ -11,9 +11,46 @@ import Foundation
 /// of its column for each column's key.
 protocol SentenceDecoder: AnyObject {
     func decode(_ keys: String, context: String, personal: [String]) -> String
+    /// decode, and with `slips` the words typed with a slip of the thumb as the decoder reads them
+    func read(_ keys: String, context: String, personal: [String], slips: SlipQuery?) -> LocalReading
 }
 
-extension TinyDecoder: SentenceDecoder {}
+extension SentenceDecoder {
+    func read(_ keys: String, context: String, personal: [String], slips: SlipQuery?) -> LocalReading {
+        LocalReading(text: decode(keys, context: context, personal: personal), slips: nil)
+    }
+}
+
+/// Which words a decoder that reads slips looks at: those from key `from` on (the session looked at the ones before),
+/// the last one too if `closed` (a return waits behind the keys). `touches`: where each key was touched (TouchModel's
+/// offset, nil for one not known).
+struct SlipQuery {
+    let from: Int
+    let closed: Bool
+    var touches: [Double?] = []
+}
+
+/// A decoder's reading of a run: the text, one character per key, and, from a decoder that reads slips (a model with
+/// the edits heads, tiny/noisy), the words of the keys it read as typed with one: their keys, the keys meant and how much
+/// likelier those are (TypoCorrector.trusts says whether that is enough to change the word). nil when the decoder does not
+/// read them (the typo corrector does then).
+struct LocalReading {
+    let text: String
+    let slips: [TinyDecoder.Edit]?
+    /// The word a slip away that the one still open would be if it were closed now, to offer it.
+    var open: String?
+}
+
+extension TinyDecoder: SentenceDecoder {
+    func read(_ keys: String, context: String, personal: [String], slips: SlipQuery?) -> LocalReading {
+        guard readsSlips, let slips else {
+            return LocalReading(text: decode(keys, context: context, personal: personal), slips: nil)
+        }
+        let read = decodeEdits(keys, context: context, personal: personal, closed: slips.closed, from: slips.from,
+                               touches: slips.touches.map { $0.map(TouchModel.slip) })
+        return LocalReading(text: read.text, slips: read.edits, open: read.open)
+    }
+}
 
 /// The model's public word trigram alone, for the typo corrector: its tables are read in place from the mapped file (no
 /// network, no weights expanded) and never change, so the main thread may ask it while the decoder reads.
@@ -138,11 +175,13 @@ final class LocalEngine {
         worker.perform({ slot.decoder = nil }, done: { _ in })
     }
 
-    /// Decodes on the worker, after the weights are loaded; nil if they could not be.
-    func decode(_ keys: String, context: String, personal: [String], done: @escaping (String?) -> Void) {
+    /// Decodes on the worker, after the weights are loaded; nil if they could not be. `slips`: the words to read slips
+    /// in, nil for none.
+    func decode(_ keys: String, context: String, personal: [String], slips: SlipQuery?,
+                done: @escaping (LocalReading?) -> Void) {
         prepare()
         let slot = self.slot
-        worker.perform({ slot.decoder?.decode(keys, context: context, personal: personal) }, done: done)
+        worker.perform({ slot.decoder?.read(keys, context: context, personal: personal, slips: slips) }, done: done)
     }
 }
 
@@ -288,6 +327,12 @@ struct LocalRun {
         decodedPrefix = min(decodedPrefix, keys.count)
         looked = min(looked, keys.count)
         settled = keys.isEmpty
+    }
+
+    /// The decoder reads the run again (its last word closed by the return that waits for it), though every key was
+    /// decoded.
+    mutating func readAgain() {
+        if !keys.isEmpty { settled = false }
     }
 
     // ---- the typo corrector

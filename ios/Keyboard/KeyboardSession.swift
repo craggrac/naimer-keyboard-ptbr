@@ -32,6 +32,11 @@
 // person typed never does. The PC is told of that space only with the key after it, so it never sees one that goes.
 // On the iPhone's run the corrector is also told how far across its column each key was touched (never how high); the PC
 // is told nothing of it, and a word the PC read is corrected without it. The options are ranked by it whoever reads.
+// A decoder that reads slips itself (a model with the edits heads, tiny/noisy) says which words of the run may have one,
+// the keys meant and how much likelier they are than those typed. Only a word it is sure of (TypoCorrector's trusts), or
+// that the typo corrector on its own is sure of too, is changed; any other stays as typed, the one it may have been being
+// among the suggestions while it was open. The typo corrector alone looks at the words the decoder saw no slip in
+// (correctorAlongside). A return reads the run again with its last word closed before it is typed.
 import Foundation
 
 enum PCKey {
@@ -268,6 +273,14 @@ final class KeyboardSession {
     private var localRun = LocalRun(epoch: -1, serial: 0)
     private var runSerial = 0
     private var decodeBusy = false
+    /// The local decoder's last answer came with the slips it reads (a model with the edits heads).
+    private var localReadsSlips = false
+    /// With a decoder that reads slips, the typo corrector still looks at the words it is not sure of, and at those it read
+    /// as typed right: it alone knows two touches near an edge, and words of fewer than four keys (tiny/noisy/README.md has
+    /// what that is worth).
+    static var correctorAlongside = true
+    /// The word a slip away the decoder read in the last one of these keys, still open, if any.
+    private var localOpen: (keys: [Character], word: String?) = ([], nil)
     /// A return or a suggestion that waits for its run to be decoded, and the keys behind it, in order.
     private var localBacklog: [LocalInput] = []
     private var localWait: Scheduled?
@@ -973,7 +986,8 @@ final class KeyboardSession {
         open = now
         if now == was { return nil }
         let words = corrector.suggestions(for: String(now.word), typed: now.signature, touches: now.touches, after: now.line,
-                                          context: local?.context, chosen: profile.word(for: now.signature))
+                                          context: local?.context, chosen: profile.word(for: now.signature),
+                                          slip: !online && localOpen.keys == localRun.keys ? localOpen.word : nil)
         guard let was, was.epoch == epoch, was.signature == now.signature, was.touches == now.touches else { return words }
         return was.line == now.line ? TypoCorrector.steady(words, over: suggestions) : words
     }
@@ -1593,7 +1607,14 @@ final class KeyboardSession {
             }
         case .enter:
             ownSpace = false
-            if !force, localRun.settled { correctLocalWords(ending: true) }
+            if !force, localRun.settled {
+                if corrector != nil, localReadsSlips {
+                    // the decoder read the last word as still open: it reads it again as closed, return waits
+                    localRun.readAgain()
+                } else {
+                    correctLocalWords(ending: true)
+                }
+            }
             if force || localRun.settled {
                 let last = localRun.undoable
                 let shown = localRun.shown
@@ -1654,16 +1675,25 @@ final class KeyboardSession {
         decodeBusy = true
         let keys = localRun.keys
         let run = localRun.serial
-        local.decode(String(keys), context: localContext(), personal: profile.phrases) { [weak self] output in
-            self?.decoded(output, keys: keys, run: run)
+        // slips only in the words not looked at yet (from the one the next closer may end), when they are corrected
+        let unseen = keys[..<min(localRun.looked, keys.count)].lastIndex(of: " ").map { $0 + 1 } ?? 0
+        let slips = corrector == nil ? nil : SlipQuery(from: unseen, closed: localBacklog.first == .enter,
+                                                           touches: localRun.touches)
+        local.decode(String(keys), context: localContext(), personal: profile.phrases,
+                     slips: slips) { [weak self] reading in
+            self?.decoded(reading, keys: keys, run: run)
         }
     }
 
-    private func decoded(_ output: String?, keys: [Character], run: Int) {
+    private func decoded(_ reading: LocalReading?, keys: [Character], run: Int) {
         decodeBusy = false
+        if let reading {
+            localReadsSlips = reading.slips != nil
+            localOpen = (keys, reading.open)
+        }
         if localRun.serial == run, localRun.epoch == epoch, visible {
-            if let output {
-                switch localRun.answer(output, for: keys) {
+            if let reading {
+                switch localRun.answer(reading.text, for: keys) {
                 case .stale:
                     break
                 case .unusable:
@@ -1672,7 +1702,8 @@ final class KeyboardSession {
                     if verifyContext() {
                         rewrite(localRun.shown, characters)
                         localRun.show(characters, decoded: keys.count)
-                        correctLocalWords(ending: localBacklog.first == .enter && localRun.settled)
+                        correctLocalWords(ending: localBacklog.first == .enter && localRun.settled, reading: reading,
+                                          asked: keys)
                         localRun.trim()
                     } else {
                         externalChange()
@@ -1689,8 +1720,9 @@ final class KeyboardSession {
     }
 
     /// Looks at the words of the run closed since the last answer (`ending`: its last word too, return waits): the keys
-    /// of a slip become those that were meant, the field shows the word, and the decoder reads the run again.
-    private func correctLocalWords(ending: Bool) {
+    /// of a slip become those that were meant, the field shows the word, and the decoder reads the run again. A decoder
+    /// that reads slips (`reading` for the keys `asked`) says which words have one; the typo corrector, otherwise.
+    private func correctLocalWords(ending: Bool, reading: LocalReading? = nil, asked: [Character] = []) {
         while let closer = localRun.nextCloser(ending: ending) {
             undo = nil
             // typed on the normal keyboard while this was read, behind the return too
@@ -1700,14 +1732,41 @@ final class KeyboardSession {
             let text = Array(head) + localRun.shown[..<closer]
             guard let word = ClosedWord(endOf: text, from: head.count) else { continue }
             let range = (word.range.lowerBound - head.count)..<(word.range.upperBound - head.count)
-            guard !localRun.pinned[range].contains(true),
-                  let meant = correction(of: word, touches: Array(localRun.touches[range]), in: text, reread: true)
-            else { continue }
+            guard !localRun.pinned[range].contains(true) else { continue }
+            let touches = Array(localRun.touches[range])
+            var meant: (signature: [UInt8], text: [Character])?
+            let read = reading?.slips.flatMap { slip(of: word, at: range, in: text, slips: $0, asked: asked) }
+            if let read, read.sure {
+                meant = (read.signature, read.text)
+            } else if reading?.slips == nil || Self.correctorAlongside {
+                meant = correction(of: word, touches: touches, in: text, reread: true)
+                // the decoder in doubt: only what both of them read; else the word stays as typed (the one meant was among
+                // the suggestions)
+                if let read, meant?.signature != read.signature { meant = nil }
+            }
+            guard let meant else { continue }
             let shown = localRun.shown
             localRun.correct(range, typed: word.signature, closer: closer, to: meant.signature, shown: meant.text)
             rewrite(shown, localRun.shown)
             profile.corrected(word.signature, to: meant.signature)
         }
+    }
+
+    /// The decoder's reading of `word` (keys `range` of the run, as they were `asked`) as typed with a slip: the keys
+    /// meant, its spelling in the word's case, and whether it is sure enough to be written; nil when it read none there,
+    /// or the person kept those keys.
+    private func slip(of word: ClosedWord, at range: Range<Int>, in text: [Character], slips: [TinyDecoder.Edit],
+                      asked: [Character]) -> (signature: [UInt8], text: [Character], sure: Bool)? {
+        guard let corrector, !profile.protects(word.signature), range.upperBound <= asked.count,
+              asked[range].elementsEqual(localRun.keys[range]),
+              let edit = slips.first(where: { $0.range == range }) else { return nil }
+        var signature: [UInt8] = []
+        for key in edit.keys.lowercased() {
+            guard let column = LocalRun.columnKeys.firstIndex(of: key) else { return nil }
+            signature.append(UInt8(48 + column))
+        }
+        return (signature, Array(SelectionWord.styled(edit.text, like: String(text[word.range]))),
+                corrector.trusts(edit, for: signature, over: word.signature))
     }
 
     /// The text before the run, at most `contextLimit` characters of it.

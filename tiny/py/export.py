@@ -11,7 +11,9 @@ File layout, little-endian, every section 16-byte aligned:
     'NAIMRTNY' | u32 version | u32 count | count x (8-byte tag, u64 offset, u64 size)
 
     meta    JSON: network shape, tensor table, the column readings, decoding weights, sizes
-    tens    tensors: int8 weights with one f32 scale per output row (weight = q * scale), f32 biases and layer norms
+    tens    tensors: int8 weights with one f32 scale per output row (weight = q * scale), f32 biases and layer norms;
+            a model with the edits heads (tiny/noisy, meta "edits") has one more row in out (a key typed twice) and
+            ins (each character missed right before a position, then none missed)
     voff    u32[V+1] / vstr: the vocabulary, token i = vstr[voff[i]:voff[i+1]] (UTF-8); ids 4.. sorted by code point
     uni     u16[V]  q of the public unigram p1 (KN continuation mixed with the frequency list)
     boff    u32[V+1] / bw u32[n2] / bq u16[n2]: bigrams by history word b: the words w after b and q of the discounted
@@ -50,6 +52,11 @@ DECODE = {
 }
 COMMON = dict(beam=32, k=4, per_word=60, cap=200, max_tokens=6, full=64, block=16, left=16, right=16, ctx_chars=32,
               rec_budget=20000)
+# a model that reads slips (tiny/noisy, the edits heads): decode_edits's weights, picked on public dev lines with slips
+# (tiny/noisy/tune.py): the encoder's weight in a piece read with edits, the log-cost of a word with its keys one slip
+# away, the word lengths (keys) that may be read so, and how much commoner (log unigram) a word with a key beside has to
+# be than one that keeps every key typed with one missed inside (TypoCorrector's overNext, 2.5)
+EDITS = dict(alpha_e=0.35, kappa=-6.0, edit_min=4, edit_max=24, keep_margin=2.5)
 
 
 def qlog(p):
@@ -132,7 +139,12 @@ def load_state(path):
     if os.path.isdir(path):
         path = os.path.join(path, 'model.pt') if os.path.exists(os.path.join(path, 'model.pt')) else os.path.join(path, 'ckpt.pt')
     ck = torch.load(path, map_location='cpu', weights_only=False)
-    return ck['size'], {k: v.float().numpy() for k, v in ck['model'].items()}
+    sd = {k: v.float().numpy() for k, v in ck['model'].items()}
+    if ck.get('variant') == 'A':  # tiny/noisy/model.py Edits: the body as phase 1, out over OUT + DEL, and ins
+        sd = {k[len('body.'):] if k.startswith('body.') else k: v for k, v in sd.items()}
+    elif ck.get('variant'):
+        raise SystemExit('export: only the edits variant (A) of tiny/noisy is read by tiny/*.swift')
+    return ck['size'], sd
 
 
 def tensors(size, sd):
@@ -159,6 +171,8 @@ def tensors(size, sd):
     out.append(('ln.g', 'f32', sd['ln.weight']))
     out.append(('ln.b', 'f32', sd['ln.bias']))
     lin('out', 'out')
+    if 'ins.weight' in sd:
+        lin('ins', 'ins')
     return out
 
 
@@ -215,7 +229,8 @@ def main():
         pad = (-len(b)) % 16
         blob.append(b + b'\0' * pad)
         off += len(b) + pad
-    dec = dict(COMMON, **DECODE.get(name, DECODE['f8m']))
+    edits = 'ins.weight' in sd
+    dec = dict(COMMON, **DECODE.get(name, DECODE['f8m']), **(EDITS if edits else {}))
     for kv in filter(None, a.set.split(',')):
         k, v = kv.split('=')
         dec[k] = type(dec[k])(float(v)) if isinstance(dec[k], (int, float)) else v
@@ -224,6 +239,10 @@ def main():
                 max_len=int(sd['pos.weight'].shape[0]), params=int(sum(v.size for v in sd.values())),
                 tensors=table, decode=dec, vocab=V, qscale=QSCALE, unk_floor=float(lm['unk_floor'][0]),
                 specials=[pub.BOS, pub.EOS, pub.UNK, pub.NUM], **column_tables())
+    if edits:
+        # out has one more row (DEL, a key typed twice) and ins (NONE, then the characters missed) as many
+        assert sd['out.weight'].shape[0] == len(net.OUT) + 1 == sd['ins.weight'].shape[0]
+        meta['edits'] = dict(ncls=len(net.OUT) + 1, dele=len(net.OUT), none=len(net.OUT))
     secs = [('tens', b''.join(blob))]
     for tag in ('voff', 'vstr', 'uni', 'boff', 'bw', 'bq', 'bg', 'tctx', 'toff', 'tg', 'tw', 'tq',
                 'lhash', 'loff', 'lids', 'lbits'):

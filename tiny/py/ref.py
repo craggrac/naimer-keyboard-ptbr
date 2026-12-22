@@ -10,6 +10,15 @@ characters as they are). context is clear text right before; personal a list of 
    literals, and the encoder's 4 best spellings (words the lexicon lacks cost `oov`).
 3. A beam over the pieces scores alpha * encoder + log P(token | two before) under (1 - lam) public + lam personal KN,
    the history starting from the context's last two tokens.
+
+    decode_edits(model, keys, context, personal, closed) -> (text, edits, open)
+
+A model with the edits heads (tiny/noisy) also reads slips of the thumb: each closed word of edit_min..edit_max keys
+gets, besides its readings, the lexicon's words whose keys are one slip away (a key beside, missed, typed twice, two
+swapped), every reading of it scored by its best alignment with the heads (align) times alpha_e, the words one slip
+away paying kappa more (and what the place of the touches says of a key beside); a second beam over the pieces says
+which words were typed with a slip, and a third, without the words a slip away, how much likelier that is. The text is
+decode's.
 """
 import os
 import struct
@@ -140,8 +149,8 @@ class Model:
         return 2 + 2 * len(self.keys) + i if i >= 0 else self.meta['in_v'] - 1
 
     # ---- network ----
-    def forward(self, ids):
-        """log-probabilities [L, len(out)] (disallowed readings -1e4)"""
+    def hidden(self, ids):
+        """the encoder's last layer-normed states [L, d]"""
         m = self.meta
         d, H = m['d'], m['heads']
         dh = d // H
@@ -169,8 +178,28 @@ class Model:
             f = lin(h, '%d.ff1' % i)
             f = (np.float32(0.5) * f * (np.float32(1) + fast_erf(f * np.float32(0.7071067811865476)))).astype(np.float32)
             x = x + lin(f, '%d.ff2' % i)
-        x = ln(x, self.t['ln.g'], self.t['ln.b'])
-        lg = lin(x, 'out')
+        return ln(x, self.t['ln.g'], self.t['ln.b'])
+
+    def _lin(self, x, n):
+        return (x @ self.W[n].T + self.t[n + '.b']).astype(np.float32)
+
+    def forward(self, ids):
+        """log-probabilities [L, len(out)] (disallowed readings -1e4)"""
+        return self.readings(ids, self._lin(self.hidden(ids), 'out')[:, :len(self.out)])
+
+    def forward_edits(self, ids):
+        """(readings as forward, sub [L, ncls], ins [L, ncls]): the edits heads' log-softmax over every class"""
+        x = self.hidden(ids)
+        so, io = self._lin(x, 'out'), self._lin(x, 'ins')
+
+        def lsm(v):
+            v = v.astype(np.float64)
+            mx = v.max(-1, keepdims=True)
+            return (v - (np.log(np.exp(v - mx).sum(-1, keepdims=True)) + mx)).astype(np.float32)
+
+        return self.readings(ids, so[:, :len(self.out)]), lsm(so), lsm(io)
+
+    def readings(self, ids, lg):
         mk = self.mask[ids]
         lg = np.where(mk, lg, -np.inf)
         mx = lg.max(-1, keepdims=True)
@@ -223,16 +252,25 @@ class Model:
         out.append((ws(t0 - P), n, max(t0, c0), n))
         return out
 
-    def net_logp(self, S, c0):
+    def net_logp(self, S, c0, edits=False):
+        """the readings' log p of positions c0.. of S; edits: also the edits heads' (sub, ins), every class"""
         ids = np.array([self.in_id(p) for p in S], dtype=np.int64)
         lp = np.full((len(S) - c0, len(self.out)), -1e4, dtype=np.float32)
+        nc = self.meta['edits']['ncls'] if edits else 0
+        sub = np.zeros((len(S) - c0, nc), dtype=np.float32)
+        ins = np.zeros((len(S) - c0, nc), dtype=np.float32)
         for a, b, o0, o1 in self.runs(S, c0):
             if o1 <= o0:
                 continue
             a = min(o0, max(a, b - self.meta['max_len']))
-            r = self.forward(ids[a:b])
+            if edits:
+                r, rs, ri = self.forward_edits(ids[a:b])
+                sub[o0 - c0:o1 - c0] = rs[o0 - a:o1 - a]
+                ins[o0 - c0:o1 - c0] = ri[o0 - a:o1 - a]
+            else:
+                r = self.forward(ids[a:b])
             lp[o0 - c0:o1 - c0] = r[o0 - a:o1 - a]
-        return lp
+        return (lp, sub, ins) if edits else lp
 
     # ---- n-gram ----
     def personal(self, lines):
@@ -409,6 +447,11 @@ class Decoder:
 
     def piece_cands(self, pos, lp):
         """[(token ids, text, extra score)] (phase1.piece_cands + decode_nn's extra)"""
+        dc = self.m.dec
+        return [(t, x, dc['alpha'] * nn + dc['gamma'] * db) for t, x, nn, db in self.piece_parts(pos, lp)]
+
+    def piece_parts(self, pos, lp):
+        """[(token ids, text, encoder score, doubt)]: the readings of a piece and the two parts of their extra score"""
         m = self.m
         dc = m.dec
         cs = self.candidates(pos) or []
@@ -436,38 +479,36 @@ class Decoder:
         if not out:
             x = self.spellings(pos, lp, 1)[0]
             out = [((UNK,), x, self.nn_score(x, lp), 0.0)]
-        return [(t, x, dc['alpha'] * nn + dc['gamma'] * db) for t, x, nn, db in out]
+        return out
 
     def history(self, line):
         toks = lm_tokens(line)
         ids = [self.tok_id(t) for t in toks[-2:]]
         return ([BOS, BOS] + ids)[-2:]
 
-    def decode(self, keys, context='', personal=()):
-        m = self.m
-        dc = m.dec
-        self.setup_personal(list(personal))
-        kp, S, c0, line = m.encoder_input(keys, context)
-        if not any(isinstance(p, tuple) for p in kp):
-            return keys
-        lp = m.net_logp(S, c0)
-        pcs, offs, cur, o = [], [], [], 0
+    @staticmethod
+    def split(kp):
+        """the pieces between spaces: [(offset, positions)]"""
+        pcs, cur, o = [], [], 0
         for j, p in enumerate(kp):
             if p == ' ':
-                pcs.append(cur)
-                offs.append(o)
+                pcs.append((o, cur))
                 cur, o = [], j + 1
             else:
                 cur.append(p)
-        pcs.append(cur)
-        offs.append(o)
+        pcs.append((o, cur))
+        return pcs
+
+    def beam(self, all_cs, line):
+        """the index of the chosen reading of each piece, and the score of them all: the beam over the pieces' readings
+        [(toks, text, extra)]"""
+        dc = self.m.dec
         a0, b0 = self.history(line)
         A = np.array([a0], dtype=np.int64)
         B = np.array([b0], dtype=np.int64)
         Sc = np.zeros(1)
-        texts = [[]]
-        for pos, off in zip(pcs, offs):
-            cs = self.piece_cands(pos, lp[off:off + len(pos)])
+        chosen = [[]]
+        for cs in all_cs:
             H, C = len(Sc), len(cs)
             T = max(len(t) for t, *_ in cs)
             tok = np.full((C, T), -1, dtype=np.int64)
@@ -491,6 +532,204 @@ class Decoder:
             _, first = np.unique(state, return_index=True)
             keep = order[np.sort(first)][:dc['beam']]
             A, B, Sc = a[keep], b[keep], s[keep]
-            texts = [texts[k // C] + [cs[k % C][1]] for k in keep]
+            chosen = [chosen[k // C] + [k % C] for k in keep]
         Sc = Sc + np.log(np.maximum(self.prob(A, B, np.ones_like(A)), 1e-30))
-        return ' '.join(texts[int(np.argmax(Sc))])
+        best = int(np.argmax(Sc))
+        return chosen[best], float(Sc[best])
+
+    def decode(self, keys, context='', personal=()):
+        self.setup_personal(list(personal))
+        kp, S, c0, line = self.m.encoder_input(keys, context)
+        if not any(isinstance(p, tuple) for p in kp):
+            return keys
+        lp = self.m.net_logp(S, c0)
+        all_cs = [self.piece_cands(pos, lp[off:off + len(pos)]) for off, pos in self.split(kp)]
+        return ' '.join(cs[c][1] for cs, c in zip(all_cs, self.beam(all_cs, line)[0]))
+
+    # ---- slips: the edits heads ----
+    def align(self, text, sub, ins):
+        """the best log p of reading text from the keys of sub [n, ncls] with ins [n + 1, ncls] (the last row: the
+        position after the keys; without it the word is still open, and nothing is said of what follows): before each key at most one character missed, then the key reads the next character
+        or none (typed twice); after the keys, nothing missed or the last character. None if text has a character the
+        heads do not know."""
+        e = self.m.meta['edits']
+        NONE, DEL = e['none'], e['dele']
+        c = [self.m.out_id.get(ch) for ch in text]
+        if None in c:
+            return None
+        n, m = sub.shape[0], len(c)
+        NEG = -1e300
+        D = np.full((n + 1, m + 1), NEG)
+        D[0, 0] = 0.0
+        for i in range(n):
+            for j in range(m + 1):
+                d = D[i, j]
+                if d == NEG:
+                    continue
+                for lp, jj in ((float(ins[i, NONE]), j),) + (((float(ins[i, c[j]]), j + 1),) if j < m else ()):
+                    if jj < m:
+                        v = d + lp + float(sub[i, c[jj]])
+                        if v > D[i + 1, jj + 1]:
+                            D[i + 1, jj + 1] = v
+                    v = d + lp + float(sub[i, DEL])
+                    if v > D[i + 1, jj]:
+                        D[i + 1, jj] = v
+        if ins.shape[0] == n:
+            return D[n, m] if D[n, m] != NEG else None
+        best = NEG
+        if D[n, m] != NEG:
+            best = D[n, m] + float(ins[n, NONE])
+        if m >= 1 and D[n, m - 1] != NEG:
+            best = max(best, D[n, m - 1] + float(ins[n, c[m - 1]]))
+        return best if best != NEG else None
+
+    def meant_codes(self, typed):
+        """the codes one slip away that typing could have turned into `typed`, in a fixed order: (code, kind)"""
+        K = self.m.keys
+        out, seen = [], {typed}
+
+        def add(c, kind):
+            if c not in seen:
+                seen.add(c)
+                out.append((c, kind))
+
+        n = len(typed)
+        for i in range(n):
+            k = K.index(typed[i])
+            for d in (-1, 1):
+                if 0 <= k + d < len(K):
+                    add(typed[:i] + K[k + d] + typed[i + 1:], 'beside')
+            if i + 1 < n and typed[i] != typed[i + 1]:
+                add(typed[:i] + typed[i + 1] + typed[i] + typed[i + 2:], 'swapped')
+            if i > 0 and typed[i] == typed[i - 1]:
+                add(typed[:i] + typed[i + 1:], 'repeated')
+        for i in range(n + 1):
+            for k in K:
+                add(typed[:i] + k + typed[i:], 'missed')
+        return out
+
+    @staticmethod
+    def word_of(pos):
+        """(keys of the word, the marks typed exactly after it) of a piece that is a word, maybe closed by marks; None
+        otherwise"""
+        n = 0
+        while n < len(pos) and isinstance(pos[n], tuple):
+            n += 1
+        tail = pos[n:]
+        if any(not isinstance(p, str) or p.isalnum() for p in tail):
+            return None
+        return n, ''.join(tail)
+
+    def edit_cands(self, pos, sub, ins, touches):
+        """words of the lexicon (and personal) whose keys are one slip away from the piece's word: [(toks, text,
+        meant keys, align, touch, beside, keeps)], or None if it has a Shift past its first key; sub and ins: the word's
+        rows (ins one more, or as many while the word is open); touches: its keys' (left, right), None for one not
+        known, or empty when none is"""
+        m = self.m
+        n, tail = self.word_of(pos)
+        if any(p[1] for p in pos[1:n]):
+            return None
+        typed = ''.join(m.keys[p[0]] for p in pos[:n])
+        shift = pos[0][1]
+        ttoks = tuple(self.tok_id(mark('<num>' if t.isdigit() else t.lower(), True)) for t in TOKEN.findall(tail))
+        out = []
+        for code, kind in self.meant_codes(typed):
+            # keeps: every key typed, in order, and one missed inside (TypoCorrector.keeps)
+            keeps = kind == 'missed' and code[0] == typed[0] and code[-1] == typed[-1]
+            touch = 0.0
+            if kind == 'beside' and touches:
+                at = next(i for i in range(n) if code[i] != typed[i])
+                if touches[at]:
+                    touch = touches[at][0 if m.keys.index(code[at]) < m.keys.index(typed[at]) else 1]
+            for w in self.lookup(code):
+                wt = self.word_text(w)
+                if len(wt) != len(code) or not wt.isalpha():
+                    continue
+                text = (m.upper.get(wt[0], wt[0]) + wt[1:]) if shift else wt
+                sc = self.align(text, sub, ins)
+                if sc is None:
+                    continue
+                out.append(((w,) + ttoks, text + tail, code[0].upper() + code[1:] if shift else code, sc, touch,
+                            kind == 'beside', keeps))
+        return out
+
+    def decode_edits(self, keys, context='', personal=(), closed=False, start=0, touches=()):
+        """(text, edits, open): text as decode reads the keys typed; edits [(start, end, meant keys, text, margin, touch)]
+        for the words (closed by a space or marks typed exactly after them, or `closed`: the keys end a word; from key
+        `start` on, the words before it read as typed) the edits heads and the n-gram read as a word one slip away, the
+        keys start..end of `keys` meant to be `meant keys`, margin the log by which the line beats the best one with that
+        word as typed; open: the word a slip away the one still open at the end would be if it were closed now, or None"""
+        m = self.m
+        dc = m.dec
+        self.setup_personal(list(personal))
+        add = closed and keys and keys[-1] != ' '
+        k2 = keys + ' ' if add else keys
+        kp, S, c0, line = m.encoder_input(k2, context)
+        if not any(isinstance(p, tuple) for p in kp):
+            return keys, [], None
+        lp, sub, ins = m.net_logp(S, c0, edits=True)
+        pcs = self.split(kp)
+        parts = [self.piece_parts(pos, lp[off:off + len(pos)]) for off, pos in pcs]
+        clean = [[(t, x, dc['alpha'] * nn + dc['gamma'] * db) for t, x, nn, db in ps] for ps in parts]
+        # the text is decode's: with the space only the edits assume after the last word, the keys read differently
+        text = self.decode(keys, context, personal) if add else \
+            ' '.join(cs[c][1] for cs, c in zip(clean, self.beam(clean, line)[0]))
+        # each piece's readings, and after them the words one slip away
+        mixed, slips, tails, last = list(clean), [[] for _ in pcs], [0] * len(pcs), None
+        for i, ((off, pos), cs, ps) in enumerate(zip(pcs, clean, parts)):
+            wt = self.word_of(pos) if off >= start else None
+            if not wt or not dc['edit_min'] <= wt[0] <= dc['edit_max']:
+                continue
+            n, tail = wt
+            # closed by a space after it, or by the marks right after it
+            is_open = not tail and off + len(pos) == len(kp)
+            its, before = sub[off:off + n], ins[off:off + n + (not is_open)]
+            ec = self.edit_cands(pos, its, before, touches[off:off + n])
+            if ec is None:
+                continue
+            # the piece read with the edits heads: every reading by the alignment of its word, the words one slip away
+            # too
+            row = []
+            for (t, x, e), (_, _, _, db) in zip(cs, ps):
+                al = self.align(x[:n], its, before) if x[n:] == tail else None
+                row.append((t, x, e) if al is None else (t, x, dc['alpha_e'] * al + dc['gamma'] * db))
+            seen = {x for _, x, _ in cs}
+            for c in ec:
+                if c[1] not in seen:
+                    seen.add(c[1])
+                    row.append((c[0], c[1], dc['alpha_e'] * c[3] + dc['kappa'] + c[4]))
+                    slips[i].append(c)
+            mixed[i], tails[i] = row, len(tail)
+            if is_open:
+                last = i
+
+        def chosen(path, i):
+            """the word a slip away chosen for piece i"""
+            if path[i] < len(clean[i]):
+                return None
+            c = slips[i][path[i] - len(clean[i])]
+            # a key beside: only if far commoner than any word that keeps every key typed, one missed inside
+            # (TypoCorrector.overKept: the trigram knows few words after the ones before)
+            kept = [self.logp1(x[0][0]) for x in slips[i] if x[6]]
+            return None if c[5] and kept and self.logp1(c[0][0]) - max(kept) + c[4] < dc['keep_margin'] else c
+
+        word = None
+        if last is not None:
+            now = list(clean)  # the other words as typed: they were looked at when they closed
+            now[last] = mixed[last]
+            c = chosen(self.beam(now, line)[0], last)
+            word = c and c[1]
+            mixed[last], slips[last] = clean[last], []
+        if not any(slips):
+            return text, [], word
+        path, score = self.beam(mixed, line)
+        edits = []
+        for i, (off, pos) in enumerate(pcs):
+            c = chosen(path, i)
+            if c is None:
+                continue
+            typed = list(mixed)  # the same line with this word as typed
+            typed[i] = mixed[i][:len(clean[i])]
+            n = len(pos) - tails[i]  # the marks after the word stay
+            edits.append((off, off + n, c[2], c[1][:len(c[1]) - tails[i]], score - self.beam(typed, line)[1], c[4]))
+        return text, edits, word

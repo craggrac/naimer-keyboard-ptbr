@@ -205,6 +205,10 @@ final class TinyNet {
     let layers: Int, d: Int, heads: Int, maxLen: Int, inV: Int
     /// readings of each input id (out indices, in the file's order); empty for spaces and literals
     let reads: [[Int]]
+    /// classes of the edits heads (meta "edits": a model that reads slips, tiny/noisy): out has one more row (a key
+    /// typed twice) and ins as many (each character missed right before a position, then none); 0 for a model without
+    /// them
+    let editClasses: Int
     var threads = 1
 
     private struct Layer {
@@ -217,6 +221,7 @@ final class TinyNet {
     private let blocks: [Layer]
     private let lnG: UnsafePointer<Float>, lnB: UnsafePointer<Float>
     private let outW: UnsafeMutablePointer<Float>, outB: UnsafePointer<Float>
+    private let insW: UnsafeMutablePointer<Float>?, insB: UnsafePointer<Float>?
     private var owned: [UnsafeMutablePointer<Float>] = []
     private var ownedPanels: [UnsafeMutablePointer<Int8>] = []
     /// the weights of one matrix product when they are not expanded (Accelerate)
@@ -285,13 +290,27 @@ final class TinyNet {
         blocks = bl
         lnG = try f32("ln.g", d)
         lnB = try f32("ln.b", d)
-        let nOut = outChars.count
-        let oq = try i8("out.w", nOut * d), os = try f32("out.s", nOut)
-        outW = UnsafeMutablePointer<Float>.allocate(capacity: nOut * d)
-        for r in 0..<nOut { for k in 0..<d { outW[r * d + k] = Float(oq[r * d + k]) * os[r] } }
-        outB = try f32("out.b", nOut)
-        owned.append(outW)
-        floats += nOut * d
+        let ncls = ((file.meta["edits"] as? [String: Any])?["ncls"] as? NSNumber)?.intValue ?? 0
+        guard ncls == 0 || ncls == outChars.count + 1 else { throw TinyError.badFormat("edits heads") }
+        editClasses = ncls
+        let nOut = ncls > 0 ? ncls : outChars.count
+        func head(_ name: String) throws -> (UnsafeMutablePointer<Float>, UnsafePointer<Float>) {
+            let q = try i8(name + ".w", nOut * d), s = try f32(name + ".s", nOut)
+            let w = UnsafeMutablePointer<Float>.allocate(capacity: nOut * d)
+            for r in 0..<nOut { for k in 0..<d { w[r * d + k] = Float(q[r * d + k]) * s[r] } }
+            owned.append(w)
+            floats += nOut * d
+            return (w, try f32(name + ".b", nOut))
+        }
+        (outW, outB) = try head("out")
+        if ncls > 0 {
+            let (w, b) = try head("ins")
+            insW = w
+            insB = b
+        } else {
+            insW = nil
+            insB = nil
+        }
         let expanding = expand || !TinyMath.accelerate
         scratch = expanding ? nil : UnsafeMutablePointer<Float>.allocate(capacity: 4 * d * d)
         ownedFloats = floats + (expanding ? 0 : 4 * d * d)
@@ -349,8 +368,11 @@ final class TinyNet {
         }
     }
 
-    /// log-probabilities of the readings at positions from..<to of the window ids (8 per position, -1e4 unused)
-    func forward(_ ids: ArraySlice<UInt8>, from: Int, to: Int) -> [Float] {
+    /// log-probabilities of the readings at positions from..<to of the window ids (8 per position, -1e4 unused);
+    /// `edits` (a model with the edits heads): then, for the same positions, the log-softmax of out over all its
+    /// classes (editClasses per position) and that of ins (as many)
+    func forward(_ ids: ArraySlice<UInt8>, from: Int, to: Int, edits: Bool = false) -> [Float] {
+        precondition(!edits || editClasses > 0)
         let L = ids.count
         precondition(L > 0 && L <= maxLen && from >= 0 && to <= L)
         reserve(L)
@@ -393,12 +415,34 @@ final class TinyNet {
             TinyMath.linear(f, ldx: 4 * d, M: R, blk.ff2, hr, ldy: d, threads: threads, scratch: scratch)
             for i in 0..<(R * d) { xr[i] += hr[i] }
         }
-        var out = [Float](repeating: -1e4, count: (to - from) * 8)
+        let R = to - from, C = editClasses
+        var out = [Float](repeating: -1e4, count: R * (edits ? 8 + 2 * C : 8))
         var lg = [Float](repeating: 0, count: 8)
+        var full = [Float](repeating: 0, count: edits ? C : 0)
+        /// log-softmax of all the rows of head (w, b) for the normed row h, into out[at...]
+        func softmax(_ w: UnsafePointer<Float>, _ b: UnsafePointer<Float>, _ at: Int) {
+            var mx = -Float.infinity
+            for o in 0..<C {
+                let wo = w + o * d
+                var acc: Float = 0
+                for k in 0..<d { acc += h[k] * wo[k] }
+                full[o] = acc + b[o]
+                mx = max(mx, full[o])
+            }
+            var sum: Float = 0
+            for o in 0..<C { sum += exp(full[o] - mx) }
+            let lse = log(sum) + mx
+            for o in 0..<C { out[at + o] = full[o] - lse }
+        }
         for i in from..<to {
             let rs = reads[Int(ids[i0 + i])]
-            if rs.isEmpty { continue }
+            if rs.isEmpty && !edits { continue }
             layerNorm(x + i * d, h, 1, lnG, lnB)
+            if edits {
+                softmax(outW, outB, R * 8 + (i - from) * C)
+                softmax(insW!, insB!, R * (8 + C) + (i - from) * C)
+            }
+            if rs.isEmpty { continue }
             var mx = -Float.infinity
             for (r, o) in rs.enumerated() {
                 let w = outW + o * d

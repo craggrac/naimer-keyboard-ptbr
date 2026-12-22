@@ -3,6 +3,7 @@
 without itself or a repetition of it in the counts. Runs on this PC only; prints totals, never a word.
 
     python3 ios/tests/personal_eval.py MODEL.bin [--grid] [--only folds,public,test,options,cost]
+    python3 ios/tests/personal_eval.py MODEL.bin --against OTHER.bin [--lines FILE]
 
 Folds: the typed prompts are split in 5 by hash. The counts for a fold are made from the other prompts that share no run
 of six words with a prompt of the fold, nor hold a shorter one whole, nor share one with the final test. --grid: reads
@@ -17,11 +18,15 @@ Options: the folds and the 60 tweets typed with the options on show and the plac
 slips and by a simulated thumb: the words right when no option is touched, those among the three as their last key is read,
 and those right when the word meant is touched there; the difference the counts make, with the 95% interval of lines drawn
 again. Its jobs run at the same time.
+Against: the same of another model, both with the counts, on the 60 tweets, the 123 after them and the folds, also without
+the place of the touches: what MODEL changes. --lines: on the lines of FILE alone (a comment first), with no counts and no
+prompt read.
 Cost: time to read the counts of every prompt, memory and time a key with them and without, in turns.
 
 The counts and lines are written to a folder of mode 700 in memory (/dev/shm) and deleted at the end.
 """
 import argparse
+import contextlib
 import concurrent.futures
 import itertools
 import json
@@ -48,6 +53,7 @@ GRID = '.01,.02,.03,.05,.1 600,2000 2,8 10,40,150'
 SUBTITLES = 1000
 # how the options are measured: PersonalEval.swift's readOptions
 TYPINGS = [('typed right', 'right'), ('with slips', 'slips'), ('thumb, error of 0.25 columns', '0.25')]
+PLACELESS = [('typed right, no place', 'right-'), ('with slips, no place', 'slips-')]
 
 
 def words(text):
@@ -115,11 +121,11 @@ class Reader:
         bp.write_private(path, bp.encode(bp.count(prompts, lexicon, **thresholds)))
         self.counts[name] = path
 
-    def read(self, rows, weights=(), session=False, slips=False, options=None):
+    def read(self, rows, weights=(), session=False, slips=False, options=None, model=None, threads=None):
         """[[right, words, slips right, slips] of each (text, set)] for each weights; `options`: readOptions' numbers"""
         job = os.path.join(self.folder, 'job%d.json' % next(self.jobs))
         with open(job, 'w', encoding='utf-8') as f:
-            json.dump(dict(model=self.model, counts=self.counts, weights=list(weights), session=session, slips=slips,
+            json.dump(dict(model=model or self.model, threads=threads, counts=self.counts, weights=list(weights), session=session, slips=slips,
                            options=options, lines=[dict(text=t, set=s) for t, s in rows]), f)
         done = subprocess.run([self.binary], env=dict(os.environ, NAIMER_PERSONAL_JOB=job), capture_output=True, text=True)
         if done.returncode:
@@ -140,7 +146,7 @@ def show(name, rows):
 
 
 def show_options(name, without, own):
-    """readOptions' rows of the same lines read with no counts and with them"""
+    """readOptions' rows of the same lines read with no counts and with them, or by one model and another"""
     words, slipped = total(without)[:2]
     print('%s: %d words of %d lines, %d with other keys' % (name, words, len(without), slipped))
     drawn = random.Random(1)
@@ -151,6 +157,37 @@ def show_options(name, without, own):
         spread = sorted(100 * sum(gain[i][1] for i in d) / max(1, sum(gain[i][0] for i in d)) for d in draws)
         print('  %-23s %5d %.2f%% -> %5d %.2f%% (%+.2f points, 95%% from %+.2f to %+.2f)' % (
             what, a, 100 * a / words, b, 100 * b / words, 100 * (b - a) / words, spread[25], spread[974]), flush=True)
+    if slipped:
+        print('  typed with other keys   %5d -> %5d of %d right' % (total(without)[6], total(own)[6], slipped), flush=True)
+
+
+def compare(reader, other, sets, typings):
+    """each (name, rows) of `sets` typed as each of `typings`, by the model `other` and by the reader's"""
+    with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as pool:
+        jobs = [('%s, %s' % (name, what), [pool.submit(reader.read, rows, options=typing, model=m, threads=1)
+                                           for m in (other, reader.model)])
+                for name, rows in sets for what, typing in typings]
+        for name, (theirs, ours) in jobs:
+            show_options(name, theirs.result()[0], ours.result()[0])
+
+
+@contextlib.contextmanager
+def work_folder():
+    """a folder of mode 700 in memory, deleted at the end"""
+    # stopped, it is deleted too
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    folder = tempfile.mkdtemp(prefix='naimer-personal.', dir='/dev/shm' if os.path.isdir('/dev/shm') else None)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def build(folder):
+    """the reader, in `folder`"""
+    binary = os.path.join(folder, 'reader')
+    subprocess.run(['bash', os.path.join(HERE, 'run.sh')], check=True, env=dict(os.environ, NAIMER_TESTS_BUILD=binary))
+    return binary
 
 
 def main():
@@ -159,21 +196,26 @@ def main():
     ap.add_argument('--support', default=bp.SUPPORT)
     ap.add_argument('--grid', nargs='?', const=GRID, metavar='WEIGHTS', help='default: %s' % GRID)
     ap.add_argument('--only', default='folds,public,test,options,cost', help='what to read (default: %(default)s)')
+    ap.add_argument('--against', metavar='OTHER.bin', help='compare the options read by this model and by MODEL')
+    ap.add_argument('--lines', metavar='FILE', help='with --against: public lines to read instead')
     ap.add_argument('--thresholds', default='', help='min_word,min_unlisted,min_run other than the script\'s')
     a = ap.parse_args()
     thresholds = dict(zip(('min_word', 'min_unlisted', 'min_run'), map(int, a.thresholds.split(',')))) if a.thresholds else {}
+    if a.lines:
+        with open(a.lines, encoding='utf-8') as f:
+            rows = [(l, None) for l in (' '.join(words(l)) for l in f if not l.startswith('#')) if len(l.split()) >= 4]
+        with work_folder() as folder:
+            compare(Reader(os.path.abspath(a.model), folder, build(folder)), os.path.abspath(a.against),
+                    [(os.path.basename(a.lines), rows)], TYPINGS + PLACELESS)
+        return
     with open(os.path.join(BENCH, 'test.txt'), encoding='utf-8') as f:
         test = [' '.join(l.split()) for l in f if l.strip() and not l.startswith('#')]
     prompts, _ = bp.load_prompts(a.support)
     lexicon = bp.load_lexicon()
     final = Held(test)
     rest = [p for p in prompts if not final.repeats(p)]
-    # stopped, it deletes them too
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-    folder = tempfile.mkdtemp(prefix='naimer-personal.', dir='/dev/shm' if os.path.isdir('/dev/shm') else None)
-    try:
-        binary = os.path.join(folder, 'reader')
-        subprocess.run(['bash', os.path.join(HERE, 'run.sh')], check=True, env=dict(os.environ, NAIMER_TESTS_BUILD=binary))
+    with work_folder() as folder:
+        binary = build(folder)
         reader = Reader(os.path.abspath(a.model), folder, binary)
         rows, fold = [], []
         for f in range(FOLDS):
@@ -187,6 +229,11 @@ def main():
             print('fold %d: %d lines, counts of %d prompts' % (f, len(typed), len(others)))
         reader.add('test', rest, lexicon, **thresholds)
         public, more = tweets()
+        if a.against:
+            compare(reader, os.path.abspath(a.against), [('60 public tweets', [(t, 'test') for t in public]),
+                                                         ('the other %d' % len(more), [(t, 'test') for t in more]),
+                                                         ('folds', rows)], TYPINGS + PLACELESS)
+            return
         validation = public_validation(more)
         # as written, and as the keyboard session types them below: words alone, in lower case
         validation.update({name + ' bare': [b for b in (' '.join(words(t)) for t in texts) if b]
@@ -256,8 +303,6 @@ def main():
                 for name, more_env in (('no counts', {}), ('counts', dict(NAIMER_PERSONAL_COUNTS=reader.counts['all']))):
                     out = subprocess.run([binary], env=dict(env, **more_env), capture_output=True, text=True, check=True).stdout
                     print('%-10s %s' % (name, out.strip().split('\n')[-1]), flush=True)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == '__main__':

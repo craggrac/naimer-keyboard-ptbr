@@ -33,6 +33,12 @@ enum TouchModel {
         let toward = min(0.5, max(0, offset * side))
         return log(fall(1 - toward) / fall(toward))
     }
+
+    /// The same for a decoder that has its own cost for a slip: what the place adds to how often one is made at all.
+    static func slip(_ offset: Double) -> TinyDecoder.Touch {
+        let often = TypoCorrector.Slip.beside.log
+        return TinyDecoder.Touch(left: beside(offset: offset, side: -1) - often, right: beside(offset: offset, side: 1) - often)
+    }
 }
 
 struct TypoCorrector {
@@ -156,8 +162,7 @@ struct TypoCorrector {
         let asTyped = entries(typed)
         let atTheEdge = typed.count < Self.lengths.lowerBound || asTyped.contains { $0.count >= Self.commonEnough }
         if atTheEdge, touches.isEmpty { return nil }
-        // a laugh (kkkk, hahaha, rsrs)
-        if !atTheEdge, Set(typed).count <= 2 { return nil }
+        if !atTheEdge, Self.laughs(typed) { return nil }
         guard let drawn = drawnOut(typed) else { return nil }
         var found = atTheEdge ? edges(typed, touches, alone: true, atLeast: Self.commonEnough)
                               : neighbours(typed, touches: touches, atLeast: Self.commonEnough)
@@ -216,6 +221,43 @@ struct TypoCorrector {
     }
 
     private static let vowels: Set<Character> = Set("aeiouáàâãéêíóôõúü")
+
+    /// Two keys alone: a laugh (kkkk, hahaha, rsrs).
+    private static func laughs(_ typed: [UInt8]) -> Bool { Set(typed).count <= 2 }
+
+    // ---- a decoder that reads slips (TinyDecoder.decodeEdits)
+
+    // Chosen on 2,005 public tweets that neither the network, the trigram nor a test of this repository has seen
+    // (tiny/noisy/social.py; tiny/noisy/README.md has the numbers), typed right and with slips, each with the place of the
+    // touches (simulated) and without.
+    /// How much likelier (log) than the word as typed the decoder has to find the one it reads. The least with which no
+    /// more of the words typed right are changed than this corrector alone changes.
+    private static let sure = 7.0
+    /// How much what the touches say counts besides: the decoder adds it once.
+    private static let touchShare = 2.0
+    /// What a key hit twice or two swapped add: few words are such a slip away by chance.
+    private static let rareSlip = 3.0
+
+    /// Whether `edit`, the decoder's reading of the word typed with these columns as one of the columns `meant`, is sure
+    /// enough to be written. A laugh and a letter drawn out on purpose (nãoo, caralhoo) never change.
+    func trusts(_ edit: TinyDecoder.Edit, for meant: [UInt8], over typed: [UInt8]) -> Bool {
+        guard !Self.laughs(typed), !Self.drawsOut(typed, edit.text, meant) else { return false }
+        let changed = meant.count == typed.count ? zip(meant, typed).filter { $0 != $1 }.count : 0
+        var likelier: Double = edit.margin + Self.touchShare * edit.touch
+        if meant.count < typed.count || changed == 2 { likelier += Self.rareSlip }
+        return likelier >= Self.sure
+    }
+
+    /// `typed` is `word`, of the columns `meant`, with its last letter or last vowel drawn out by one key.
+    private static func drawsOut(_ typed: [UInt8], _ word: String, _ meant: [UInt8]) -> Bool {
+        guard typed.count == meant.count + 1 else { return false }
+        for at in typed.indices.dropFirst() where typed[at] == typed[at - 1] {
+            var shorter = typed
+            shorter.remove(at: at)
+            if shorter == meant, ends(word.lowercased(), at: at - 1) { return true }
+        }
+        return false
+    }
 
     // ---- offering
 

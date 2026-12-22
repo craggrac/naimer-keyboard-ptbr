@@ -25,9 +25,11 @@ extension TypoCorrector {
     /// What to show for the word typed with the columns `typed` after `line`, now read as `reading`: that first, then the
     /// others, likeliest first (of those with the same keys, the person's before any other), in its case. `touches`: where
     /// each key was touched (TouchModel's offset, nil for one not known), or empty when none is. `chosen`: the word last
-    /// chosen by hand for these keys, before the others.
+    /// chosen by hand for these keys, before the others. `slip`: the word a slip away that the decoder read there, which
+    /// may not be sure enough to be written once the word is closed: always one of them, the last if nothing else puts it
+    /// before.
     func suggestions(for reading: String, typed: [UInt8], touches: [Double?] = [], after line: String,
-                     context: WordContext?, chosen: String? = nil) -> [String] {
+                     context: WordContext?, chosen: String? = nil, slip: String? = nil) -> [String] {
         let read = reading.lowercased()
         let probability = context?.following(line) ?? { _ in nil }
         // `slip`: nil for a word with these very keys
@@ -66,6 +68,13 @@ extension TypoCorrector {
         }
         if let chosen { offer(chosen.lowercased()) }
         for other in others where words.count < Self.suggested { offer(other.word) }
+        if let slip {
+            let styled = SelectionWord.styled(slip.lowercased(), like: reading)
+            if !words.contains(styled) {
+                if words.count == Self.suggested { words.removeLast() }
+                words.append(styled)
+            }
+        }
         return words
     }
 

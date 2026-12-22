@@ -26,6 +26,10 @@ struct TinyParams {
     var alpha = 0.2, oov = -30.0, lam = 0.9, gamma = 0.5
     var beam = 32, k = 4, perWord = 60, cap = 200, maxTokens = 6
     var full = 64, block = 16, left = 16, right = 16, ctxChars = 32, recBudget = 20000
+    /// decodeEdits (a model with the edits heads): the encoder's weight in a piece read with them, the log-cost of a
+    /// word one slip away, the word lengths (keys) read so, how much commoner (log unigram, and the touch) a word with a
+    /// key beside has to be than one that keeps every key typed, one missed inside
+    var alphaE = 0.35, kappa = -6.0, editMin = 4, editMax = 24, keepMargin = 2.5
 
     init(_ m: [String: Any]) {
         func d(_ k: String, _ v: inout Double) { if let x = m[k] as? NSNumber { v = x.doubleValue } }
@@ -34,6 +38,8 @@ struct TinyParams {
         i("beam", &beam); i("k", &k); i("per_word", &perWord); i("cap", &cap); i("max_tokens", &maxTokens)
         i("full", &full); i("block", &block); i("left", &left); i("right", &right); i("ctx_chars", &ctxChars)
         i("rec_budget", &recBudget)
+        d("alpha_e", &alphaE); d("kappa", &kappa); i("edit_min", &editMin); i("edit_max", &editMax)
+        d("keep_margin", &keepMargin)
     }
 }
 
@@ -69,10 +75,46 @@ final class TinyDecoder {
         let extra: Double
     }
 
+    /// a reading of a piece and the two parts of its extra score: alpha * nn + gamma * doubt
+    struct Part {
+        let toks: [Int32]
+        let text: String
+        let nn: Double
+        let doubt: Double
+    }
+
+    /// decodeEdits: the keys keys[range] were meant to be `keys` (compact, as many as the word meant), read as `text`
+    struct Edit: Equatable {
+        let range: Range<Int>
+        let keys: String
+        let text: String
+        /// how much likelier (log) the line is with it than with the best reading of the keys as typed: the heads, the
+        /// n-gram (the person's counts too), the cost of a slip and the place of the touches
+        let margin: Double
+        /// what the place of the touches says for it, in the margin
+        let touch: Double
+    }
+
+    /// Where a key was touched: how much likelier (log) the column on its left, or on its right, was meant than with a
+    /// touch nobody knows the place of.
+    struct Touch: Equatable {
+        let left: Double
+        let right: Double
+    }
+
+    /// what decodeEdits reads: decode's text, the words closed that were typed with a slip, and the word a slip away that
+    /// the one still open at the end of the keys would be, if it were closed now
+    struct Slips: Equatable {
+        let text: String
+        var edits: [Edit] = []
+        var open: String?
+    }
+
     private struct RunKey: Hashable {
         let ids: [UInt8]
         let from: Int
         let to: Int
+        let edits: Bool
     }
 
     let file: TinyFile
@@ -83,7 +125,9 @@ final class TinyDecoder {
             lexCache.removeAll()
             lexCacheCount = 0
             runCache.removeAll()
+            runCacheFloats = 0
             last = nil
+            lastEdits = nil
         }
     }
 
@@ -94,6 +138,8 @@ final class TinyDecoder {
     /// punctuation readings of each (key, shift): (reading index, character, token alone, token glued)
     let punct: [[(r: UInt8, ch: Character, plain: Int32, glued: Int32)]]
     let keyOf: [Character: (Int, Bool)]
+    /// the encoder's output index of each character it reads (tiny/py/net.OUT)
+    let outId: [Character: Int]
     let upper: [Character: Character]
     private let literals: [Character: UInt8]
     private let other: UInt8
@@ -113,7 +159,12 @@ final class TinyDecoder {
     var lexCacheCount = 0
     let lexCacheLimit = 20000
     private var runCache: [RunKey: [Float]] = [:]
+    /// the floats runCache holds: at most 256 windows and 2 MB (a window read with the edits heads holds 2 x 89 more
+    /// per position than the 8 readings)
+    private var runCacheFloats = 0
     private var last: (keys: String, context: String, letters: Bool, out: String)?
+    private var lastEdits: (keys: String, context: String, letters: Bool, closed: Bool, from: Int, touches: [Touch?],
+                            out: Slips)?
 
     /// time spent so far (ms): the encoder, the readings of the pieces, the beam, rebuilding the personal n-gram
     struct Stats { var net = 0.0, cands = 0.0, beam = 0.0, personal = 0.0, calls = 0 }
@@ -164,6 +215,7 @@ final class TinyDecoder {
         let outChars = Array(try file.string("out"))
         var outId: [Character: Int] = [:]
         for (i, c) in outChars.enumerated() { outId[c] = i }
+        self.outId = outId
         var lits: [Character: UInt8] = [:]
         for (i, c) in Array(try file.string("literals")).enumerated() { lits[c] = UInt8(2 + 20 + i) }
         literals = lits
@@ -226,6 +278,7 @@ final class TinyDecoder {
         lexCache.removeAll()
         lexCacheCount = 0
         last = nil
+        lastEdits = nil
     }
 
     /// the home-key letters of a word's columns, nil if a character is on none
@@ -309,25 +362,34 @@ final class TinyDecoder {
         let lp = netLogp(S.map(inputId), isSpace: S.map { $0 == .space }, c0: c0)
         stats.net += ms() - t
         stats.calls += 1
-        // pieces
-        var pieces: [(off: Int, pos: ArraySlice<Pos>)] = []
-        var o = 0
-        for (j, q) in kp.enumerated() where q == .space {
-            pieces.append((o, kp[o..<j]))
-            o = j + 1
-        }
-        pieces.append((o, kp[o..<kp.count]))
         t = ms()
-        let all = pieces.map {
+        let all = pieces(kp).map {
             pieceCands(String(kc[$0.off..<($0.off + $0.pos.count)]), $0.pos, lp, $0.off, letters: letters)
         }
         stats.cands += ms() - t
         return best(all, line: line)
     }
 
+    /// the pieces of the keys, between spaces
+    func pieces(_ kp: [Pos]) -> [(off: Int, pos: ArraySlice<Pos>)] {
+        var out: [(off: Int, pos: ArraySlice<Pos>)] = []
+        var o = 0
+        for (j, q) in kp.enumerated() where q == .space {
+            out.append((o, kp[o..<j]))
+            o = j + 1
+        }
+        out.append((o, kp[o..<kp.count]))
+        return out
+    }
+
     /// the likeliest reading of a line from its pieces' readings, with the trigram (public and personal) over them: the
     /// pieces' texts joined by spaces
     func best(_ all: [[Cand]], line: String) -> String {
+        zip(all, bestPath(all, line: line).path).map { $0[$1].text }.joined(separator: " ")
+    }
+
+    /// the index of the chosen reading of each piece, and the score of them all
+    func bestPath(_ all: [[Cand]], line: String) -> (path: [Int], score: Double) {
         let t = ms()
         defer { stats.beam += ms() - t }
         let p = params
@@ -479,14 +541,14 @@ final class TinyDecoder {
             let s = S0[h] + log(max(pr, 1e-30))
             if s > bestS { bestS = s; best = h }
         }
-        var texts = [String](repeating: "", count: all.count)
+        var path = [Int](repeating: 0, count: all.count)
         var h = best
         for n in stride(from: all.count - 1, through: 0, by: -1) {
             let (parent, cand) = back[n][h]
-            texts[n] = all[n][cand].text
+            path[n] = cand
             h = parent
         }
-        return texts.joined(separator: " ")
+        return (path, bestS)
     }
 
     // MARK: - encoder windows
@@ -518,21 +580,37 @@ final class TinyDecoder {
 
     /// log-probabilities of every reading of positions c0.. of S, 8 per position
     func netLogp(_ ids: [UInt8], isSpace: [Bool], c0: Int) -> [Float] {
-        var lp = [Float](repeating: -1e4, count: (ids.count - c0) * 8)
+        netLogp(ids, isSpace: isSpace, c0: c0, edits: false).lp
+    }
+
+    /// the same; `edits`: also the edits heads' log-softmax of positions c0.., editClasses per position (sub, ins)
+    func netLogp(_ ids: [UInt8], isSpace: [Bool], c0: Int, edits: Bool) -> (lp: [Float], sub: [Float], ins: [Float]) {
+        let N = ids.count - c0, C = edits ? net.editClasses : 0
+        var lp = [Float](repeating: -1e4, count: N * 8)
+        var sub = [Float](repeating: 0, count: N * C), ins = [Float](repeating: 0, count: N * C)
         for (a0, b, o0, o1) in runs(isSpace, c0) where o1 > o0 {
             let a = min(o0, max(a0, b - net.maxLen))
-            let key = RunKey(ids: Array(ids[a..<b]), from: o0 - a, to: o1 - a)
+            let key = RunKey(ids: Array(ids[a..<b]), from: o0 - a, to: o1 - a, edits: edits)
             let r: [Float]
             if let c = runCache[key] {
                 r = c
             } else {
-                r = net.forward(ids[a..<b], from: o0 - a, to: o1 - a)
-                if runCache.count >= 256 { runCache.removeAll(keepingCapacity: true) }
+                r = net.forward(ids[a..<b], from: o0 - a, to: o1 - a, edits: edits)
+                if runCache.count >= 256 || runCacheFloats + r.count > 1 << 19 {
+                    runCache.removeAll(keepingCapacity: true)
+                    runCacheFloats = 0
+                }
                 runCache[key] = r
+                runCacheFloats += r.count
             }
-            lp.replaceSubrange(((o0 - c0) * 8)..<((o1 - c0) * 8), with: r)
+            let R = o1 - o0
+            lp.replaceSubrange(((o0 - c0) * 8)..<((o1 - c0) * 8), with: r[0..<(R * 8)])
+            if edits {
+                sub.replaceSubrange(((o0 - c0) * C)..<((o1 - c0) * C), with: r[(R * 8)..<(R * (8 + C))])
+                ins.replaceSubrange(((o0 - c0) * C)..<((o1 - c0) * C), with: r[(R * (8 + C))..<(R * (8 + 2 * C))])
+            }
         }
-        return lp
+        return (lp, sub, ins)
     }
 
     // MARK: - readings of a piece
@@ -748,6 +826,15 @@ final class TinyDecoder {
     /// (+ gamma * doubt for spellings with words the lexicon lacks)
     private func pieceCands(_ keys: String, _ pos: ArraySlice<Pos>, _ lp: [Float], _ off: Int, letters: Bool) -> [Cand] {
         let p = params
+        return pieceParts(keys, pos, lp, off, letters: letters).map {
+            Cand(toks: $0.toks, text: $0.text, extra: p.alpha * $0.nn + p.gamma * $0.doubt)
+        }
+    }
+
+    /// pieceCands with the two parts of each extra score apart
+    private func pieceParts(_ keys: String, _ pos: ArraySlice<Pos>, _ lp: [Float], _ off: Int,
+                            letters: Bool) -> [Part] {
+        let p = params
         // letters only reads the same keys otherwise: its readings are kept apart
         let key = letters ? "\u{3}" + keys : keys
         let lex: [LexCand]
@@ -763,14 +850,14 @@ final class TinyDecoder {
             lexCacheCount += c?.count ?? 0
             lex = c ?? []
         }
-        var out: [Cand] = []
+        var out: [Part] = []
         out.reserveCapacity(lex.count + p.k)
         var seen = Set<String>()
         var best = -Double.infinity
         for c in lex {
             let nn = nnScore(c.ridx, lp, off)
             best = max(best, nn)
-            out.append(Cand(toks: c.toks, text: c.text, extra: p.alpha * nn))
+            out.append(Part(toks: c.toks, text: c.text, nn: nn, doubt: 0))
             seen.insert(c.text)
         }
         let doubt = lex.isEmpty ? 0.0 : -best
@@ -794,13 +881,286 @@ final class TinyDecoder {
                 }
                 toks.append(k)
             }
-            out.append(Cand(toks: toks, text: x, extra: p.alpha * nnScore(r, lp, off) + p.gamma * (nOov > 0 ? doubt : 0)))
+            out.append(Part(toks: toks, text: x, nn: nnScore(r, lp, off), doubt: nOov > 0 ? doubt : 0))
             seen.insert(x)
         }
         if out.isEmpty {
             let r = spellings(pos, lp, off, 1, letters: letters)[0]
-            out = [Cand(toks: [TinyLM.UNK], text: spelled(pos, r), extra: p.alpha * nnScore(r, lp, off))]
+            out = [Part(toks: [TinyLM.UNK], text: spelled(pos, r), nn: nnScore(r, lp, off), doubt: 0)]
         }
         return out
+    }
+}
+
+// MARK: - slips (a model with the edits heads)
+
+extension TinyDecoder {
+    /// whether the model reads slips: decodeEdits answers edits only then
+    var readsSlips: Bool { net.editClasses > 0 }
+
+    /// decode, and the words typed with a slip (tiny/py/ref.py decode_edits): the text is what decode reads for the
+    /// keys typed; each edit is a word closed by a space or marks typed exactly after it (or `closed`: the keys end a
+    /// word) that the edits heads and the n-gram read as a word of the lexicon (or of `personal`) one slip away (a key
+    /// beside, missed, typed twice, two swapped), its keys meant to be the edit's. How sure that is, its margin says:
+    /// whether to change the word is the caller's to decide. Only the words from key `from` on are looked at (those the
+    /// caller has not looked at yet); the ones before are read as typed. `touches`: where each key was touched, nil for
+    /// one not known, or empty when none is.
+    func decodeEdits(_ keys: String, context: String, personal: [String], closed: Bool, from: Int = 0,
+                     touches: [Touch?] = []) -> Slips {
+        decodeEdits(keys, context: context, personal: personal, closed: closed, from: from, touches: touches,
+                    letters: lettersOnly)
+    }
+
+    func decodeEdits(_ keys: String, context: String, personal: [String], closed: Bool, from: Int,
+                     touches: [Touch?], letters: Bool) -> Slips {
+        guard readsSlips else { return Slips(text: decode(keys, context: context, personal: personal, letters: letters)) }
+        setPersonal(personal)
+        if let l = lastEdits, l.keys == keys, l.context == context, l.letters == letters, l.closed == closed,
+           l.from == from, l.touches == touches {
+            return l.out
+        }
+        let out = runEdits(keys, context: context, closed: closed, from: from, touches: touches, letters: letters)
+        lastEdits = (keys, context, letters, closed, from, touches, out)
+        return out
+    }
+
+    private func runEdits(_ keys: String, context: String, closed: Bool, from: Int, touches: [Touch?],
+                          letters: Bool) -> Slips {
+        let add = closed && !keys.isEmpty && keys.last != " "
+        let kc = Array(add ? keys + " " : keys)
+        let kp = keyPositions(kc, letters: letters)
+        if !kp.contains(where: { if case .key = $0 { return true }; return false }) { return Slips(text: keys) }
+        let line = lastLine(context)
+        let (S, c0) = encoderInput(kp, line)
+        var t = ms()
+        let (lp, sub, ins) = netLogp(S.map(inputId), isSpace: S.map { $0 == .space }, c0: c0, edits: true)
+        stats.net += ms() - t
+        stats.calls += 1
+        t = ms()
+        let p = params
+        let pcs = pieces(kp)
+        let parts = pcs.map {
+            pieceParts(String(kc[$0.off..<($0.off + $0.pos.count)]), $0.pos, lp, $0.off, letters: letters)
+        }
+        let clean = parts.map { ps in
+            ps.map { Cand(toks: $0.toks, text: $0.text, extra: p.alpha * $0.nn + p.gamma * $0.doubt) }
+        }
+        // each piece's readings, and after them the words one slip away
+        var mixed = clean
+        var slips = [[EditCand]](repeating: [], count: pcs.count)
+        var tails = [Int](repeating: 0, count: pcs.count)
+        var open: Int?
+        let C = net.editClasses
+        for (n, (off, pos)) in pcs.enumerated() where off >= from {
+            guard let wt = wordOf(pos), wt.keys >= p.editMin, wt.keys <= p.editMax else { continue }
+            // closed by a space after it, or by the marks right after it
+            let isOpen = wt.tail.isEmpty && off + pos.count == kp.count
+            // the rows of its keys, and of what closes it
+            let end = off + wt.keys
+            let its = sub[(off * C)..<(end * C)], before = ins[(off * C)..<((end + (isOpen ? 0 : 1)) * C)]
+            let near = touches.isEmpty ? [] : Array(touches[off..<end])
+            guard let found = editCands(pos, wt, its, before, near) else { continue }
+            var row: [Cand] = []
+            row.reserveCapacity(clean[n].count + found.count)
+            for (c, part) in zip(clean[n], parts[n]) {
+                let x = Array(c.text)
+                if x.count >= wt.keys, String(x[wt.keys...]) == wt.tail,
+                   let al = align(String(x[..<wt.keys]), its, before) {
+                    row.append(Cand(toks: c.toks, text: c.text, extra: p.alphaE * al + p.gamma * part.doubt))
+                } else {
+                    row.append(c)
+                }
+            }
+            var seen = Set(clean[n].map(\.text))
+            for e in found where seen.insert(e.text).inserted {
+                row.append(Cand(toks: e.toks, text: e.text, extra: p.alphaE * e.align + p.kappa + e.touch))
+                slips[n].append(e)
+            }
+            mixed[n] = row
+            tails[n] = wt.tail.count
+            if isOpen { open = n }
+        }
+        stats.cands += ms() - t
+        // the text is decode's: with the space only the edits assume after the last word, the keys read differently
+        var out = Slips(text: add ? decode(keys, context: context, personal: personalLines, letters: letters)
+                                  : best(clean, line: line))
+        guard slips.contains(where: { !$0.isEmpty }) else { return out }
+        // a word a slip away, chosen for piece n
+        func chosen(_ path: [Int], _ n: Int) -> EditCand? {
+            guard path[n] >= clean[n].count else { return nil }
+            let e = slips[n][path[n] - clean[n].count]
+            // a key beside: only if far commoner than any word that keeps every key typed, one missed inside
+            // (TypoCorrector.overKept: the trigram knows few words after the ones before)
+            if e.beside, let kept = slips[n].lazy.filter(\.keeps).map({ self.logp1($0.toks[0]) }).max(),
+               logp1(e.toks[0]) - kept + e.touch < p.keepMargin {
+                return nil
+            }
+            return e
+        }
+        if let n = open {
+            // the other words as typed: they were looked at when they closed
+            var now = clean
+            now[n] = mixed[n]
+            out.open = chosen(bestPath(now, line: line).path, n)?.text
+            mixed[n] = clean[n]
+            slips[n] = []
+            guard slips.contains(where: { !$0.isEmpty }) else { return out }
+        }
+        let (path, score) = bestPath(mixed, line: line)
+        for n in pcs.indices {
+            guard let e = chosen(path, n) else { continue }
+            // the same line with this word as typed
+            var asTyped = mixed
+            asTyped[n].removeSubrange(clean[n].count...)
+            let typed = bestPath(asTyped, line: line).score
+            // the marks after the word stay
+            let start = pcs[n].off, end = start + pcs[n].pos.count - tails[n]
+            out.edits.append(Edit(range: start..<end, keys: e.keys, text: String(e.text.dropLast(tails[n])),
+                                  margin: score - typed, touch: e.touch))
+        }
+        return out
+    }
+
+    /// ref.word_of: the keys of a piece's word and the marks typed exactly after it, nil if the piece is not a word
+    /// (maybe closed by marks)
+    func wordOf(_ pos: ArraySlice<Pos>) -> (keys: Int, tail: String)? {
+        var n = 0
+        for q in pos {
+            guard case .key = q else { break }
+            n += 1
+        }
+        var tail = ""
+        for q in pos.dropFirst(n) {
+            guard let c = q.mark, !c.isLetter, !c.isNumber else { return nil }
+            tail.append(c)
+        }
+        return (n, tail)
+    }
+
+    /// a word one slip away from the keys of a piece
+    struct EditCand {
+        let toks: [Int32]
+        let text: String
+        /// the keys meant
+        let keys: String
+        let align: Double
+        /// what the place of the touches says for it (log)
+        let touch: Double
+        /// one key is the column beside the one meant
+        let beside: Bool
+        /// every key typed is there, in order, and one missed inside (TypoCorrector.keeps)
+        let keeps: Bool
+    }
+
+    /// the words one slip away from a piece's word, or nil when it has a Shift past its first key; sub and ins: the
+    /// word's rows (ins one more, or as many while the word is open); touches: its keys' (empty: not known)
+    private func editCands(_ pos: ArraySlice<Pos>, _ wt: (keys: Int, tail: String), _ sub: ArraySlice<Float>,
+                           _ ins: ArraySlice<Float>, _ touches: [Touch?]) -> [EditCand]? {
+        var typed: [Int] = []
+        var shift = false
+        for (j, q) in pos.prefix(wt.keys).enumerated() {
+            guard case .key(let k, let s) = q, j == 0 || !s else { return nil }
+            if j == 0 { shift = s }
+            typed.append(k)
+        }
+        let ttoks = TinyText.findall(wt.tail).map { tokId(TinyText.lmToken($0, glued: true)) }
+        var out: [EditCand] = []
+        for code in meantCodes(typed) {
+            let changed = code.count == typed.count ? typed.indices.filter { code[$0] != typed[$0] } : []
+            let beside = changed.count == 1
+            var touch = 0.0
+            if beside, !touches.isEmpty, let at = touches[changed[0]] {
+                touch = code[changed[0]] < typed[changed[0]] ? at.left : at.right
+            }
+            let keeps = code.count == typed.count + 1 && code.first == typed.first && code.last == typed.last
+            var h = TinyText.fnvStart
+            for k in code { h = TinyText.fnv(h, keyLetters[k].asciiValue!) }
+            for w in lookup(h) {
+                let word = wordText(w)
+                guard word.count == code.count, word.allSatisfy(\.isLetter) else { continue }
+                var text = word
+                if shift, let f = word.first {
+                    text = String(upper[f] ?? f) + word.dropFirst()
+                }
+                guard let al = align(text, sub, ins) else { continue }
+                var ks = String(code.map { keyLetters[$0] })
+                if shift { ks = ks.prefix(1).uppercased() + ks.dropFirst() }
+                out.append(EditCand(toks: [w] + ttoks, text: text + wt.tail, keys: ks, align: al, touch: touch,
+                                    beside: beside, keeps: keeps))
+            }
+        }
+        return out
+    }
+
+    /// the key codes one slip away that typing could have turned into `typed`, in ref.meant_codes's order
+    func meantCodes(_ typed: [Int]) -> [[Int]] {
+        var out: [[Int]] = []
+        var seen: Set<[Int]> = [typed]
+        func add(_ c: [Int]) { if seen.insert(c).inserted { out.append(c) } }
+        let n = typed.count, K = keyLetters.count
+        for i in 0..<n {
+            for d in [-1, 1] where typed[i] + d >= 0 && typed[i] + d < K {
+                var c = typed
+                c[i] += d
+                add(c)
+            }
+            if i + 1 < n, typed[i] != typed[i + 1] {
+                var c = typed
+                c.swapAt(i, i + 1)
+                add(c)
+            }
+            if i > 0, typed[i] == typed[i - 1] {
+                var c = typed
+                c.remove(at: i)
+                add(c)
+            }
+        }
+        for i in 0...n {
+            for k in 0..<K {
+                var c = typed
+                c.insert(k, at: i)
+                add(c)
+            }
+        }
+        return out
+    }
+
+    /// ref.align: the best log p of reading text from n keys with the edits heads' rows sub (n) and ins (n + 1, the
+    /// last the position after the keys, or n while the word is open); nil if text has a character the heads do not know
+    func align(_ text: String, _ sub: ArraySlice<Float>, _ ins: ArraySlice<Float>) -> Double? {
+        let C = net.editClasses, none = C - 1, del = C - 1
+        var c: [Int] = []
+        for ch in text {
+            guard let o = outId[ch] else { return nil }
+            c.append(o)
+        }
+        let n = sub.count / C, m = c.count
+        let s0 = sub.startIndex, i0 = ins.startIndex
+        let NEG = -Double.greatestFiniteMagnitude
+        var D = [Double](repeating: NEG, count: (n + 1) * (m + 1))
+        D[0] = 0
+        for i in 0..<n {
+            for j in 0...m {
+                let d = D[i * (m + 1) + j]
+                if d == NEG { continue }
+                for step in 0..<(j < m ? 2 : 1) {
+                    let lp = Double(ins[i0 + i * C + (step == 0 ? none : c[j])]), jj = j + step
+                    if jj < m {
+                        let v = d + lp + Double(sub[s0 + i * C + c[jj]])
+                        if v > D[(i + 1) * (m + 1) + jj + 1] { D[(i + 1) * (m + 1) + jj + 1] = v }
+                    }
+                    let v = d + lp + Double(sub[s0 + i * C + del])
+                    if v > D[(i + 1) * (m + 1) + jj] { D[(i + 1) * (m + 1) + jj] = v }
+                }
+            }
+        }
+        // a word still open: nothing after its last key yet
+        guard ins.count > sub.count else { return D[n * (m + 1) + m] == NEG ? nil : D[n * (m + 1) + m] }
+        var best = NEG
+        if D[n * (m + 1) + m] != NEG { best = D[n * (m + 1) + m] + Double(ins[i0 + n * C + none]) }
+        if m >= 1, D[n * (m + 1) + m - 1] != NEG {
+            best = max(best, D[n * (m + 1) + m - 1] + Double(ins[i0 + n * C + c[m - 1]]))
+        }
+        return best == NEG ? nil : best
     }
 }

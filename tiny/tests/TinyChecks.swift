@@ -148,7 +148,48 @@ func tinyChecks(modelURL: URL) -> [String] {
     check(letters8 == freshLetters && letters8.allSatisfy { $0.isLetter || $0 == " " },
           "interleaved, letters: \(letters8) != \(freshLetters ?? "nil")")
 
-    // 8. a file that is not a model
+    // 8. slips of the thumb (a model with the edits heads): the text is decode's; a word typed with a key missed is
+    // read as the word meant once a space closes it, not while it is open; a line typed right has none
+    let typo = compact("muito obrigado pela ajuda")
+    let slipped = typo.replacingOccurrences(of: compact("obrigado"), with: compact("obrigdo"))
+    for k in [slipped, slipped + " ", String(slipped.prefix(11)), String(slipped.prefix(14))] {
+        let read = ld.decodeEdits(k, context: "", personal: [], closed: false)
+        let text = read.text, edits = read.edits
+        check(text == ld.decode(k, context: "", personal: []), "edits: the text is decode's for \(k.debugDescription)")
+        check(edits.allSatisfy { $0.range.upperBound <= k.count && $0.keys.count == $0.text.count },
+              "edits: inside the keys, as many keys as characters: \(edits)")
+        if !ld.readsSlips { check(edits.isEmpty, "edits from a model without the edits heads") }
+    }
+    if ld.readsSlips {
+        let start = 6, typed = String(slipped.prefix(13))
+        let open = ld.decodeEdits(typed, context: "", personal: [], closed: false)
+        check(!open.edits.contains { $0.range.lowerBound == start }, "edits: a word still open is left alone: \(open.edits)")
+        check(open.open == "obrigado", "edits: what it would be is told: \(open.open ?? "nothing")")
+        for (k, closed) in [(typed + " ", false), (typed, true)] {
+            let read = ld.decodeEdits(k, context: "", personal: [], closed: closed)
+            let edit = read.edits.first { $0.range == start..<13 }
+            check(edit?.keys == compact("obrigado") && edit?.text == "obrigado",
+                  "edits: obrigdo closed\(closed ? " by return" : "") read as obrigado: \(read.edits)")
+            check(edit.map { $0.margin > 0 && $0.touch == 0 } ?? false, "edits: likelier than as typed, no touch known")
+            check(read.open == nil, "edits: closed: nothing open")
+        }
+        // a key beside: the place of its touch is in the margin, once; the others' say nothing of it
+        let beside = typo.replacingOccurrences(of: compact("ajuda"), with: compact("akuda"))
+        func margin(_ touches: [TinyDecoder.Touch?]) -> TinyDecoder.Edit? {
+            ld.decodeEdits(beside, context: "", personal: [], closed: true, touches: touches).edits.first { $0.text == "ajuda" }
+        }
+        var touches = [TinyDecoder.Touch?](repeating: nil, count: beside.count)
+        let unknown = margin([]), nowhere = margin(touches)
+        check(unknown != nil && unknown == nowhere, "edits: ajuda with a key beside: \(String(describing: unknown))")
+        touches[beside.count - 4] = TinyDecoder.Touch(left: 2, right: -3)
+        let edge = margin(touches)
+        check(edge?.touch == 2 && abs((edge?.margin ?? 0) - (unknown?.margin ?? 0) - 2) < 1e-6,
+              "edits: touched near its left edge: \(String(describing: edge))")
+        let right = ld.decodeEdits(typo, context: "", personal: [], closed: true).edits
+        check(right.isEmpty, "edits: a line typed right: \(right)")
+    }
+
+    // 9. a file that is not a model
     let bad = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("tiny-bad-\(getpid()).bin")
     try? Data("NAIMRTNY\u{1}\0\0\0\u{9}\0\0\0".utf8).write(to: bad)
     check((try? TinyDecoder(modelURL: bad)) == nil, "a broken file loaded")

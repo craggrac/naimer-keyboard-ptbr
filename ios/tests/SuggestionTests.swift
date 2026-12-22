@@ -24,7 +24,7 @@ private final class ToldDecoder: SentenceDecoder {
     }
 }
 
-private extension Rig {
+extension Rig {
     /// Touches option `index` and lifts.
     func choose(_ index: Int) {
         session.holdSuggestion(index)
@@ -92,6 +92,14 @@ private func testWhatIsSuggested(_ corrector: TypoCorrector) {
     checkEqual(suggested("obrugado").prefix(2), ["obrugado", "obrigado"], "suggestions: a slip of the thumb")
     checkEqual(suggested("fé", chosen: "Craggrac").prefix(2), ["fé", "craggrac"], "suggestions: the one chosen before goes first")
     checkEqual(suggested("wdfghwdfgh"), ["wdfghwdfgh"], "suggestions: nothing people write: the reading alone")
+    // the word a slip away the decoder read, sure or not: always there, once, in the word's case
+    func with(_ slip: String, _ reading: String, chosen: String? = nil) -> [String] {
+        corrector.suggestions(for: reading, typed: columns(reading), after: "", context: nil, chosen: chosen, slip: slip)
+    }
+    checkEqual(with("obrigado", "obrugado"), suggested("obrugado"), "suggestions: the decoder's, there already")
+    checkEqual(with("craggrac", "wdfghwdfgh"), ["wdfghwdfgh", "craggrac"], "suggestions: the decoder's, where there is room")
+    checkEqual(with("craggrac", "Venda"), suggested("Venda").prefix(2) + ["Craggrac"], "suggestions: the decoder's, in the last place")
+    checkEqual(with("craggrac", "fé", chosen: "vê"), ["fé", "vê", "craggrac"], "suggestions: never in the place of the one chosen by hand")
     // whatever is typed: the reading first, no option twice, no more than three, and none of them a word nobody writes
     var hand = Hand(seed: 0x5066)
     for _ in 0..<2000 {
@@ -1189,15 +1197,16 @@ struct Typing {
 /// What a line typed with the options on show came to.
 struct Suggested {
     /// `slipped`: words typed with other keys than theirs; `first` and `three`: words that were the reading, or among the
-    /// options, as their last key was read; `right`: words the line ends with as meant.
-    var words = 0, slipped = 0, first = 0, three = 0, threeSlipped = 0, touched = 0, right = 0
+    /// options, as their last key was read; `right`: words the line ends with as meant, `fixed` those of them typed with
+    /// other keys.
+    var words = 0, slipped = 0, first = 0, three = 0, threeSlipped = 0, touched = 0, right = 0, fixed = 0
     /// Words before one chosen that this made right, or wrong.
     var healed = 0, harmed = 0
 
     static func + (a: Suggested, b: Suggested) -> Suggested {
         Suggested(words: a.words + b.words, slipped: a.slipped + b.slipped, first: a.first + b.first, three: a.three + b.three,
                   threeSlipped: a.threeSlipped + b.threeSlipped, touched: a.touched + b.touched, right: a.right + b.right,
-                  healed: a.healed + b.healed, harmed: a.harmed + b.harmed)
+                  fixed: a.fixed + b.fixed, healed: a.healed + b.healed, harmed: a.harmed + b.harmed)
     }
 }
 
@@ -1208,13 +1217,14 @@ func measureSuggestions(_ lines: [[String]], _ how: Typing, chooses: Bool, worke
     var typing = how
     return lines.indices.map { number in
         let line = lines[number], rig = make(number)
-        var result = Suggested(), chosen: [Int] = []
+        var result = Suggested(), chosen: [Int] = [], slips: [Int] = []
         for (index, word) in line.enumerated() {
             let slip = typing.type(word, at: index, on: rig)
             worker.runAll()
             let shown = rig.session.suggestions
             result.words += 1
             result.slipped += slip ? 1 : 0
+            if slip { slips.append(index) }
             // too many keys are no word: no options
             check(word.count >= TypoCorrector.lengths.upperBound || shown.first.map { rig.host.text.hasSuffix($0) } ?? false,
                   "tiny suggestions: the reading first (\(shown), \(rig.host.text))")
@@ -1242,6 +1252,7 @@ func measureSuggestions(_ lines: [[String]], _ how: Typing, chooses: Bool, worke
         checkEqual(read.count, line.count, "tiny suggestions: no word glued or cut (\(rig.host.text))")
         guard read.count == line.count else { return result }
         result.right = zip(read, line).filter { $0 == $1 }.count
+        result.fixed = slips.filter { read[$0] == line[$0] }.count
         for index in chosen { checkEqual(read[index], line[index], "tiny suggestions: a word chosen stays to the end") }
         return result
     }

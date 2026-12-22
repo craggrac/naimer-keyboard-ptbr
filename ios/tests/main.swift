@@ -1953,6 +1953,11 @@ extension Rig {
 }
 
 let modelPath = ProcessInfo.processInfo.environment["NAIMER_TINY_MODEL"] ?? ""
+// NAIMER_CORRECTOR_ALONGSIDE=0/1: whether the typo corrector also looks at the words a decoder that reads slips left
+// (the default: yes), for the validation
+if let alongside = ProcessInfo.processInfo.environment["NAIMER_CORRECTOR_ALONGSIDE"] {
+    KeyboardSession.correctorAlongside = alongside == "1"
+}
 if !modelPath.isEmpty, FileManager.default.fileExists(atPath: modelPath) {
     let modelURL = URL(fileURLWithPath: modelPath)
     var loads = 0

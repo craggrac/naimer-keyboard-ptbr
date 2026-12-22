@@ -52,6 +52,10 @@ final class FakeDecoder: SentenceDecoder {
     private var words: [String: String] = [:]
     /// Answers with one character too few.
     var broken = false
+    /// The slips it reads: the word meant by these keys, how much likelier it is, and what the touches say in that. Empty:
+    /// a decoder that reads none (nil).
+    var slips: [String: (word: String, margin: Double, touch: Double)] = [:]
+    private(set) var asked: [SlipQuery] = []
 
     init(words: [String] = []) {
         for word in words { if let keys = Self.keys(of: word) { self.words[keys] = word } }
@@ -80,6 +84,27 @@ final class FakeDecoder: SentenceDecoder {
             })
         }.joined(separator: " ")
         return broken ? String(out.dropLast()) : out
+    }
+
+    func read(_ keys: String, context: String, personal: [String], slips query: SlipQuery?) -> LocalReading {
+        let text = decode(keys, context: context, personal: personal)
+        guard !slips.isEmpty, let query else { return LocalReading(text: text, slips: nil) }
+        asked.append(query)
+        var edits: [TinyDecoder.Edit] = [], open: String?
+        var at = 0
+        let chunks = keys.split(separator: " ", omittingEmptySubsequences: false)
+        for (n, chunk) in chunks.enumerated() {
+            if at >= query.from, let slip = slips[chunk.lowercased()], let meant = Self.keys(of: slip.word) {
+                if n + 1 == chunks.count, !query.closed {
+                    open = slip.word
+                } else {
+                    edits.append(TinyDecoder.Edit(range: at..<(at + chunk.count), keys: meant, text: slip.word,
+                                                  margin: slip.margin, touch: slip.touch))
+                }
+            }
+            at += chunk.count + 1
+        }
+        return LocalReading(text: text, slips: edits, open: open)
     }
 }
 

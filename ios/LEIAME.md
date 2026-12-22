@@ -16,8 +16,8 @@ não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático
 ## Layout: colunas e fileira de números
 
 - **Uma tecla por coluna** (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P): a letra da fileira do meio fica grande
-  (A S D F G H J K L, e o P na mesma linha) e as de cima e de baixo ficam pequenas, em cinza. Não há separador entre
-  as letras: um toque em qualquer altura da coluna vale o mesmo.
+  (A S D F G H J K L, e o P) e as de cima e de baixo ficam pequenas, em cinza, juntas dela no centro da tecla. Não há
+  separador entre as letras: um toque em qualquer altura da coluna vale o mesmo.
 - **Fileira de números 1…0** sobre as colunas, cada número sobre a sua coluna. Ela aparece quando o PC ou o modelo
   do iPhone está lendo as colunas. Os números são as mesmas teclas do 123: vão ao PC como as teclas 1…0, nunca viram
   letra nem sinal e saem exatamente como tocados, mesmo com ⇧ (um ⇧ de um toque é gasto pelo número, como no 123).
@@ -25,7 +25,7 @@ não deixar o teclado ler a opção salva no app; nesse caso ele usa Automático
 - **Palavra selecionada:** as alternativas ocupam o lugar dos números, sem mexer nas colunas; um número pressionado
   nesse momento é solto.
 - **Sem a fileira de números:** no modo literal (sem PC e sem modelo, quando as letras viram teclas separadas), no
-  ABC, no 123 e com o iPhone deitado. Os números continuam no 123, e a altura do teclado é a mesma em todos os modos.
+  ABC e no 123. Os números continuam no 123, e a altura do teclado é a mesma em todos os modos.
 
 ## Só letras nas colunas
 

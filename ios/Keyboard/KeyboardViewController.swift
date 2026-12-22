@@ -1,6 +1,6 @@
-// The iPhone keyboard: the PC's ten logical columns (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P) as ten tall keys
-// over the QWERTY rows, each one control with its home-row letter big and the others small in their rows' places (I K,
-// O L and P over the first two rows), the digits 1 to 0 over them, and the ABC key under K, L and P. Online a touch
+// The iPhone keyboard: the PC's ten logical columns (QAZ, WSX, EDC, RFV, TGB, YHN, UJM, IK, OL, P) as ten keys,
+// each one control with its letters in a compact group in its middle, the home-row one big and the others small right
+// over and under it, the digits 1 to 0 in quiet keys over them, and the ABC key under K, L and P. Online a touch
 // anywhere in a column is that column's PC key, with no preference among its letters; the PC picks the word and its
 // accents. Without the PC (or without Full Access), a build that carries tiny/naimer.bin keeps the whole columns and
 // reads them on the iPhone itself (LocalDecoding.swift). With neither, the letters become separate keys in the same
@@ -89,7 +89,9 @@ final class KeyboardViewController: UIInputViewController {
             key.onRelease = { [weak self] row in self?.session.release(.letter(letters[row], column: column)) }
         }
         root.columns.abcKey.onPress = { [weak self] in self?.session.enterExact() }
-        root.digits = DigitRowView { [unowned self] key in self.makeSymbolKey(key, fontSize: 20, id: "digit") }
+        root.digits = DigitRowView { [unowned self] key in
+            self.makeSymbolKey(key, style: .quiet, fontSize: KeyboardLayout.digitFontSize, id: "digit")
+        }
         root.symbols = SymbolsPanel(keys: SymbolPlane.rows) { [unowned self] key in self.makeSymbolKey(key) }
         root.exactKeys = ExactPanel { [unowned self] key in self.makeExactKey(key) }
         root.strip.onPick = { [weak self] candidate in self?.session.pick(candidate) }
@@ -126,14 +128,15 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// A key of the 123 plane (`id` "key") or of the digit row ("digit"): it types its character exactly.
-    private func makeSymbolKey(_ key: TypedKey, fontSize: CGFloat = 21, id: String = "key") -> KeyView {
+    private func makeSymbolKey(_ key: TypedKey, style: KeyView.Style = .letter, fontSize: CGFloat = 21,
+                               id: String = "key") -> KeyView {
         let title: String
         switch key {
         case let .letter(letter, _): title = letter
         case let .symbol(text, _, _): title = text
         default: title = ""
         }
-        let view = KeyView(title: title, style: .letter, fontSize: fontSize)
+        let view = KeyView(title: title, style: style, fontSize: fontSize)
         view.accessibilityLabel = title
         view.accessibilityIdentifier = "\(id)-\(title)"
         view.onPress = { [weak self] in self?.session.press(key) }

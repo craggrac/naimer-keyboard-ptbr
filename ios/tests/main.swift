@@ -180,10 +180,10 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                 checkClose(face.height, grid.faceHeight, "\(name): face \(column) is one face the whole height")
                 checkClose(grid.columnHeight(rows: rows), grid.size.height, "\(name): column \(column) touched to the bottom")
             } else {
-                checkClose(face.maxY, grid.rowBottom(1), "\(name): face \(column) is one face down to the second row")
-                checkClose(grid.columnHeight(rows: rows), grid.junction(below: 1),
+                checkClose(face.maxY, grid.upperFaceBottom, "\(name): face \(column) is one face down to the ABC key's gap")
+                checkClose(grid.columnHeight(rows: rows), grid.abcJunction,
                            "\(name): column \(column) touched down to halfway into the gap above the ABC key")
-                checkClose(grid.abcFace.minY - face.maxY, grid.splitGap, "\(name): one gap between \(column) and ABC")
+                checkClose(grid.abcFace.minY - face.maxY, grid.abcGap, "\(name): one gap between \(column) and ABC")
             }
         }
         checkClose(x, width, "\(name): slots reach the right edge")
@@ -199,18 +199,20 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
         checkEqual(grid.index(atX: -4), 0, "\(name): left of the screen edge: first column")
         checkEqual(grid.index(atX: width + 4), 9, "\(name): right of the screen edge: last column")
 
-        // the ABC key: one key under K, L and P, its face in the third row's place across the three columns, its touch
+        // the ABC key: one key under K, L and P, its face across the three columns down to Z X C's bottom, its touch
         // area exactly the rest of the keys area there (from halfway into the gap above it, out to the right edge and
         // down to the bottom row): every point is a column or the ABC key, never both, never neither
         let abc = grid.abcArea
         let abcFace = grid.abcFace
         checkClose(abc.minX, grid.slot(7).minX, "\(name): ABC starts where I K starts")
         checkClose(abc.maxX, width, "\(name): ABC reaches the right edge")
-        checkClose(abc.minY, grid.junction(below: 1), "\(name): ABC starts halfway into the gap under K, L and P")
+        checkClose(abc.minY, grid.abcJunction, "\(name): ABC starts halfway into the gap under K, L and P")
         checkClose(abc.maxY, grid.size.height, "\(name): ABC reaches the bottom row")
         checkClose(abcFace.minX, grid.slot(7).minX + layout.columnGap / 2, "\(name): ABC face lines up with I K")
         checkClose(abcFace.maxX, width - layout.columnGap / 2, "\(name): ABC face lines up with P")
-        checkClose(abcFace.minY, grid.rowTop(2), "\(name): ABC face in the third row's place")
+        checkClose(abcFace.minY - abc.minY, grid.abcGap / 2, "\(name): ABC touched from halfway into the gap over its face")
+        check(abcFace.height >= grid.rowHeight - 0.001, "\(name): ABC no shorter than a row (\(abcFace.height))")
+        if !layout.bandShown { checkClose(abcFace.minY, grid.rowTop(2), "\(name): ABC face in the third row's place") }
         checkClose(abcFace.maxY, grid.faceBottom, "\(name): ABC face down to Z X C V B N M's bottom")
         check(abc.contains(CGPoint(x: abcFace.midX, y: abcFace.midY)) && abcFace.minX >= abc.minX && abcFace.maxY <= abc.maxY,
               "\(name): the ABC face inside its touch area")
@@ -219,14 +221,14 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
             if !layout.bandShown { check(abcFace.height >= 44, "\(name): its face too, without the band (\(abcFace.height))") }
         }
         let ys: [CGFloat] = [0, grid.faceTop, grid.rowCenterY(0), grid.junction(below: 0), grid.rowCenterY(1),
-                             grid.rowBottom(1), grid.junction(below: 1) - 0.01, grid.junction(below: 1),
+                             grid.upperFaceBottom, grid.abcJunction - 0.01, grid.abcJunction,
                              grid.rowTop(2), grid.rowCenterY(2), grid.faceBottom, grid.size.height - 0.01]
         for column in 0..<10 {
             let slot = grid.slot(column)
             for px in [slot.minX, slot.minX + 0.01, slot.midX, slot.maxX - 0.01] {
                 for py in ys {
                     let point = CGPoint(x: px, y: py)
-                    let wantABC = column >= 7 && py >= grid.junction(below: 1)
+                    let wantABC = column >= 7 && py >= grid.abcJunction
                     checkEqual(grid.isABC(point), wantABC, "\(name): (\(px), \(py)) is \(wantABC ? "ABC" : "column \(column)")")
                     checkEqual(abc.contains(point), wantABC, "\(name): (\(px), \(py)) in ABC's area or not")
                     if !wantABC {
@@ -262,7 +264,7 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                 if let previousBottom { checkClose(face.minY - previousBottom, grid.splitGap, "\(name): gap above \(letters[row])") }
                 previousBottom = face.maxY
             }
-            checkClose(previousBottom ?? 0, grid.rowBottom(rows - 1), "\(name): \(letters.joined()) reaches its bottom when split")
+            checkClose(previousBottom ?? 0, rows == 3 ? grid.faceBottom : grid.upperFaceBottom, "\(name): \(letters.joined()) reaches its bottom when split")
             checkClose(previousBottom ?? 0, grid.columnFace(slotWidth: width / 10, rows: rows).maxY,
                        "\(name): \(letters.joined()) split ends where it ends whole")
         }
@@ -318,6 +320,11 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
                     check(!row.keys.contains(.columns), "no 10 colunas on the ten columns")
                 }
                 let slots = row.slots(width: width, height: layout.bottomArea.height)
+                if !exact, !globe {
+                    checkClose(slots[3].minX, grid.slot(6).minX, "\(name): right Shift under J")
+                    checkClose(slots[4].minX, abc.minX, "\(name): delete from the ABC key's left edge")
+                    checkClose(slots[2].width, 3.5 * u, "\(name): space three columns and a half wide")
+                }
                 checkClose(slots.first?.minX ?? -1, 0, "\(name): bottom row starts at the left edge")
                 checkClose(slots.last?.maxX ?? -1, width, "\(name): bottom row reaches the right edge")
                 for (i, slot) in slots.enumerated() {
@@ -332,8 +339,8 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
         }
     }
 }
-checkEqual(KeyboardLayout.preferredHeight(width: 428), 244, "iPhone 13 Pro Max keyboard height")
-checkEqual(KeyboardLayout.preferredHeight(width: 375), 234, "narrow iPhone keyboard height")
+checkEqual(KeyboardLayout.preferredHeight(width: 428), 219, "iPhone 13 Pro Max keyboard height")
+checkEqual(KeyboardLayout.preferredHeight(width: 375), 216, "narrow iPhone keyboard height: the iPhone's own")
 checkEqual(KeyboardLayout.preferredHeight(width: 926), 196, "sideways: a lower keyboard")
 
 // ---- the whole columns' letters and the digit row over them
@@ -342,13 +349,7 @@ var homeLetters = ""
 for (column, letters) in NaimerColumns.columnLetters.enumerated() {
     let home = KeyboardLayout.homeLetter(count: letters.count)
     homeLetters += letters[home]
-    checkEqual(KeyboardLayout.wholeRow(letter: home, count: letters.count), 1,
-               "\(letters.joined()): its main letter on the second row's line")
-    for index in letters.indices where index != home {
-        checkEqual(KeyboardLayout.wholeRow(letter: index, count: letters.count), index,
-                   "\(letters.joined()): \(letters[index]) small in its own row's place")
-        check(index < KeyboardLayout.rows(ofColumn: column), "\(letters.joined()): \(letters[index]) on its column's face")
-    }
+    check(letters.count <= KeyboardLayout.rows(ofColumn: column), "\(letters.joined()): a row for each letter apart")
 }
 checkEqual(homeLetters, "asdfghjklp", "the big letters: A S D F G H J K L, and P with them")
 checkEqual(DigitRow.keys.map { key -> String in
@@ -367,43 +368,73 @@ for width in [428, 414, 390, 375, 320, 926, 667] as [CGFloat] {
     check(!withStrip.digitsShown, "\(name): a selected word's strip takes the digits' place")
     checkEqual(withStrip.keysGrid, stripOnly.keysGrid, "\(name): the strip the same with or without digits wanted")
     check(!bare.digitsShown, "\(name): no digits unless the whole columns are up")
-    if withDigits.landscape {
-        check(!withDigits.digitsShown, "\(name): sideways the digits give their room to the letters (123 has them)")
-        checkEqual(withDigits.keysGrid, bare.keysGrid, "\(name): sideways the columns as tall as without digits")
-    } else {
-        check(withDigits.digitsShown, "\(name): the digits over the whole columns")
-        checkEqual(withDigits.keysGrid, withStrip.keysGrid, "\(name): digits or strip, the columns do not move or shrink")
-        checkClose(withDigits.keysFaceTop - bare.keysFaceTop, 42, "\(name): the digit row takes 42 points")
-        checkEqual(withDigits.bandFace, withStrip.bandFace, "\(name): the strip's face exactly the digits' band")
-        let digits = withDigits.digitsGrid
-        let columns = withDigits.keysGrid
-        check(digits.faceHeight >= 30, "\(name): digit keys tall enough (\(digits.faceHeight))")
-        checkClose(digits.size.height, withDigits.bandArea.height, "\(name): digits touched over the whole band")
-        for index in 0..<10 {
-            let slot = digits.slot(index)
-            checkClose(slot.minX, columns.slot(index).minX, "\(name): digit \(index) over its column")
-            checkClose(slot.width, columns.slot(index).width, "\(name): digit \(index) as wide as its column")
-            check(slot.width - withDigits.columnGap >= 26, "\(name): digit \(index)'s face wide enough")
-            for x in [slot.minX + 0.01, slot.midX, slot.maxX - 0.01] {
-                checkEqual(digits.index(atX: x), index, "\(name): x \(x) is digit \(index)")
-            }
-            if index > 0 { checkEqual(digits.index(atX: slot.minX), index, "\(name): a junction goes to the right digit") }
+    let shallow = KeyboardLayout(width: width, height: 160, stripShown: false, digits: true)
+    check(!shallow.digitsShown, "\(name): no room for the digits: they give it to the letters (123 has them)")
+    checkEqual(shallow.keysGrid, KeyboardLayout(width: width, height: 160, stripShown: false).keysGrid,
+               "\(name): and the columns are as tall as without digits")
+    check(withDigits.digitsShown, "\(name): the digits over the whole columns")
+    checkEqual(withDigits.keysGrid, withStrip.keysGrid, "\(name): digits or strip, the columns do not move or shrink")
+    checkClose(withDigits.keysFaceTop - bare.keysFaceTop, 30 + withDigits.rowGap, "\(name): the digit row takes its keys and a gap")
+    checkEqual(withDigits.bandFace, withStrip.bandFace, "\(name): the strip's face exactly the digits' band")
+    let digits = withDigits.digitsGrid
+    let columns = withDigits.keysGrid
+    check(digits.faceHeight >= 30, "\(name): digit keys tall enough (\(digits.faceHeight))")
+    check(digits.size.height >= 42, "\(name): digits touched at least 42 points tall (\(digits.size.height))")
+    checkClose(digits.size.height, withDigits.bandArea.height, "\(name): digits touched over the whole band")
+    for index in 0..<10 {
+        let slot = digits.slot(index)
+        checkClose(slot.minX, columns.slot(index).minX, "\(name): digit \(index) over its column")
+        checkClose(slot.width, columns.slot(index).width, "\(name): digit \(index) as wide as its column")
+        check(slot.width - withDigits.columnGap >= 26, "\(name): digit \(index)'s face wide enough")
+        for x in [slot.minX + 0.01, slot.midX, slot.maxX - 0.01] {
+            checkEqual(digits.index(atX: x), index, "\(name): x \(x) is digit \(index)")
         }
-        checkEqual(digits.index(atX: -3), 0, "\(name): left of the edge: 1")
-        checkEqual(digits.index(atX: width + 3), 9, "\(name): right of the edge: 0")
+        if index > 0 { checkEqual(digits.index(atX: slot.minX), index, "\(name): a junction goes to the right digit") }
+    }
+    checkEqual(digits.index(atX: -3), 0, "\(name): left of the edge: 1")
+    checkEqual(digits.index(atX: width + 3), 9, "\(name): right of the edge: 0")
+
+    // the whole columns are no tall tiles: about the first version's 106-point faces, the same with digits or strip
+    for layout in [withDigits, withStrip] {
+        let whole = layout.keysGrid.columnFace(slotWidth: width / 10)
+        check((96...112).contains(whole.height), "\(name): columns 96 to 112 points tall (\(whole.height))")
+        checkClose(whole.minY + layout.keysArea.minY, layout.bandFace.maxY + layout.rowGap, "\(name): right under the band")
     }
 
-    // the letters of a whole column, as drawn: the main one big on the second row's line, the others small in their
-    // rows' places, clear of it and inside the face, at every width with digits, strip or neither
+    // the letters of a whole column, as drawn (San Francisco's lines are 1.193 times its point size): one compact group
+    // in the middle of the face, the main letter big, the others small right over and under it, at every width with
+    // digits, strip or neither
+    checkClose(KeyboardLayout.homeFontSize, 24, "main letters 24 points")
+    checkClose(KeyboardLayout.minorFontSize, 13, "the others 13")
+    let homeLine = KeyboardLayout.homeFontSize * 1.193
+    let minorLine = KeyboardLayout.minorFontSize * 1.193
     for layout in [withDigits, withStrip, bare] {
         let grid = layout.keysGrid
-        check((24...26).contains(layout.homeFontSize), "\(name): main letters 24 to 26 points (\(layout.homeFontSize))")
-        check((15...16).contains(layout.minorFontSize), "\(name): the others 15 or 16 (\(layout.minorFontSize))")
-        let apart = grid.rowCenterY(1) - grid.rowCenterY(0)
-        check(apart >= 0.75 * (layout.homeFontSize + layout.minorFontSize),
-              "\(name): the small letters clear of the big one (\(apart) apart)")
-        check(grid.rowHeight / 2 >= layout.homeFontSize / 2, "\(name): K, L and P inside their faces over the ABC key")
-        check(grid.rowHeight / 2 >= layout.minorFontSize / 2, "\(name): Q … O and Z … M inside the faces")
+        var upperLines: Set<CGFloat> = []
+        for (column, letters) in NaimerColumns.columnLetters.enumerated() {
+            let what = "\(name)\(layout.bandShown ? " under the band" : ""): \(letters.joined())"
+            let face = grid.columnFace(slotWidth: width / 10, rows: KeyboardLayout.rows(ofColumn: column))
+            let centers = KeyboardLayout.letterCenters(count: letters.count, minorLine: minorLine, homeLine: homeLine,
+                                                       middle: face.midY)
+            checkEqual(centers.count, letters.count, "\(what): a place for each letter")
+            let home = KeyboardLayout.homeLetter(count: letters.count)
+            for index in letters.indices.dropFirst() {
+                check(abs(centers[index] - centers[index - 1] - 22.07) < 0.01,
+                      "\(what): \(letters[index]) one line under \(letters[index - 1]) (\(centers[index] - centers[index - 1]))")
+            }
+            let top = centers[0] - (home == 0 ? homeLine : minorLine) / 2
+            let bottom = centers[letters.count - 1] + (home == letters.count - 1 ? homeLine : minorLine) / 2
+            if letters.count > 1 {
+                checkClose(top - face.minY, face.maxY - bottom, "\(what): the group in the middle of the face")
+            }
+            check(top - face.minY >= 7 && face.maxY - bottom >= 7, "\(what): clear of the face's edges (\(top), \(bottom))")
+            if letters.count == 3 {
+                checkClose(centers[home], face.midY, "\(what): the main letter in the very middle")
+            } else {
+                upperLines.insert(centers[home])
+            }
+        }
+        checkEqual(upperLines.count, 1, "\(name): K, L and P on one line")
     }
 }
 

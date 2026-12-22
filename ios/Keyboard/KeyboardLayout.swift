@@ -1,6 +1,6 @@
-// Where everything sits on the keyboard, without UIKit (the Linux tests check it): the PC's ten columns as tall keys
-// over the QWERTY letter rows (QAZ … UJM over all three, I K, O L and P over the first two), the ABC key under K, L
-// and P, a bottom row with both Shift keys, 123, space, delete and return. Over the columns, a band: the digits 1 to
+// Where everything sits on the keyboard, without UIKit (the Linux tests check it): the PC's ten columns as ten keys,
+// each with its letters in one compact group in its middle (I K, O L and P shorter, over the ABC key), the ABC key
+// under K, L and P, a bottom row with both Shift keys, 123, space, delete and return. Over the columns, a band: the digits 1 to
 // 0, one over each column, while the columns are whole (the PC or the iPhone reads them) and the phone has the room;
 // the strip of a selected word's alternatives in their place while a word is selected. The ABC key opens the normal
 // keyboard (ExactRows): 26 letters of their own in staggered rows, Shift and delete, and a bottom row with 123, "10
@@ -17,13 +17,16 @@ struct KeyboardLayout {
     static let abcColumns = 7..<10
     static let topInset: CGFloat = 8
     static let bottomInset: CGFloat = 4
-    /// The band over the keys (the digits, or the strip): its face from here down to one row gap above the keys.
-    static let bandTop: CGFloat = 6
-    /// Where the keys' faces start under the band: 42 points lower than without it.
-    static let keysTopUnderBand: CGFloat = 50
-    /// The digits show only if the columns keep at least this much face under them (three rows of about 34 points):
-    /// a phone held sideways keeps its letters tall instead.
-    static let columnsUnderDigits: CGFloat = 114
+    /// The face height of the band over the keys (the digits, or the strip).
+    static let bandHeight: CGFloat = 30
+    /// The digits show only if the columns keep at least this much face under them: the letters' group and the ABC key
+    /// with room around them.
+    static let columnsUnderDigits: CGFloat = 96
+    /// Point sizes of a whole column's letters, at every width: the main one (A S D F G H J K L, and P), and the ones
+    /// over and under it (Q W E … I O, Z X C … M).
+    static let homeFontSize: CGFloat = 24
+    static let minorFontSize: CGFloat = 13
+    static let digitFontSize: CGFloat = 17
 
     let width: CGFloat
     let height: CGFloat
@@ -38,9 +41,10 @@ struct KeyboardLayout {
         self.digits = digits
     }
 
-    /// The keyboard's height, the same in every mode: tall enough that the columns keep iOS-sized rows under the band
-    /// (the digits or the strip); lower on a phone held sideways (wider than any phone is in portrait).
-    static func preferredHeight(width: CGFloat) -> CGFloat { width >= 500 ? 196 : (width >= 400 ? 244 : 234) }
+    /// The keyboard's height, the same in every mode: about the iPhone's own (216 on most phones), so the normal
+    /// keyboard's rows are as tall as its keys, and the columns under the band about as tall as three rows of text;
+    /// lower on a phone held sideways (wider than any phone is in portrait).
+    static func preferredHeight(width: CGFloat) -> CGFloat { width >= 500 ? 196 : (width >= 400 ? 219 : 216) }
 
     /// The letter rows column `column` covers: three, or the first two over the ABC key.
     static func rows(ofColumn column: Int) -> Int { abcColumns.contains(column) ? 2 : 3 }
@@ -49,29 +53,30 @@ struct KeyboardLayout {
     var wide: Bool { width >= 400 }
     /// The bottom row's key height (iOS: 45 points on the Max and Plus phones, 42 on the others, less sideways).
     var keyHeight: CGFloat { landscape ? 38 : (wide ? 45 : 42) }
-    var rowGap: CGFloat { landscape ? 8 : (wide ? 11 : 12) }
+    var rowGap: CGFloat { landscape ? 8 : 10 }
     /// The horizontal gap between faces; half of it is the margin at the screen edges.
     var columnGap: CGFloat { width < 350 ? 5 : 6 }
 
     var bottomFaceTop: CGFloat { height - Self.bottomInset - keyHeight }
     var keysFaceBottom: CGFloat { bottomFaceTop - rowGap }
-    /// The digits fit: the columns under them keep key-sized rows.
-    var digitsFit: Bool { keysFaceBottom - Self.keysTopUnderBand >= Self.columnsUnderDigits }
+    /// Where the keys' faces start under the band: one row gap below it.
+    var keysTopUnderBand: CGFloat { Self.topInset + Self.bandHeight + rowGap }
+    /// The digits fit over the columns.
+    var digitsFit: Bool { keysFaceBottom - keysTopUnderBand >= Self.columnsUnderDigits }
     /// The digit row is up: wanted, with room, and no strip in its place.
     var digitsShown: Bool { digits && !stripShown && digitsFit }
     /// The band over the keys is up (the digits or the strip). The keys start at the same height under either: the
     /// strip takes the digits' place, the columns do not move.
     var bandShown: Bool { stripShown || digitsShown }
-    var keysFaceTop: CGFloat { bandShown ? Self.keysTopUnderBand : Self.topInset }
+    var keysFaceTop: CGFloat { bandShown ? keysTopUnderBand : Self.topInset }
     /// The band's face (the strip's, and the digits' height), one row gap above the keys' faces.
     var bandFace: CGRect {
-        CGRect(x: columnGap / 2, y: Self.bandTop, width: max(0, width - columnGap),
-               height: max(0, Self.keysTopUnderBand - rowGap - Self.bandTop))
+        CGRect(x: columnGap / 2, y: Self.topInset, width: max(0, width - columnGap), height: Self.bandHeight)
     }
 
     var bandArea: CGRect {
         guard bandShown else { return CGRect(x: 0, y: 0, width: width, height: 0) }
-        return CGRect(x: 0, y: 0, width: width, height: (bandFace.maxY + Self.keysTopUnderBand) / 2)
+        return CGRect(x: 0, y: 0, width: width, height: (bandFace.maxY + keysTopUnderBand) / 2)
     }
 
     /// The digit row inside `bandArea`: ten slots edge to edge, the same as the columns', faces as tall as the band's.
@@ -103,19 +108,20 @@ struct KeyboardLayout {
 
     /// Point size of the letters when they are separate keys (and of the normal keyboard's).
     var letterFontSize: CGFloat { width >= 400 ? 24 : (width >= 360 ? 22.5 : 20) }
-    /// Point size of a whole column's main letter (A S D F G H J K L, and P).
-    var homeFontSize: CGFloat { landscape ? 24 : (wide ? 26 : (width >= 360 ? 25 : 24)) }
-    /// Point size of the letters above and below it (Q W E … I O over them, Z X C … M under them).
-    var minorFontSize: CGFloat { landscape ? 15 : (width >= 360 ? 16 : 15) }
-    var digitFontSize: CGFloat { width >= 400 ? 20 : 19 }
 
     /// Which of a whole column's `count` letters is its main one: the home row's (the middle of three, K of I K, L of
     /// O L), or P alone.
     static func homeLetter(count: Int) -> Int { count >= 2 ? 1 : 0 }
 
-    /// The row a whole column shows its letter `index` (of `count`) in: its own, except P, which sits with the other
-    /// main letters in the second row, so A S D F G H J K L P line up.
-    static func wholeRow(letter index: Int, count: Int) -> Int { count == 1 ? 1 : index }
+    /// The middles of the lines of a whole column's `count` letters: set one right under the other like lines of text
+    /// (`minorLine` and `homeLine` tall), the group around `middle`, its face's. P takes the second line of I K and O L
+    /// beside it, so K, L and P are on one line.
+    static func letterCenters(count: Int, minorLine: CGFloat, homeLine: CGFloat, middle: CGFloat) -> [CGFloat] {
+        let apart = (minorLine + homeLine) / 2
+        if count >= 3 { return [middle - apart, middle, middle + apart] }
+        let home = middle + minorLine / 2
+        return count == 2 ? [home - apart, home] : [home]
+    }
 }
 
 /// The digit row over the whole columns: 1 to 9 and 0, one over each column, each typing its digit exactly (the 123
@@ -134,8 +140,8 @@ struct KeyGrid: Equatable {
     var rowGap: CGFloat
 
     var faceHeight: CGFloat { max(0, faceBottom - faceTop) }
-    /// The gap between separate rows: the layout's, smaller while the strip leaves less room.
-    var splitGap: CGFloat { min(rowGap, max(6, faceHeight * 0.07)) }
+    /// The gap between separate rows: the layout's, smaller while the strip leaves the rows less than 38 points.
+    var splitGap: CGFloat { min(rowGap, max(5, (faceHeight - 3 * 38) / 2)) }
     var rowHeight: CGFloat { max(0, (faceHeight - 2 * splitGap) / 3) }
 
     func slot(_ index: Int, of count: Int = KeyboardLayout.columnCount) -> CGRect {
@@ -176,40 +182,52 @@ struct KeyGrid: Equatable {
         return top...max(top, bottom)
     }
 
+    /// The ABC key's face: the third row's place, but no less than 36 points tall under the band (about a third of the
+    /// columns where they are shorter than that), so it is still an easy key; a gap over it, then I K, O L and P.
+    var abcFaceHeight: CGFloat { max(rowHeight, min(36, faceHeight * 0.34)) }
+    var abcGap: CGFloat { max(splitGap, 6) }
+    var upperFaceBottom: CGFloat { faceBottom - abcFaceHeight - abcGap }
+    /// Where I K, O L and P's touch areas end and the ABC key's begins: halfway through the gap between them.
+    var abcJunction: CGFloat { upperFaceBottom + abcGap / 2 }
+
     /// The height of the touch area of a column over `rows` rows, from the top: the whole area, or down to the
     /// junction above the ABC key.
-    func columnHeight(rows: Int) -> CGFloat { rows >= 3 ? size.height : junction(below: rows - 1) }
+    func columnHeight(rows: Int) -> CGFloat { rows >= 3 ? size.height : abcJunction }
+
+    /// The bottom of the face of a column over `rows` rows.
+    func columnFaceBottom(rows: Int) -> CGFloat { rows >= 3 ? faceBottom : upperFaceBottom }
 
     /// A whole column's face over `rows` rows, in its slot's coordinates.
     func columnFace(slotWidth: CGFloat, rows: Int = 3) -> CGRect {
         CGRect(x: columnGap / 2, y: faceTop, width: max(0, slotWidth - columnGap),
-               height: max(0, rowBottom(min(3, max(1, rows)) - 1) - faceTop))
+               height: max(0, columnFaceBottom(rows: rows) - faceTop))
     }
 
     /// One letter's face when the letters are separate keys: the column's last letter reaches the column's bottom
-    /// (the second row over the ABC key), so i k, o l and p leave no hole.
+    /// (above the ABC key for these three), so i k, o l and p leave no hole.
     func letterFace(row: Int, count: Int, slotWidth: CGFloat, rows: Int = 3) -> CGRect {
         let top = rowTop(row)
-        let bottom = row >= count - 1 ? rowBottom(min(3, max(1, rows)) - 1) : rowBottom(row)
+        let bottom = row >= count - 1 ? columnFaceBottom(rows: rows) : rowBottom(row)
         return CGRect(x: columnGap / 2, y: top, width: max(0, slotWidth - columnGap), height: max(0, bottom - top))
     }
 
-    /// The ABC key's touch area: the third row under K, L and P, out to the right edge and down to the bottom row.
+    /// The ABC key's touch area: everything under K, L and P, out to the right edge and down to the bottom row.
     var abcArea: CGRect {
         let x = slot(KeyboardLayout.abcColumns.lowerBound).minX
-        let top = junction(below: 1)
+        let top = abcJunction
         return CGRect(x: x, y: top, width: max(0, size.width - x), height: max(0, size.height - top))
     }
 
-    /// The ABC key's face: one key three columns wide, in the third row's place, one gap under I K, O L and P.
+    /// The ABC key's face: one key three columns wide, one gap under I K, O L and P.
     var abcFace: CGRect {
         let x = slot(KeyboardLayout.abcColumns.lowerBound).minX + columnGap / 2
-        return CGRect(x: x, y: rowTop(2), width: max(0, size.width - columnGap / 2 - x), height: rowHeight)
+        return CGRect(x: x, y: faceBottom - abcFaceHeight, width: max(0, size.width - columnGap / 2 - x),
+                      height: abcFaceHeight)
     }
 
     /// Whether a touch at `point` is the ABC key's (else it is the column's under it).
     func isABC(_ point: CGPoint) -> Bool {
-        index(atX: point.x) >= KeyboardLayout.abcColumns.lowerBound && point.y >= junction(below: 1)
+        index(atX: point.x) >= KeyboardLayout.abcColumns.lowerBound && point.y >= abcJunction
     }
 }
 
@@ -220,8 +238,9 @@ enum BottomKey: Equatable {
 }
 
 /// The bottom row. With the ten columns: left Shift, 123, the globe when the phone has no globe of its own, space,
-/// right Shift, delete, return. With the normal keyboard (`exact`), as on the iPhone's own: 123, the globe, "10
-/// colunas", space, return (Shift and delete are beside Z and M). Weights are in columns: they add up to ten.
+/// right Shift, delete, return; without the globe, right Shift is under J and delete and return end where the ABC key
+/// does. With the normal keyboard (`exact`), as on the iPhone's own: 123, the globe, "10 colunas", space, return (Shift
+/// and delete are beside Z and M). Weights are in columns: they add up to ten.
 struct BottomRow {
     let keys: [BottomKey]
     let weights: [CGFloat]
@@ -233,7 +252,7 @@ struct BottomRow {
             weights = [1.2, 1.15, 1.0, 2.95, 1.0, 1.2, 1.5]
         case (false, false):
             keys = [.shiftLeft, .plane, .space, .shiftRight, .delete, .enter]
-            weights = [1.25, 1.25, 3.4, 1.1, 1.25, 1.75]
+            weights = [1.25, 1.25, 3.5, 1.0, 1.5, 1.5]
         case (true, true):
             keys = [.plane, .globe, .columns, .space, .enter]
             weights = [1.15, 1.0, 2.1, 3.5, 2.25]

@@ -28,6 +28,7 @@ enum Palette {
             ? UIColor(white: 0, alpha: 0.55)
             : UIColor(red: 0.533, green: 0.541, blue: 0.565, alpha: 1)
     }
+    /// The band over the keys: the strip, and the digits in its place (quieter than the letters' keys).
     static let strip = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(white: 0.190, alpha: 1)
@@ -37,7 +38,7 @@ enum Palette {
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.330, alpha: 1) : .white
     }
     /// The small letters over and under a whole column's main one: iOS's secondary label, a little firmer so they
-    /// still read at a glance on the key (and on it lit).
+    /// still read at a glance on the key.
     static let minorLetter = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.922, green: 0.922, blue: 0.961, alpha: 0.72)
@@ -58,6 +59,10 @@ final class KeyCap: UIView {
 
     var color: UIColor = Palette.key {
         didSet { face.backgroundColor = color }
+    }
+    /// With the shade under it; without, it lies flat on the keyboard.
+    var raised = true {
+        didSet { shade.isHidden = !raised }
     }
 
     override init(frame: CGRect) {
@@ -149,13 +154,13 @@ class PressableView: UIView {
     func cancelled() { released() }
 }
 
-/// One PC key: a column of the QWERTY rows (Q A Z … U J M over the three rows, I K, O L and P over the first two, above
-/// the ABC key) as a single control with a single face. Whole (the PC or the iPhone reads it), a touch anywhere in it
-/// (between its letters, in the gaps around it) lights the whole column and is the column's PC key; its home-row
-/// letter is the big one (A S D F G H J K L, and P beside them, all on one line), the others small in their rows' places
-/// over and under it (E over D, C under it). When letters type themselves (no PC and no decoder) its letters become
-/// separate keys in the same places, all one size, and the touched row picks the letter; P, alone in its two rows,
-/// sits optically in the middle of its face.
+/// One PC key: a column of the QWERTY rows (Q A Z … U J M, and I K, O L and P, shorter, above the ABC key) as a single
+/// control with a single face. Whole (the PC or the iPhone reads it), a touch anywhere in it (around its letters, in
+/// the gaps around it) lights the whole column and is the column's PC key; its letters are one group in the middle of
+/// the face, set as three lines of text: its home-row letter big (A S D F G H J K L, and P), the others small right over
+/// and under it (E over D, C under it). When letters type themselves (no PC and no decoder) its letters become separate
+/// keys, all one size, one per row, and the touched row picks the letter; P, alone in its two rows, sits optically in
+/// the middle of its face.
 final class ColumnKeyView: PressableView {
     let column: Int
     let letters: [String]
@@ -180,13 +185,6 @@ final class ColumnKeyView: PressableView {
     /// The letters' size when they are separate keys.
     var fontSize: CGFloat = 24 {
         didSet { if fontSize != oldValue { updateLabels() } }
-    }
-    /// The main letter's size on the whole column, and the others'.
-    var homeFontSize: CGFloat = 26 {
-        didSet { if homeFontSize != oldValue { updateLabels() } }
-    }
-    var minorFontSize: CGFloat = 16 {
-        didSet { if minorFontSize != oldValue { updateLabels() } }
     }
 
     private(set) var caps: [KeyCap] = []
@@ -249,16 +247,14 @@ final class ColumnKeyView: PressableView {
         for (index, (label, letter)) in zip(labels, letters).enumerated() {
             if split {
                 label.font = .systemFont(ofSize: fontSize, weight: .regular)
-                label.textColor = .label
             } else if isHome(index) {
-                label.font = .systemFont(ofSize: homeFontSize, weight: .medium)
-                label.textColor = .label
+                label.font = .systemFont(ofSize: KeyboardLayout.homeFontSize, weight: .medium)
             } else {
-                label.font = .systemFont(ofSize: minorFontSize, weight: .regular)
-                label.textColor = Palette.minorLetter
+                label.font = .systemFont(ofSize: KeyboardLayout.minorFontSize, weight: .regular)
             }
             label.text = uppercase ? letter.uppercased() : letter
         }
+        paint()
         setNeedsLayout()
     }
 
@@ -267,33 +263,40 @@ final class ColumnKeyView: PressableView {
             let lit = split ? pressedRow == row : pressedRow != nil
             cap.color = lit ? Palette.lit : Palette.key
         }
+        for (index, label) in labels.enumerated() {
+            // on the lit face the small letters go to full strength, to read as well as on the key at rest
+            label.textColor = split || isHome(index) || pressedRow != nil ? .label : Palette.minorLetter
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let width = bounds.width
-        if split {
-            for (row, cap) in caps.enumerated() {
-                cap.frame = grid.letterFace(row: row, count: letters.count, slotWidth: width, rows: rows)
-            }
-        } else if let cap = caps.first {
-            cap.frame = grid.columnFace(slotWidth: width, rows: rows)
-        }
-        let face = grid.columnFace(slotWidth: width, rows: rows)
+        if split { layoutSeparateLetters() } else { layoutWholeColumn() }
+    }
+
+    private func layoutWholeColumn() {
+        let face = grid.columnFace(slotWidth: bounds.width, rows: rows)
+        caps.first?.frame = face
+        let minorLine = UIFont.systemFont(ofSize: KeyboardLayout.minorFontSize, weight: .regular).lineHeight
+        let homeLine = UIFont.systemFont(ofSize: KeyboardLayout.homeFontSize, weight: .medium).lineHeight
+        let centers = KeyboardLayout.letterCenters(count: letters.count, minorLine: minorLine, homeLine: homeLine,
+                                                   middle: face.midY)
         for (index, label) in labels.enumerated() {
+            let height = isHome(index) ? homeLine : minorLine
+            label.frame = CGRect(x: face.minX, y: centers[index] - height / 2, width: face.width, height: height)
+        }
+    }
+
+    private func layoutSeparateLetters() {
+        for (row, (cap, label)) in zip(caps, labels).enumerated() {
+            let face = grid.letterFace(row: row, count: letters.count, slotWidth: bounds.width, rows: rows)
+            cap.frame = face
             let font = label.font ?? .systemFont(ofSize: fontSize)
             let height = (font.pointSize * 1.35).rounded(.up)
-            let centerY: CGFloat
-            if split, letters.count == 1, rows > 1, let text = label.text {
-                // P alone in two rows: its ink, not its line, in the middle of the face
-                centerY = face.midY - Self.inkOffset(text, font: font)
-            } else {
-                // in its row's place (whole, P with the main letters); lowercase a point above the middle, as on iOS
-                let row = split ? index : KeyboardLayout.wholeRow(letter: index, count: letters.count)
-                centerY = grid.rowCenterY(row) - (uppercase ? 0 : 1)
-            }
-            label.frame = CGRect(x: grid.columnGap / 2, y: centerY - height / 2,
-                                 width: max(0, width - grid.columnGap), height: height)
+            // P alone in two rows: its ink, not its line, in the middle of the face; the others' lines, lowercase a
+            // point above the middle, as on iOS
+            let offset = letters.count == 1 ? -Self.inkOffset(label.text ?? "", font: font) : (uppercase ? 0 : -1)
+            label.frame = CGRect(x: face.minX, y: face.midY + offset - height / 2, width: face.width, height: height)
         }
     }
 
@@ -317,7 +320,7 @@ final class ColumnKeyView: PressableView {
 final class ColumnsPanel: UIView {
     let keys: [ColumnKeyView]
     /// Opens the normal keyboard ("Corrigir com teclado normal").
-    let abcKey = KeyView(title: "ABC", style: .special, fontSize: 18, weight: .medium)
+    let abcKey = KeyView(title: "ABC", style: .special, fontSize: 16)
     var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
         didSet { if grid != oldValue { setNeedsLayout() } }
     }
@@ -358,11 +361,13 @@ final class ColumnsPanel: UIView {
     }
 }
 
-/// A key of the bottom row or of the 123 plane.
+/// A key of the bottom row, of the 123 plane or of the digit row.
 final class KeyView: PressableView {
     enum Style {
         case letter
         case special
+        /// A digit over the columns: flat, in the band's color.
+        case quiet
     }
 
     let cap = KeyCap()
@@ -387,6 +392,7 @@ final class KeyView: PressableView {
          weight: UIFont.Weight = .regular) {
         self.style = style
         super.init(frame: .zero)
+        cap.raised = style != .quiet
         addSubview(cap)
         label.text = title
         label.font = .systemFont(ofSize: fontSize, weight: weight)
@@ -432,6 +438,8 @@ final class KeyView: PressableView {
             cap.color = down ? Palette.lit : Palette.key
         case .special:
             cap.color = (down || lit) ? Palette.key : Palette.special
+        case .quiet:
+            cap.color = down ? Palette.lit : Palette.strip
         }
         icon.image = lit ? (litImage ?? image) : image
     }
@@ -495,12 +503,6 @@ final class DigitRowView: UIView {
     let keys: [KeyView]
     var grid = KeyGrid(size: .zero, faceTop: 0, faceBottom: 0, columnGap: 6, rowGap: 11) {
         didSet { if grid != oldValue { setNeedsLayout() } }
-    }
-    var fontSize: CGFloat = 20 {
-        didSet {
-            guard fontSize != oldValue else { return }
-            keys.forEach { $0.label.font = .systemFont(ofSize: fontSize, weight: .regular) }
-        }
     }
 
     init(makeKey: (TypedKey) -> KeyView) {
@@ -885,6 +887,8 @@ final class StripView: UIView {
         didSet { if faceRect != oldValue { setNeedsLayout() } }
     }
 
+    /// Around the chips, inside the face.
+    private static let inset = CGSize(width: 4, height: 2)
     private let face = UIView()
     private let scroll = UIScrollView()
     let message = UILabel()
@@ -949,7 +953,7 @@ final class StripView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         face.frame = faceRect
-        let inner = CGRect(origin: .zero, size: faceRect.size).insetBy(dx: 4, dy: 3)
+        let inner = CGRect(origin: .zero, size: faceRect.size).insetBy(dx: Self.inset.width, dy: Self.inset.height)
         let actionWidth = retypeChip.isHidden ? 0 : min(inner.width / 2, retypeChip.preferredWidth)
         retypeChip.frame = CGRect(x: inner.maxX - actionWidth, y: inner.minY, width: actionWidth, height: inner.height)
         let rest = CGRect(x: inner.minX, y: inner.minY, width: max(0, inner.width - actionWidth - 6), height: inner.height)
@@ -962,6 +966,14 @@ final class StripView: UIView {
             x += width + 6
         }
         scroll.contentSize = CGSize(width: max(0, x - 6), height: rest.height)
+    }
+
+    /// A chip is touched over the whole height of the band, as the digits are, not only on its own face.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard self.point(inside: point, with: event) else { return nil }
+        let chipsFace = faceRect.insetBy(dx: 0, dy: Self.inset.height + 0.5)
+        guard !chipsFace.isNull else { return nil }
+        return super.hitTest(CGPoint(x: point.x, y: min(chipsFace.maxY, max(chipsFace.minY, point.y))), with: event)
     }
 }
 
@@ -1090,15 +1102,10 @@ final class KeyboardRootView: UIView {
             digits.isHidden = !layout.digitsShown
             digits.frame = layout.bandArea
             digits.grid = layout.digitsGrid
-            digits.fontSize = layout.digitFontSize
         }
         columns.frame = layout.keysArea
         columns.grid = layout.keysGrid
-        for key in columns.keys {
-            key.fontSize = layout.letterFontSize
-            key.homeFontSize = layout.homeFontSize
-            key.minorFontSize = layout.minorFontSize
-        }
+        columns.keys.forEach { $0.fontSize = layout.letterFontSize }
         symbols?.frame = layout.keysArea
         symbols?.grid = layout.keysGrid
         if let exactKeys {

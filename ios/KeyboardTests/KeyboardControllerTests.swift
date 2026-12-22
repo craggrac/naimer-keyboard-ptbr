@@ -3,9 +3,9 @@
 // (ios/tests/TestSupport.swift), so every check is about what the controller itself does: hit testing at the top,
 // middle, bottom and junctions of every column and of the ABC key, one key per press, answers, selection, the normal
 // keyboard (ABC, Redigitar: 26 keys of their own, Shift, a held delete, accents held, 123, 10 colunas) with and without
-// the PC, the digit row over the whole columns (each digit exactly; the strip in its place; gone sideways, literally, on
-// ABC and 123), layout at 428 points and narrower and sideways, light and dark, no mark on any column, the main letters
-// big on one line (P with them) and the others small over and under them.
+// the PC, the digit row over the whole columns (each digit exactly; the strip in its place; gone literally, on ABC
+// and 123), layout at 428 points and narrower and sideways, light and dark, no mark on any column, each column's letters
+// one compact group in its middle, drawn at the size they are meant to be.
 // testScreenshots writes PNGs of the controller to $NAIMER_SHOTS (the CI uploads them).
 // The iPhone's decoder: with a fake one on a worker run by hand (whole columns, answers, return), and, when the build
 // carries tiny/naimer.bin (never in the public workflow), the real one on its background queue, measured: latency per
@@ -70,6 +70,16 @@ final class ControllerRig {
     func layout() {
         window.layoutIfNeeded()
         controller.view.layoutIfNeeded()
+        // a window has the height it is given: like iOS with a keyboard, give it the safe area's bottom too, so the
+        // keys have their own height (sideways the Simulator reports one)
+        for _ in 0..<3 {
+            let insets = controller.view.safeAreaInsets
+            let height = KeyboardLayout.preferredHeight(width: window.bounds.width - insets.left - insets.right) + insets.bottom
+            if abs(window.bounds.height - height) < 0.01 { break }
+            window.frame.size.height = height
+            window.layoutIfNeeded()
+            controller.view.layoutIfNeeded()
+        }
     }
 
     func column(_ index: Int) -> ColumnKeyView { root.columns.keys[index] }
@@ -332,7 +342,7 @@ final class KeyboardControllerTests: XCTestCase {
 
     // ---- layout
 
-    func testTenWholeColumnsFillTheThreeRowsAtEveryWidth() {
+    func testTenWholeColumnsWithTheirLettersInTheMiddleAtEveryWidth() {
         for width in widths {
             for style in [UIUserInterfaceStyle.light, .dark] {
                 let rig = ControllerRig(width: width, style: style)
@@ -343,14 +353,16 @@ final class KeyboardControllerTests: XCTestCase {
                 XCTAssertEqual(rig.root.columns.keys.count, 10, name)
                 var previous: CGRect?
                 let grid = rig.root.columns.grid
-                let secondRowBottom = rig.root.columns.convert(CGPoint(x: 0, y: grid.rowBottom(1)), to: rig.view).y
+                let upperBottom = rig.root.columns.convert(CGPoint(x: 0, y: grid.upperFaceBottom), to: rig.view).y
+                var upperLines: [CGFloat] = []
                 for (index, key) in rig.root.columns.keys.enumerated() {
                     XCTAssertEqual(key.letters, NaimerColumns.columnLetters[index], name)
                     XCTAssertEqual(key.caps.count, 1, "\(name): column \(index) is one control with one face")
                     let face = key.convert(key.caps[0].frame, to: rig.view)
                     XCTAssertEqual(face.minY, layout.keysFaceTop, accuracy: 0.01, "\(name): column \(index) top")
-                    XCTAssertEqual(face.maxY, index >= 7 ? secondRowBottom : layout.keysFaceBottom, accuracy: 0.01,
-                                   "\(name): column \(index) bottom (I K, O L and P at the second row's)")
+                    XCTAssertEqual(face.maxY, index >= 7 ? upperBottom : layout.keysFaceBottom, accuracy: 0.01,
+                                   "\(name): column \(index) bottom (I K, O L and P over the ABC key)")
+                    XCTAssertLessThanOrEqual(face.height, 112.01, "\(name): column \(index) no tall tile")
                     XCTAssertEqual(face.width, width / 10 - layout.columnGap, accuracy: 0.01, "\(name): width \(index)")
                     if let previous {
                         XCTAssertEqual(face.minX - previous.maxX, layout.columnGap, accuracy: 0.01,
@@ -359,28 +371,42 @@ final class KeyboardControllerTests: XCTestCase {
                         XCTAssertEqual(face.minX, layout.columnGap / 2, accuracy: 0.01, "\(name): left margin")
                     }
                     previous = face
-                    var lastY = -CGFloat.infinity
+                    var lastMaxY: CGFloat?
                     for (row, label) in key.labels.enumerated() {
                         let frame = key.convert(label.frame, to: rig.view)
                         XCTAssertEqual(label.text, NaimerColumns.columnLetters[index][row], name)
                         XCTAssertEqual(frame.midX, face.midX, accuracy: 0.01, "\(name): \(label.text ?? "") centered")
                         XCTAssertTrue(face.contains(CGPoint(x: frame.midX, y: frame.midY)),
                                       "\(name): \(label.text ?? "") inside its column")
-                        XCTAssertGreaterThan(frame.midY, lastY + 30, "\(name): letters stacked in the rows' places")
-                        lastY = frame.midY
-                        // the main letter big on the second row's line (P too), the others small and secondary
+                        XCTAssertEqual(frame.height, label.font.lineHeight, accuracy: 0.01,
+                                       "\(name): \(label.text ?? "") in a line of its own size")
+                        if let lastMaxY {
+                            XCTAssertEqual(frame.minY, lastMaxY, accuracy: 0.01, "\(name): one line right under the other")
+                        }
+                        lastMaxY = frame.maxY
+                        // the main letter big, the others small and secondary
                         let traits = rig.view.traitCollection
                         if key.isHome(row) {
-                            XCTAssertEqual(label.font.pointSize, layout.homeFontSize, "\(name): \(label.text ?? "") big")
-                            XCTAssertEqual(frame.midY, key.convert(CGPoint(x: 0, y: grid.rowCenterY(1) - 1), to: rig.view).y,
-                                           accuracy: 0.01, "\(name): \(label.text ?? "") on the main letters' line")
+                            XCTAssertEqual(label.font.pointSize, 24, "\(name): \(label.text ?? "") big")
+                            if index < 7 {
+                                XCTAssertEqual(frame.midY, face.midY, accuracy: 0.01,
+                                               "\(name): \(label.text ?? "") in the very middle of its key")
+                            } else {
+                                upperLines.append(frame.midY)
+                            }
                             assertColor(components(label.textColor, traits), components(.label, traits),
                                         "\(name): \(label.text ?? "") in the label color")
                         } else {
-                            XCTAssertEqual(label.font.pointSize, layout.minorFontSize, "\(name): \(label.text ?? "") small")
+                            XCTAssertEqual(label.font.pointSize, 13, "\(name): \(label.text ?? "") small")
                             assertColor(components(label.textColor, traits), components(Palette.minorLetter, traits),
                                         "\(name): \(label.text ?? "") secondary")
                         }
+                    }
+                    if key.labels.count > 1, let first = key.labels.first, let last = key.labels.last {
+                        let top = key.convert(first.frame, to: rig.view).minY
+                        let bottom = key.convert(last.frame, to: rig.view).maxY
+                        XCTAssertEqual(top - face.minY, face.maxY - bottom, accuracy: 0.01,
+                                       "\(name): \(key.letters.joined()) a group in the middle of its key")
                     }
                     // nothing but its letters on a column, with Shift too: no mark, no extra bar
                     let texts = key.subviews.compactMap { ($0 as? UILabel)?.text }
@@ -391,6 +417,8 @@ final class KeyboardControllerTests: XCTestCase {
                                                     "\(name): the bottom row does not cut the columns")
                     }
                 }
+                XCTAssertEqual(upperLines.count, 3, name)
+                XCTAssertEqual(upperLines.min() ?? 0, upperLines.max() ?? 1, accuracy: 0.01, "\(name): K, L and P on one line")
                 XCTAssertEqual(previous?.maxX ?? 0, width - layout.columnGap / 2, accuracy: 0.01, "\(name): right margin")
 
                 // the digit row: 1 to 0, each face over its column's, one row gap above it, inside the keyboard
@@ -407,12 +435,13 @@ final class KeyboardControllerTests: XCTestCase {
                                    "\(name): one row gap between digit \(index) and its column")
                     XCTAssertGreaterThan(face.minY, 0, "\(name): digit \(index) inside the keyboard")
                     XCTAssertGreaterThanOrEqual(face.height, 30, "\(name): digit \(index) tall enough")
-                    XCTAssertEqual(key.label.font.pointSize, layout.digitFontSize, name)
+                    XCTAssertEqual(key.label.font.pointSize, KeyboardLayout.digitFontSize, name)
                     let label = key.convert(key.label.frame, to: rig.view)
                     XCTAssertEqual(label.midX, face.midX, accuracy: 0.51, "\(name): digit \(index)'s label centered")
                     XCTAssertEqual(label.midY, face.midY, accuracy: 0.51, "\(name): digit \(index)'s label centered")
                     assertColor(components(key.cap.shownColor, rig.view.traitCollection),
-                                components(Palette.key, rig.view.traitCollection), "\(name): a digit is a key like a letter")
+                                components(Palette.strip, rig.view.traitCollection),
+                                "\(name): a digit in the band's color, quieter than a letter")
                 }
 
                 // the ABC key: one face under K, L and P, lined up with I K and P, one gap below them, down to Z's bottom
@@ -425,7 +454,7 @@ final class KeyboardControllerTests: XCTestCase {
                 XCTAssertEqual(abc.accessibilityLabel, "Corrigir com teclado normal", name)
                 XCTAssertEqual(abcFace.minX, ik.minX, accuracy: 0.01, "\(name): ABC lined up with I K")
                 XCTAssertEqual(abcFace.maxX, p.maxX, accuracy: 0.01, "\(name): ABC lined up with P")
-                XCTAssertEqual(abcFace.minY - p.maxY, grid.splitGap, accuracy: 0.01, "\(name): one gap under K, L and P")
+                XCTAssertEqual(abcFace.minY - p.maxY, grid.abcGap, accuracy: 0.01, "\(name): one gap under K, L and P")
                 XCTAssertEqual(abcFace.maxY, layout.keysFaceBottom, accuracy: 0.01, "\(name): ABC down to Z's bottom")
                 XCTAssertGreaterThanOrEqual(abc.frame.height, 44, "\(name): ABC touched at least 44 points tall")
                 XCTAssertEqual(abc.frame.minX, rig.column(7).frame.minX, accuracy: 0.01, "\(name): ABC's area from I K's")
@@ -487,7 +516,7 @@ final class KeyboardControllerTests: XCTestCase {
             let junction2 = grid.rowTop(2) - grid.splitGap / 2
             let ys: [CGFloat] = [0.5, grid.faceTop, grid.rowCenterY(0), junction1 - 0.5, junction1, grid.rowCenterY(1),
                                  junction2, grid.rowCenterY(2), grid.faceBottom - 0.5, panel.bounds.height - 0.5]
-            let abcTop = grid.junction(below: 1)
+            let abcTop = grid.abcJunction
             for index in 0..<10 {
                 let slot = grid.slot(index)
                 for x in [slot.minX + 0.5, slot.midX, slot.maxX - 0.5] {
@@ -587,6 +616,13 @@ final class KeyboardControllerTests: XCTestCase {
                        "the columns do not move or shrink")
         let stripPoint = CGPoint(x: layout.bandFace.midX, y: layout.bandFace.midY)
         XCTAssertFalse(rig.view.hitTest(stripPoint, with: nil) is KeyView, "no digit under the strip")
+        for chip in rig.root.strip.chips.prefix(1) + [rig.root.strip.retypeChip] {
+            let middle = chip.convert(CGPoint(x: chip.bounds.midX, y: chip.bounds.midY), to: rig.view)
+            for y in [0.5, middle.y, layout.bandArea.maxY - 0.5] as [CGFloat] {
+                XCTAssertTrue(rig.view.hitTest(CGPoint(x: middle.x, y: y), with: nil) === chip,
+                              "\(chip.title) touched over the whole height of the band (y \(y))")
+            }
+        }
         rig.host.placeCursor(rig.host.text.count)
         rig.scheduler.advance(0.2)
         rig.selectionChanged()
@@ -630,22 +666,26 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(literal.root.columns.frame.minY, 0, accuracy: 0.01, "the letters from the top")
     }
 
-    func testSidewaysTheDigitsGiveWayAndNothingIsCut() {
+    func testSidewaysTheDigitsStayAndNothingIsCut() {
         for width in [667, 926] as [CGFloat] {
             for style in [UIUserInterfaceStyle.light, .dark] {
                 let name = "\(Int(width))pt \(style == .dark ? "dark" : "light")"
                 let rig = ControllerRig(width: width, style: style)
                 let layout = rig.root.layout
                 XCTAssertTrue(layout.landscape, name)
-                XCTAssertTrue(rig.digitRow.isHidden, "\(name): sideways no room for the digits")
-                XCTAssertEqual(rig.root.columns.frame.minY, 0, accuracy: 0.01, "\(name): the columns from the top")
+                XCTAssertEqual(rig.root.bounds.height, KeyboardLayout.preferredHeight(width: width), accuracy: 0.01, name)
+                XCTAssertFalse(rig.digitRow.isHidden, "\(name): sideways the digits too")
+                XCTAssertEqual(rig.digitRow.frame.maxY, rig.root.columns.frame.minY, accuracy: 0.01,
+                               "\(name): no dead band between the digits and the columns")
+                for key in rig.digitRow.keys {
+                    XCTAssertTrue(rig.view.bounds.contains(key.convert(key.cap.frame, to: rig.view)), "\(name): digits")
+                }
                 for key in rig.root.columns.keys {
                     let face = key.convert(key.caps[0].frame, to: rig.view)
                     XCTAssertTrue(rig.view.bounds.contains(face), "\(name): \(key.letters.joined()) inside the keyboard")
                     for label in key.labels {
                         let frame = key.convert(label.frame, to: rig.view)
-                        XCTAssertTrue(face.contains(CGPoint(x: frame.midX, y: frame.midY)),
-                                      "\(name): \(label.text ?? "") on its column")
+                        XCTAssertTrue(face.insetBy(dx: 0, dy: 6).contains(frame), "\(name): \(label.text ?? "") on its column")
                         XCTAssertGreaterThanOrEqual(face.width, label.intrinsicContentSize.width,
                                                     "\(name): \(label.text ?? "") not cut")
                     }
@@ -675,6 +715,10 @@ final class KeyboardControllerTests: XCTestCase {
                 XCTAssertEqual(key.caps.count, 1)
                 assertColor(components(key.caps[0].shownColor, traits), components(Palette.lit, traits),
                             "column \(index) at y \(y): the whole column lights")
+                for label in key.labels {
+                    assertColor(components(label.textColor, traits), components(.label, traits),
+                                "column \(index): \(label.text ?? "") at full strength on the lit key")
+                }
                 key.end("finger")
                 XCTAssertEqual(rig.pc.current?.sent("up").count, ups + 1, "column \(index): one release")
                 assertColor(components(key.caps[0].shownColor, traits), components(Palette.key, traits),
@@ -1030,7 +1074,7 @@ final class KeyboardControllerTests: XCTestCase {
                     expected += letters[min(row, letters.count - 1)]
                 }
                 if index >= 7, let last = key.caps.last {
-                    XCTAssertEqual(last.frame.maxY, key.grid.rowBottom(1), accuracy: 0.01,
+                    XCTAssertEqual(last.frame.maxY, key.grid.upperFaceBottom, accuracy: 0.01,
                                    "\(Int(width))pt: \(letters.last ?? "") stops above the ABC key")
                 }
             }
@@ -1252,6 +1296,7 @@ final class KeyboardControllerTests: XCTestCase {
         }
         cases += [
             ("428-light-pressed", 428, .light, { $0.column(4).begin("finger", at: $0.point(column: 4, row: 1)) }),
+            ("428-dark-pressed", 428, .dark, { $0.column(4).begin("finger", at: $0.point(column: 4, row: 1)) }),
             ("428-dark-pressed-p", 428, .dark, { $0.column(9).begin("finger", at: $0.point(column: 9, row: 1)) }),
             ("428-light-pressed-digit", 428, .light, { rig in
                 let key = rig.digitKey("5")
@@ -1262,6 +1307,7 @@ final class KeyboardControllerTests: XCTestCase {
             ("375-light-alternatives", 375, .light, select),
             ("667-light-sideways", 667, .light, { _ in }),
             ("667-dark-sideways-alternatives", 667, .dark, select),
+            ("667-dark-sideways-abc", 667, .dark, abc),
             ("375-dark-123", 375, .dark, { rig in rig.tap(rig.bottomKey(.plane)) }),
             ("375-light-abc-123", 375, .light, { rig in
                 abc(rig)
@@ -1313,17 +1359,17 @@ final class KeyboardControllerTests: XCTestCase {
                 assertColor(pixel(image, at: left), components(Palette.special, traits), tolerance: 0.05,
                             "\(item.name): ABC's face beside its label, a mode key's color")
                 guard let bitmap = Bitmap(image) else { return XCTFail("\(item.name): no pixels") }
-                // P with the main letters: its ink on A's line (the same x-height; with Shift the same cap height and
-                // baseline), centered across its face, and nothing above it
+                // the letters as drawn: P as big as A (the same x-height; with Shift the same cap height), on K's
+                // line, centered across its face, and nothing above it
                 // (measured only inside the main letter's typographic bounds: across the width of its text, from the
-                // ascent to the baseline (the descent too for lower case), so never the face's rounded base or its
-                // shadow: P's face ends with that row)
+                // cap height to the baseline (the descent too for lower case), so neither the small letters nor the
+                // face's rounded base)
                 let mainBand: (ColumnKeyView) -> CGRect = { key in
                     let home = key.labels[key.labels.indices.first(where: { key.isHome($0) }) ?? 0]
-                    let font = home.font ?? .systemFont(ofSize: key.homeFontSize)
+                    let font = home.font ?? .systemFont(ofSize: KeyboardLayout.homeFontSize)
                     let label = key.convert(home.frame, to: rig.view)
                     let baseline = label.midY + font.ascender - font.lineHeight / 2
-                    let top = baseline - (key.uppercase ? font.capHeight : font.ascender) - 1
+                    let top = baseline - font.capHeight - 1.5
                     let bottom = baseline + (key.uppercase ? 1 : -font.descender + 1)
                     let width = home.intrinsicContentSize.width + 2
                     return CGRect(x: label.midX - width / 2, y: top, width: width, height: bottom - top)
@@ -1331,14 +1377,54 @@ final class KeyboardControllerTests: XCTestCase {
                 let keyColor = components(Palette.key, traits)
                 if let pInk = bitmap.ink(in: mainBand(p), background: keyColor),
                    let aInk = bitmap.ink(in: mainBand(rig.column(0)), background: keyColor) {
-                    XCTAssertEqual(pInk.minY, aInk.minY, accuracy: 1, "\(item.name): P on A's line (\(pInk) vs \(aInk))")
+                    let font = p.labels[0].font ?? .systemFont(ofSize: KeyboardLayout.homeFontSize)
+                    let line = p.convert(p.labels[0].frame, to: rig.view).midY
+                    let aLine = rig.column(0).convert(rig.column(0).labels[1].frame, to: rig.view).midY
+                    XCTAssertEqual(pInk.minY - line, aInk.minY - aLine, accuracy: 1,
+                                   "\(item.name): P's top over its line as A's (\(pInk) vs \(aInk))")
+                    let tall = item.name.hasSuffix("-shift") ? font.capHeight : font.xHeight
+                    let baseline = line + font.ascender - font.lineHeight / 2
+                    XCTAssertEqual(baseline - pInk.minY, tall, accuracy: 1, "\(item.name): P drawn at 24 points (\(pInk))")
                     if item.name.hasSuffix("-shift") {
-                        XCTAssertEqual(pInk.maxY, aInk.maxY, accuracy: 1, "\(item.name): P's baseline A's (\(pInk) vs \(aInk))")
+                        XCTAssertEqual(pInk.maxY - line, aInk.maxY - aLine, accuracy: 1,
+                                       "\(item.name): P's baseline as A's (\(pInk) vs \(aInk))")
                     }
                     XCTAssertEqual(pInk.midX, pFace.midX, accuracy: 2.5, "\(item.name): P's ink centered (\(pInk) in \(pFace))")
                     XCTAssertGreaterThan(pInk.height, 10, "\(item.name): P drawn big (\(pInk))")
                 } else {
                     XCTFail("\(item.name): no ink for P or A")
+                }
+                // the group as drawn (capitals, so the ink is the cap height): each letter its size, the small ones close
+                // over and under the big one at the same distance, the group in the middle, nothing near the ends
+                if item.name.hasSuffix("-shift") {
+                    for index in 0..<7 {
+                        let column = rig.column(index)
+                        let columnFace = column.convert(column.caps[0].frame, to: rig.view)
+                        let inks = column.labels.compactMap { label -> CGRect? in
+                            let frame = column.convert(label.frame, to: rig.view)
+                            let width = label.intrinsicContentSize.width + 2
+                            return bitmap.ink(in: CGRect(x: frame.midX - width / 2, y: frame.minY, width: width,
+                                                         height: frame.height), background: keyColor, threshold: 0.15)
+                        }
+                        let what = "\(item.name): \(column.letters.joined().uppercased())"
+                        guard inks.count == 3 else {
+                            XCTFail("\(what): three letters drawn (\(inks))")
+                            continue
+                        }
+                        for (ink, label) in zip(inks, column.labels) where label.text != "Q" {
+                            XCTAssertEqual(ink.height, label.font.capHeight, accuracy: 1.2, "\(what): \(label.text ?? "") its size")
+                        }
+                        XCTAssertGreaterThan(inks[1].height, 1.5 * inks[2].height, "\(what): the main letter stands out")
+                        // from the main letter's baseline to the small one's cap height, by the fonts: about 9 points
+                        // (Q's tail comes nearer)
+                        for gap in [column.letters[0] == "q" ? 9 : inks[1].minY - inks[0].maxY, inks[2].minY - inks[1].maxY] {
+                            XCTAssertEqual(gap, 9, accuracy: 1.5, "\(what): the letters close together (\(inks))")
+                        }
+                        let above = inks[0].minY - columnFace.minY
+                        let below = columnFace.maxY - inks[2].maxY
+                        XCTAssertEqual(above, below, accuracy: 1.5, "\(what): the group in the middle (\(inks) in \(columnFace))")
+                        XCTAssertGreaterThan(min(above, below), 24, "\(what): nothing out at the ends")
+                    }
                 }
                 let overP = CGRect(x: pFace.minX + 1.5, y: pFace.minY + 1.5, width: pFace.width - 3,
                                    height: mainBand(p).minY - pFace.minY - 1.5)
@@ -1346,8 +1432,8 @@ final class KeyboardControllerTests: XCTestCase {
                 // the digits: keys over the columns, the keyboard between them and the columns
                 for (index, key) in rig.digitRow.keys.enumerated() {
                     let face = key.convert(key.cap.frame, to: rig.view)
-                    assertColor(pixel(image, at: CGPoint(x: face.minX + 3, y: face.midY)), keyColor, tolerance: 0.05,
-                                "\(item.name): digit \(index) drawn as a key")
+                    assertColor(pixel(image, at: CGPoint(x: face.minX + 3, y: face.midY)), components(Palette.strip, traits),
+                                tolerance: 0.05, "\(item.name): digit \(index) drawn as a quiet key")
                     let column = rig.column(index)
                     let columnTop = column.convert(column.caps[0].frame, to: rig.view).minY
                     assertColor(pixel(image, at: CGPoint(x: face.midX, y: (face.maxY + columnTop) / 2)),
